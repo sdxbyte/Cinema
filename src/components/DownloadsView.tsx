@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { HardDrive, Pause, Play, RefreshCw, Trash2 } from 'lucide-react';
+import { Download, HardDrive, Pause, Play, RefreshCw, Trash2 } from 'lucide-react';
 import {
+  exportOfflineToDevice,
   getStorageQuotaEstimate,
   type OfflineDownloadEntry,
 } from '../lib/offline-downloads.ts';
@@ -29,10 +30,16 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
   onPlayOffline,
 }) => {
   const [filter, setFilter] = useState<'all' | 'active' | 'completed' | 'failed'>('all');
-  const [quota, setQuota] = useState<{ usageBytes: number; quotaBytes: number; supported: boolean }>({
+  const [quota, setQuota] = useState<{
+    usageBytes: number;
+    quotaBytes: number;
+    supported: boolean;
+    isNativeDevice: boolean;
+  }>({
     usageBytes: 0,
     quotaBytes: 0,
     supported: false,
+    isNativeDevice: false,
   });
 
   useEffect(() => {
@@ -46,6 +53,10 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
     return true;
   });
 
+  const downloadedTotalBytes = entries
+    .filter((e) => e.status === 'completed')
+    .reduce((sum, e) => sum + (e.bytesDownloaded || e.totalBytes || 0), 0);
+
   const usedPct =
     quota.supported && quota.quotaBytes > 0 ? Math.min(100, Math.round((quota.usageBytes / quota.quotaBytes) * 100)) : 0;
 
@@ -55,7 +66,7 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
         <div>
           <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-white">Offline Downloads</h1>
           <p className="mt-1.5 text-sm text-zinc-400">
-            Browser downloads are stored in IndexedDB for offline playback. Native background queues and HLS/DASH offline packaging run via Android Media3.
+            All downloaded movies and episodes are saved strictly on your mobile or computer device storage for offline viewing—never uploaded or stored in the cloud.
           </p>
         </div>
 
@@ -75,16 +86,18 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
         </div>
       </div>
 
-      {/* Browser Storage Quota Meter */}
+      {/* Local Device Storage Meter */}
       <div className="rounded-xl border border-white/[0.08] bg-[#111319] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="flex items-center gap-3">
           <HardDrive className="h-5 w-5 text-zinc-400 shrink-0" aria-hidden="true" />
           <div>
-            <p className="text-sm font-medium text-white">Local Browser Storage (IndexedDB)</p>
+            <p className="text-sm font-medium text-white">
+              {quota.isNativeDevice ? 'Mobile Device Storage' : 'Device Storage (Local Computer / Phone)'}
+            </p>
             <p className="text-xs text-zinc-400 font-mono tabular-nums mt-0.5">
               {quota.supported
-                ? `${formatBytes(quota.usageBytes)} used of ${formatBytes(quota.quotaBytes)} available`
-                : 'Storage quota estimation unavailable in this browser'}
+                ? `${formatBytes(downloadedTotalBytes)} saved by CINEMA · ${formatBytes(Math.max(0, quota.quotaBytes - quota.usageBytes))} free on device`
+                : `${formatBytes(downloadedTotalBytes)} saved locally on this device`}
             </p>
           </div>
         </div>
@@ -93,7 +106,9 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
             <div className="h-2 w-full overflow-hidden rounded-full bg-white/10">
               <div className="h-full bg-rose-500" style={{ width: `${usedPct}%` }} />
             </div>
-            <p className="text-right text-xs font-mono text-zinc-500 tabular-nums">{usedPct}% allocated</p>
+            <p className="text-right text-xs font-mono text-zinc-500 tabular-nums">
+              {formatBytes(quota.usageBytes)} / {formatBytes(quota.quotaBytes)} ({usedPct}%)
+            </p>
           </div>
         )}
       </div>
@@ -102,7 +117,7 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
         <div className="rounded-2xl border border-white/[0.08] bg-[#111319] p-12 text-center">
           <p className="text-base font-medium text-white">No offline items in this view</p>
           <p className="mt-1.5 text-sm text-zinc-400">
-            Select any downloadable title from Movies or Series to save a local copy for offline playback.
+            Select any downloadable movie or episode to save it directly onto your device storage for offline playback.
           </p>
         </div>
       ) : (
@@ -129,7 +144,8 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
                       <span>{item.quality}</span>
                       <span aria-hidden="true">·</span>
                       <span>
-                        {formatBytes(item.bytesDownloaded)} / {formatBytes(item.totalBytes)} ({pct}%)
+                        {formatBytes(item.bytesDownloaded)}
+                        {item.totalBytes > 0 ? ` / ${formatBytes(item.totalBytes)} (${pct}%)` : ''}
                       </span>
                       {item.status === 'downloading' && item.speedBytesPerSec > 0 && (
                         <>
@@ -153,16 +169,29 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2 shrink-0">
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
                   {item.status === 'completed' && (
-                    <button
-                      type="button"
-                      onClick={() => onPlayOffline(item)}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-500 whitespace-nowrap"
-                    >
-                      <Play className="h-3.5 w-3.5 fill-current" />
-                      Play Offline
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => onPlayOffline(item)}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-500 whitespace-nowrap"
+                      >
+                        <Play className="h-3.5 w-3.5 fill-current" />
+                        Play Offline
+                      </button>
+
+                      {item.storageBackend !== 'android_media3' && (
+                        <button
+                          type="button"
+                          onClick={() => exportOfflineToDevice(item.assetId)}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-white/5 px-3 py-2 text-xs font-medium text-zinc-200 hover:bg-white/10 whitespace-nowrap"
+                        >
+                          <Download className="h-3.5 w-3.5" />
+                          Save File
+                        </button>
+                      )}
+                    </>
                   )}
 
                   {item.status === 'downloading' && (

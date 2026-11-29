@@ -213,7 +213,9 @@ export const DetailModal: React.FC<DetailModalProps> = ({
               className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-white/5 px-3 py-2 text-xs font-medium text-zinc-200 hover:bg-white/10 whitespace-nowrap"
             >
               <Download className="h-3.5 w-3.5" />
-              Save
+              {ep.availability.maxFileSizeBytes > 0
+                ? `Save (${formatBytes(ep.availability.maxFileSizeBytes)})`
+                : 'Save'}
             </button>
           )}
         </div>
@@ -360,7 +362,9 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                         className="inline-flex items-center gap-2 rounded-lg border border-white/15 bg-white/5 px-4 py-2.5 text-sm font-medium text-white hover:bg-white/10 whitespace-nowrap"
                       >
                         <Download className="h-4 w-4" />
-                        Download ({formatBytes(movie.availability.maxFileSizeBytes)})
+                        {movie.availability.maxFileSizeBytes > 0
+                          ? `Download (${formatBytes(movie.availability.maxFileSizeBytes)})`
+                          : 'Download to Device'}
                       </button>
                     )}
                   </>

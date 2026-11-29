@@ -20,14 +20,14 @@ function toHttps(url: string): string {
   return url.startsWith('http://') ? `https://${url.slice(7)}` : url;
 }
 
-async function fetchArchiveMovies(query?: string, limit = 6): Promise<MovieItem[]> {
+async function fetchArchiveMovies(query?: string, limit = 8, page = 1): Promise<MovieItem[]> {
   const cleanQ = query?.replace(/["()]/g, ' ').trim();
   const qExpr = cleanQ
-    ? `(${cleanQ}) AND (collection:feature_films OR collection:sci-fi_horror OR collection:opensource_movies) AND mediatype:movies`
-    : `(collection:feature_films OR collection:opensource_movies) AND mediatype:movies`;
+    ? `(${cleanQ}) AND (collection:feature_films OR collection:sci-fi_horror OR collection:film_noir OR collection:comedy_films OR collection:animationandcartoons OR collection:opensource_movies) AND mediatype:movies`
+    : `(collection:feature_films OR collection:sci-fi_horror OR collection:film_noir OR collection:comedy_films OR collection:animationandcartoons OR collection:opensource_movies) AND mediatype:movies`;
 
   const resp = await fetch(
-    `https://archive.org/advancedsearch.php?q=${encodeURIComponent(qExpr)}&fl[]=identifier,title,year,description,language&sort[]=downloads+desc&rows=${limit + 2}&output=json`,
+    `https://archive.org/advancedsearch.php?q=${encodeURIComponent(qExpr)}&fl[]=identifier,title,year,description,language&sort[]=downloads+desc&rows=${limit + 3}&page=${page}&output=json`,
     { signal: AbortSignal.timeout(5500) },
   );
   if (!resp.ok) return [];
@@ -102,13 +102,13 @@ async function fetchArchiveMovies(query?: string, limit = 6): Promise<MovieItem[
   return items.filter((m): m is MovieItem => m !== null).slice(0, limit);
 }
 
-async function fetchArchiveSeries(query?: string, limit = 3): Promise<SeriesItem[]> {
+async function fetchArchiveSeries(query?: string, limit = 4, page = 1): Promise<SeriesItem[]> {
   const cleanQ = query?.replace(/["()]/g, ' ').trim();
   const qExpr = cleanQ
     ? `(${cleanQ}) AND (collection:classic_tv OR collection:television) AND mediatype:movies`
-    : `collection:classic_tv AND mediatype:movies`;
+    : `(collection:classic_tv OR collection:television) AND mediatype:movies`;
   const resp = await fetch(
-    `https://archive.org/advancedsearch.php?q=${encodeURIComponent(qExpr)}&fl[]=identifier,title,year,description,language&sort[]=downloads+desc&rows=${limit + 2}&output=json`,
+    `https://archive.org/advancedsearch.php?q=${encodeURIComponent(qExpr)}&fl[]=identifier,title,year,description,language&sort[]=downloads+desc&rows=${limit + 3}&page=${page}&output=json`,
     { signal: AbortSignal.timeout(5500) },
   );
   if (!resp.ok) return [];
@@ -123,7 +123,7 @@ async function fetchArchiveSeries(query?: string, limit = 3): Promise<SeriesItem
         });
         if (!filesRes.ok) return null;
         const filesJson = (await filesRes.json()) as { result?: Array<{ name: string; size?: string; length?: string }> };
-        const mp4s = (filesJson.result || []).filter((f) => f.name.toLowerCase().endsWith('.mp4')).slice(0, 6);
+        const mp4s = (filesJson.result || []).filter((f) => f.name.toLowerCase().endsWith('.mp4')).slice(0, 10);
         if (mp4s.length === 0) return null;
         const seriesId = `ia-series:${doc.identifier}`;
         const seasonId = `${seriesId}:s1`;
@@ -207,11 +207,13 @@ async function fetchArchiveSeries(query?: string, limit = 3): Promise<SeriesItem
   return items.filter((s): s is SeriesItem => s !== null).slice(0, limit);
 }
 
-async function fetchNasaMovies(query?: string, limit = 4): Promise<MovieItem[]> {
-  const q = query?.trim() || 'apollo documentary';
-  const resp = await fetch(`https://images-api.nasa.gov/search?q=${encodeURIComponent(q)}&media_type=video&page_size=${limit + 1}`, {
-    signal: AbortSignal.timeout(5000),
-  });
+async function fetchNasaMovies(query?: string, limit = 5, page = 1): Promise<MovieItem[]> {
+  const topics = ['apollo documentary', 'earth from space', 'james webb', 'mars rover'];
+  const q = query?.trim() || topics[(page - 1) % topics.length];
+  const resp = await fetch(
+    `https://images-api.nasa.gov/search?q=${encodeURIComponent(q)}&media_type=video&page=${page}&page_size=${limit + 1}`,
+    { signal: AbortSignal.timeout(5000) },
+  );
   if (!resp.ok) return [];
   const data = (await resp.json()) as {
     collection?: {
@@ -282,25 +284,113 @@ async function fetchNasaMovies(query?: string, limit = 4): Promise<MovieItem[]> 
   return items.filter((m): m is MovieItem => m !== null);
 }
 
-export async function scrapeStandaloneCatalog(query?: string): Promise<{ movies: MovieItem[]; series: SeriesItem[] }> {
-  if (!query && cachedStandaloneCatalog && Date.now() - cachedStandaloneCatalog.fetchedAt < 1000 * 60 * 10) {
+async function fetchWikimediaMovies(query?: string, limit = 4, page = 1): Promise<MovieItem[]> {
+  const topics = ['filetype:video silent film', 'filetype:video documentary', 'filetype:video feature film'];
+  const q = query?.trim() ? `filetype:video ${query.trim()}` : topics[(page - 1) % topics.length];
+  const offset = (page - 1) * limit;
+  const resp = await fetch(
+    `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(q)}&gsrnamespace=6&gsrlimit=${limit + 2}&gsroffset=${offset}&prop=videoinfo&viprop=url|mime|size|thumburl&iiurlwidth=640&format=json&origin=*`,
+    { signal: AbortSignal.timeout(5000) },
+  );
+  if (!resp.ok) return [];
+  const data = (await resp.json()) as {
+    query?: {
+      pages?: Record<
+        string,
+        { pageid: number; title: string; videoinfo?: Array<{ url?: string; size?: number; duration?: number; thumburl?: string }> }
+      >;
+    };
+  };
+  const out: MovieItem[] = [];
+  for (const p of Object.values(data.query?.pages || {})) {
+    const info = p.videoinfo?.[0];
+    if (!info?.url) continue;
+    const lower = info.url.toLowerCase();
+    if (!lower.includes('.webm') && !lower.includes('.mp4')) continue;
+    const format: MediaFormat = lower.includes('.webm') ? 'webm' : 'mp4';
+    const id = `wikimedia:${p.pageid}`;
+    const sizeBytes = Number(info.size || 0);
+    const durSec = typeof info.duration === 'number' && info.duration > 0 ? Math.round(info.duration) : 300;
+    const title = p.title.replace(/^File:/i, '').replace(/\.[a-z0-9]+$/i, '').replace(/_/g, ' ').trim().slice(0, 180);
+
+    standaloneMediaIndex.set(`movie:${id}`, {
+      streamUrl: info.url,
+      format,
+      durationSeconds: durSec,
+      fileSizeBytes: sizeBytes,
+      attributionText: 'Wikimedia Commons Open Film Archive',
+      subtitleUrl: null,
+    });
+
+    out.push({
+      id,
+      tmdbId: null,
+      title,
+      originalTitle: null,
+      overview: 'Public-domain / Creative Commons cinema archive video via Wikimedia Commons.',
+      releaseYear: null,
+      runtimeMinutes: Math.max(1, Math.round(durSec / 60)),
+      language: 'en',
+      posterUrl: info.thumburl || null,
+      backdropUrl: info.thumburl || null,
+      rating: 7.1,
+      cast: [],
+      genres: ['Drama'],
+      categories: ['Public-Domain Classics'],
+      isPublished: true,
+      isFeatured: false,
+      isTestFixture: false,
+      createdAt: new Date().toISOString(),
+      availability: {
+        playable: true,
+        downloadable: true,
+        licenseType: 'public_domain',
+        attributionText: 'Wikimedia Commons',
+        formats: [format],
+        qualities: ['720p'],
+        maxFileSizeBytes: sizeBytes,
+      },
+    });
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
+export async function scrapeStandaloneCatalog(
+  query?: string,
+  page = 1,
+): Promise<{ movies: MovieItem[]; series: SeriesItem[] }> {
+  if (!query && page === 1 && cachedStandaloneCatalog && Date.now() - cachedStandaloneCatalog.fetchedAt < 1000 * 60 * 10) {
     return { movies: cachedStandaloneCatalog.movies, series: cachedStandaloneCatalog.series };
   }
 
-  const [iaMovies, nasaMovies, iaSeries] = await Promise.allSettled([
-    fetchArchiveMovies(query, 6),
-    fetchNasaMovies(query, 4),
-    fetchArchiveSeries(query, 3),
+  const [iaMovies, nasaMovies, wikiMovies, iaSeries] = await Promise.allSettled([
+    fetchArchiveMovies(query, 8, page),
+    fetchNasaMovies(query, 4, page),
+    fetchWikimediaMovies(query, 4, page),
+    fetchArchiveSeries(query, 4, page),
   ]);
 
   const movies = [
     ...(iaMovies.status === 'fulfilled' ? iaMovies.value : []),
     ...(nasaMovies.status === 'fulfilled' ? nasaMovies.value : []),
+    ...(wikiMovies.status === 'fulfilled' ? wikiMovies.value : []),
   ];
   const series = iaSeries.status === 'fulfilled' ? iaSeries.value : [];
 
   if (!query && (movies.length > 0 || series.length > 0)) {
-    cachedStandaloneCatalog = { movies, series, fetchedAt: Date.now() };
+    const prevMovies = cachedStandaloneCatalog?.movies || [];
+    const prevSeries = cachedStandaloneCatalog?.series || [];
+    const mergedMovies = [...prevMovies];
+    for (const m of movies) {
+      if (!mergedMovies.some((x) => x.id === m.id)) mergedMovies.push(m);
+    }
+    const mergedSeries = [...prevSeries];
+    for (const s of series) {
+      if (!mergedSeries.some((x) => x.id === s.id)) mergedSeries.push(s);
+    }
+    cachedStandaloneCatalog = { movies: mergedMovies, series: mergedSeries, fetchedAt: Date.now() };
+    if (page > 1) return { movies: mergedMovies, series: mergedSeries };
   }
   return { movies, series };
 }

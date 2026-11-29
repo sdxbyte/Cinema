@@ -97,8 +97,10 @@ class CinemaMedia3Plugin : Plugin() {
                     Download.STATE_STOPPED -> "paused"
                     else -> "queued"
                 }
+                val title = dl.request.data.takeIf { it.isNotEmpty() }?.toString(Charsets.UTF_8) ?: dl.request.id
                 val obj = JSObject().apply {
                     put("assetId", dl.request.id)
+                    put("title", title)
                     put("status", status)
                     put("bytesDownloaded", dl.bytesDownloaded)
                     put("totalBytes", dl.contentLength)

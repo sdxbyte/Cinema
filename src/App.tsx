@@ -19,7 +19,7 @@ import { ProfileView } from './components/ProfileView.tsx';
 import { PWAInstallButton } from './components/PWAInstallButton.tsx';
 import { SearchView } from './components/SearchView.tsx';
 import { type PlayerSessionInput, VideoPlayerModal } from './components/VideoPlayerModal.tsx';
-import { cinemaApi, getDeviceId, type HomeFeedPayload, setAuthToken } from './lib/api.ts';
+import { cinemaApi, type HomeFeedPayload, setAuthToken } from './lib/api.ts';
 import {
   deleteOfflineDownload,
   getOfflinePlayableByContent,
@@ -27,6 +27,7 @@ import {
   listOfflineDownloads,
   type OfflineDownloadEntry,
   pauseOfflineDownload,
+  saveNativeDownloadMetadata,
   startOfflineDownload,
 } from './lib/offline-downloads.ts';
 import { useOnlineStatus } from './lib/useOnlineStatus.ts';
@@ -57,6 +58,7 @@ export default function App() {
   const [feed, setFeed] = useState<HomeFeedPayload | null>(null);
   const [loadingFeed, setLoadingFeed] = useState(true);
   const [scraping, setScraping] = useState(false);
+  const [scrapePage, setScrapePage] = useState(1);
   const [bannerNotice, setBannerNotice] = useState<string | null>(null);
 
   const [selectedMovie, setSelectedMovie] = useState<MovieItem | null>(null);
@@ -89,6 +91,14 @@ export default function App() {
   useEffect(() => {
     refreshOfflineList();
   }, [refreshOfflineList]);
+
+  useEffect(() => {
+    if (activeTab !== 'downloads' || !getNativeMedia3Bridge()) return;
+    const timer = window.setInterval(() => {
+      refreshOfflineList();
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [activeTab, refreshOfflineList]);
 
   useEffect(() => {
     loadFeed();
@@ -154,12 +164,14 @@ export default function App() {
   const handleScrapeRefresh = async () => {
     setScraping(true);
     setBannerNotice(null);
+    const pageToScrape = scrapePage;
+    setScrapePage((p) => p + 1);
     try {
-      const summary = await cinemaApi.refreshScrapedCatalog().catch(() => null);
+      const summary = await cinemaApi.refreshScrapedCatalog(undefined, pageToScrape).catch(() => null);
       await loadFeed();
       if (summary) {
         setBannerNotice(
-          `Scanned ${summary.sourcesChecked.length} sites (${summary.addedMovies} new movies, ${summary.addedSeries} new series).`,
+          `Scraped ${summary.sourcesChecked.length} sites (page ${pageToScrape}: ${summary.addedMovies} new movies, ${summary.addedSeries} new series).`,
         );
       }
     } finally {
@@ -238,6 +250,29 @@ export default function App() {
     if (!isOnline) {
       const offline = await getOfflinePlayableByContent(contentType, contentId);
       if (offline) {
+        const nativeBridge = getNativeMedia3Bridge();
+        if (nativeBridge && offline.nativeLocalUri) {
+          const res = await nativeBridge.playMedia({
+            contentType,
+            contentId,
+            title,
+            streamUrl: offline.nativeLocalUri,
+            offlineLocalUri: offline.nativeLocalUri,
+            format: offline.format,
+            startPositionSeconds,
+            subtitles: offline.subtitles,
+          });
+          await cinemaApi.syncProgress({
+            contentType,
+            contentId,
+            positionSeconds: res.lastPositionSeconds,
+            durationSeconds: 0,
+            completed: res.completed,
+            lastPlaybackAt: new Date().toISOString(),
+          });
+          await loadFeed();
+          return;
+        }
         setPlayerSession({
           contentType,
           contentId,
@@ -252,7 +287,7 @@ export default function App() {
         });
         return;
       }
-      setBannerNotice('You are offline and this title has not been downloaded locally.');
+      setBannerNotice('You are offline and this title has not been downloaded to your device storage.');
       return;
     }
 
@@ -312,17 +347,43 @@ export default function App() {
   ) => {
     const media = await getOfflinePlayableMedia(assetId);
     if (!media) {
-      setBannerNotice('Offline file is missing or incomplete.');
+      setBannerNotice('Offline file is missing or incomplete on this device.');
       return;
     }
     const existingProg = progressMap.get(`${contentType}:${contentId}`);
+    const startPositionSeconds = existingProg && !existingProg.completed ? existingProg.positionSeconds : 0;
+
+    const nativeBridge = getNativeMedia3Bridge();
+    if (nativeBridge && media.nativeLocalUri) {
+      const res = await nativeBridge.playMedia({
+        contentType,
+        contentId,
+        title,
+        streamUrl: media.nativeLocalUri,
+        offlineLocalUri: media.nativeLocalUri,
+        format: media.format,
+        startPositionSeconds,
+        subtitles: media.subtitles,
+      });
+      await cinemaApi.syncProgress({
+        contentType,
+        contentId,
+        positionSeconds: res.lastPositionSeconds,
+        durationSeconds: 0,
+        completed: res.completed,
+        lastPlaybackAt: new Date().toISOString(),
+      });
+      await loadFeed();
+      return;
+    }
+
     setPlayerSession({
       contentType,
       contentId,
       title,
       streamUrl: media.objectUrl,
       format: media.format,
-      startPositionSeconds: existingProg && !existingProg.completed ? existingProg.positionSeconds : 0,
+      startPositionSeconds,
       subtitles: media.subtitles,
       isOfflinePlayback: true,
       nextEpisode: contentType === 'episode' ? findNextEpisode(contentId) : null,
@@ -346,6 +407,11 @@ export default function App() {
 
       const nativeBridge = getNativeMedia3Bridge();
       if (nativeBridge) {
+        const storageInfo = await nativeBridge.getStorageInfo().catch(() => null);
+        if (storageInfo && auth.fileSizeBytes > 0 && auth.fileSizeBytes > storageInfo.availableBytes) {
+          setBannerNotice('Not enough free storage space on this mobile device for this download.');
+          return;
+        }
         await nativeBridge.enqueueDownload({
           assetId: auth.assetId,
           contentType,
@@ -356,11 +422,22 @@ export default function App() {
           quality: auth.qualityLabel,
           totalBytes: auth.fileSizeBytes,
         });
-        setBannerNotice(`Queued "${title}" in Android Media3 DownloadService.`);
+        await saveNativeDownloadMetadata({
+          assetId: auth.assetId,
+          contentType,
+          contentId,
+          title,
+          posterUrl,
+          quality: auth.qualityLabel,
+          format: auth.format,
+          totalBytes: auth.fileSizeBytes,
+        });
+        await refreshOfflineList();
+        setBannerNotice(`Saving "${title}" directly to mobile device storage...`);
         return;
       }
 
-      setBannerNotice(`Downloading "${title}" for offline playback...`);
+      setBannerNotice(`Saving "${title}" directly to your device storage for offline viewing...`);
       await startOfflineDownload({
         assetId: auth.assetId,
         contentType,
@@ -380,20 +457,6 @@ export default function App() {
             const copy = [...prev];
             copy[idx] = updated;
             return copy;
-          });
-        },
-        onSyncRemote: async (updated) => {
-          await cinemaApi.syncDownloadRecord({
-            assetId: updated.assetId,
-            contentType: updated.contentType,
-            contentId: updated.contentId,
-            deviceId: getDeviceId(),
-            platform: 'web_pwa',
-            status: updated.status,
-            quality: updated.quality,
-            bytesDownloaded: updated.bytesDownloaded,
-            totalBytes: updated.totalBytes,
-            errorMessage: updated.errorMessage,
           });
         },
       });
@@ -676,7 +739,7 @@ export default function App() {
                     className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 text-xs font-medium text-zinc-300 hover:text-white hover:bg-white/10 disabled:opacity-50"
                   >
                     <RefreshCw className={`h-3.5 w-3.5 ${scraping ? 'animate-spin' : ''}`} />
-                    {scraping ? 'Scanning...' : 'Scan Fresh Titles'}
+                    {scraping ? 'Scraping...' : 'Scrape More'}
                   </button>
                   <button
                     type="button"
@@ -754,7 +817,7 @@ export default function App() {
                 className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-white/10 disabled:opacity-50"
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${scraping ? 'animate-spin' : ''}`} />
-                {scraping ? 'Scanning...' : 'Refresh'}
+                {scraping ? 'Scraping...' : 'Scrape More'}
               </button>
             </div>
             <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-5">
@@ -788,7 +851,7 @@ export default function App() {
                 className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-white/10 disabled:opacity-50"
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${scraping ? 'animate-spin' : ''}`} />
-                {scraping ? 'Scanning...' : 'Refresh'}
+                {scraping ? 'Scraping...' : 'Scrape More'}
               </button>
             </div>
             <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-5">
