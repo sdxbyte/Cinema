@@ -1,0 +1,129 @@
+package com.sdxbyte.cinema
+
+import android.app.Activity
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.media.AudioAttributes
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.view.WindowManager
+import androidx.annotation.OptIn
+import androidx.appcompat.app.AppCompatActivity
+import androidx.media3.common.AudioAttributes as Media3AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.session.MediaSession
+import androidx.media3.ui.PlayerView
+
+@OptIn(UnstableApi::class)
+class CinemaPlayerActivity : AppCompatActivity() {
+
+    private var player: ExoPlayer? = null
+    private var mediaSession: MediaSession? = null
+    private lateinit var playerView: PlayerView
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+
+        playerView = PlayerView(this).apply {
+            useController = true
+            setShowSubtitleButton(true)
+            setShowNextButton(false)
+        }
+        setContentView(playerView)
+
+        val streamUrl = intent.getStringExtra(EXTRA_STREAM_URL) ?: return finish()
+        val format = intent.getStringExtra(EXTRA_FORMAT) ?: "mp4"
+        val startMs = (intent.getDoubleExtra(EXTRA_START_SECONDS, 0.0) * 1000.0).toLong()
+
+        val cacheDataSourceFactory = CinemaDownloadStore.getCacheDataSourceFactory(this)
+        val exoPlayer = ExoPlayer.Builder(this)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(cacheDataSourceFactory))
+            .setAudioAttributes(
+                Media3AudioAttributes.Builder()
+                    .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+                    .setUsage(C.USAGE_MEDIA)
+                    .build(),
+                true
+            )
+            .setHandleAudioBecomingNoisy(true)
+            .build()
+
+        val mimeType = when (format.lowercase()) {
+            "hls" -> MimeTypes.APPLICATION_M3U8
+            "dash" -> MimeTypes.APPLICATION_MPD
+            "webm" -> MimeTypes.VIDEO_WEBM
+            else -> MimeTypes.VIDEO_MP4
+        }
+
+        val mediaItem = MediaItem.Builder()
+            .setUri(Uri.parse(streamUrl))
+            .setMimeType(mimeType)
+            .build()
+
+        exoPlayer.setMediaItem(mediaItem)
+        if (startMs > 0) exoPlayer.seekTo(startMs)
+        exoPlayer.prepare()
+        exoPlayer.playWhenReady = true
+
+        player = exoPlayer
+        playerView.player = exoPlayer
+        mediaSession = MediaSession.Builder(this, exoPlayer).build()
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+        ) {
+            enterPictureInPictureMode()
+        }
+    }
+
+    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        playerView.useController = !isInPictureInPictureMode
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (!isInPictureInPictureMode) {
+            player?.pause()
+        }
+    }
+
+    override fun finish() {
+        val currentSec = (player?.currentPosition ?: 0L) / 1000.0
+        val durationSec = (player?.duration ?: 0L) / 1000.0
+        val completed = durationSec > 0 && (currentSec / durationSec) >= 0.92
+        val result = Intent().apply {
+            putExtra(RESULT_POSITION_SECONDS, currentSec)
+            putExtra(RESULT_COMPLETED, completed)
+        }
+        setResult(Activity.RESULT_OK, result)
+        super.finish()
+    }
+
+    override fun onDestroy() {
+        mediaSession?.release()
+        mediaSession = null
+        player?.release()
+        player = null
+        super.onDestroy()
+    }
+
+    companion object {
+        const val EXTRA_STREAM_URL = "streamUrl"
+        const val EXTRA_FORMAT = "format"
+        const val EXTRA_START_SECONDS = "startSeconds"
+        const val RESULT_POSITION_SECONDS = "lastPositionSeconds"
+        const val RESULT_COMPLETED = "completed"
+    }
+}

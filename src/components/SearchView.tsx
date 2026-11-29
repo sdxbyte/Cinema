@@ -1,0 +1,178 @@
+import React, { useEffect, useState } from 'react';
+import { Search as SearchIcon } from 'lucide-react';
+import type { MovieItem, SeriesItem } from '../../packages/shared/src/types.ts';
+import { cinemaApi } from '../lib/api.ts';
+import { MediaPosterCard } from './MediaPosterCard.tsx';
+
+interface SearchViewProps {
+  offlineContentKeys: Set<string>;
+  onSelectMovie: (movie: MovieItem) => void;
+  onSelectSeries: (series: SeriesItem) => void;
+}
+
+export const SearchView: React.FC<SearchViewProps> = ({
+  offlineContentKeys,
+  onSelectMovie,
+  onSelectSeries,
+}) => {
+  const [query, setQuery] = useState('');
+  const [type, setType] = useState<'all' | 'movie' | 'series'>('all');
+  const [genre, setGenre] = useState('all');
+  const [language, setLanguage] = useState('all');
+  const [year, setYear] = useState('');
+  const [sort, setSort] = useState<'relevance' | 'year_desc' | 'rating_desc' | 'title_asc'>('relevance');
+  const [movies, setMovies] = useState<MovieItem[]>([]);
+  const [series, setSeries] = useState<SeriesItem[]>([]);
+  const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    const handle = window.setTimeout(() => {
+      setLoading(true);
+      cinemaApi
+        .searchCatalog({ q: query, type, genre, year, language, sort })
+        .then((res) => {
+          if (!active) return;
+          setMovies(res.movies);
+          setSeries(res.series);
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (active) setLoading(false);
+        });
+    }, 150);
+
+    return () => {
+      active = false;
+      window.clearTimeout(handle);
+    };
+  }, [query, type, genre, year, language, sort]);
+
+  return (
+    <section className="space-y-6">
+      <div className="space-y-4 border-b border-white/[0.08] pb-6">
+        <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-white">Search Archive</h1>
+
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-3">
+          <div className="lg:col-span-5 relative">
+            <SearchIcon className="absolute left-3.5 top-3 h-4 w-4 text-zinc-500" aria-hidden="true" />
+            <input
+              type="search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search title, actor, year, or genre..."
+              aria-label="Search movies and series"
+              className="w-full rounded-lg border border-white/10 bg-[#111319] pl-10 pr-4 py-2.5 text-sm text-white placeholder:text-zinc-500 focus:border-rose-500 focus:outline-none"
+            />
+          </div>
+
+          <div className="lg:col-span-7 flex flex-wrap items-center gap-2.5">
+            <div className="flex items-center gap-1 rounded-lg bg-[#111319] p-1 border border-white/10">
+              {(['all', 'movie', 'series'] as const).map((t) => (
+                <button
+                  key={t}
+                  type="button"
+                  onClick={() => setType(t)}
+                  className={`rounded-md px-3 py-1.5 text-xs font-medium capitalize transition-colors whitespace-nowrap ${
+                    type === t ? 'bg-white/12 text-white' : 'text-zinc-400 hover:text-white'
+                  }`}
+                >
+                  {t === 'all' ? 'All' : t === 'movie' ? 'Movies' : 'Series'}
+                </button>
+              ))}
+            </div>
+
+            <select
+              aria-label="Filter by genre"
+              value={genre}
+              onChange={(e) => setGenre(e.target.value)}
+              className="rounded-lg border border-white/10 bg-[#111319] px-3 py-2 text-xs text-white"
+            >
+              <option value="all">All Genres</option>
+              <option value="Sci-Fi">Sci-Fi</option>
+              <option value="Fantasy">Fantasy</option>
+              <option value="Thriller">Thriller</option>
+              <option value="Animation">Animation</option>
+              <option value="Drama">Drama</option>
+            </select>
+
+            <input
+              type="number"
+              min={1888}
+              max={2100}
+              value={year}
+              onChange={(e) => setYear(e.target.value)}
+              placeholder="Year"
+              aria-label="Filter by release year"
+              className="w-24 rounded-lg border border-white/10 bg-[#111319] px-3 py-2 text-xs text-white placeholder:text-zinc-500 font-mono"
+            />
+
+            <select
+              aria-label="Filter by language"
+              value={language}
+              onChange={(e) => setLanguage(e.target.value)}
+              className="rounded-lg border border-white/10 bg-[#111319] px-3 py-2 text-xs text-white"
+            >
+              <option value="all">All Languages</option>
+              <option value="en">English (en)</option>
+              <option value="es">Spanish (es)</option>
+              <option value="fr">French (fr)</option>
+            </select>
+
+            <select
+              aria-label="Sort results"
+              value={sort}
+              onChange={(e) => setSort(e.target.value as typeof sort)}
+              className="rounded-lg border border-white/10 bg-[#111319] px-3 py-2 text-xs text-white"
+            >
+              <option value="relevance">Sort: Relevance</option>
+              <option value="year_desc">Sort: Newest</option>
+              <option value="rating_desc">Sort: Highest Rated</option>
+              <option value="title_asc">Sort: Title A–Z</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      {loading ? (
+        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-5">
+          {[1, 2, 3, 4, 5].map((n) => (
+            <div key={n} className="aspect-[3/4] rounded-xl bg-white/5 animate-pulse" />
+          ))}
+        </div>
+      ) : movies.length === 0 && series.length === 0 ? (
+        <div className="rounded-2xl border border-white/[0.08] bg-[#111319] p-12 text-center">
+          <p className="text-base font-medium text-white">No matching titles found</p>
+          <p className="mt-1 text-sm text-zinc-400">Adjust your search keywords or clear active filters.</p>
+        </div>
+      ) : (
+        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-5">
+          {movies.map((m) => (
+            <MediaPosterCard
+              key={m.id}
+              title={m.title}
+              subtitle={`${m.releaseYear || 'Archive'} · Movie`}
+              posterUrl={m.posterUrl}
+              playable={m.availability.playable}
+              isOfflineCached={offlineContentKeys.has(`movie:${m.id}`)}
+              isTestFixture={m.isTestFixture}
+              onSelect={() => onSelectMovie(m)}
+            />
+          ))}
+          {series.map((s) => (
+            <MediaPosterCard
+              key={s.id}
+              title={s.title}
+              subtitle={`${s.firstAirYear || 'Archive'} · Series`}
+              posterUrl={s.posterUrl}
+              playable={s.seasons.some((sea) => sea.episodes.some((ep) => ep.availability.playable))}
+              isOfflineCached={false}
+              isTestFixture={s.isTestFixture}
+              onSelect={() => onSelectSeries(s)}
+            />
+          ))}
+        </div>
+      )}
+    </section>
+  );
+};

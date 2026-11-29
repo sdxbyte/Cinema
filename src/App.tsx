@@ -1,0 +1,775 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { Clapperboard, Download, Film, Home, Info, Play, Search, Tv, User } from 'lucide-react';
+import { calculateProgressMetrics } from '../packages/playback/src/sync.ts';
+import { getNativeMedia3Bridge } from '../packages/playback/src/native-bridge.ts';
+import type {
+  MovieItem,
+  SeriesItem,
+  UserPreferences,
+  UserProfile,
+  WatchProgressRecord,
+} from '../packages/shared/src/types.ts';
+import { AdminDashboard } from './components/AdminDashboard.tsx';
+import { AuthGate } from './components/AuthGate.tsx';
+import { DetailModal } from './components/DetailModal.tsx';
+import { DownloadsView } from './components/DownloadsView.tsx';
+import { MediaPosterCard } from './components/MediaPosterCard.tsx';
+import { OfflineIndicator } from './components/OfflineIndicator.tsx';
+import { ProfileView } from './components/ProfileView.tsx';
+import { PWAInstallButton } from './components/PWAInstallButton.tsx';
+import { SearchView } from './components/SearchView.tsx';
+import { type PlayerSessionInput, VideoPlayerModal } from './components/VideoPlayerModal.tsx';
+import { cinemaApi, getDeviceId, type HomeFeedPayload, setAuthToken } from './lib/api.ts';
+import {
+  deleteOfflineDownload,
+  getOfflinePlayableByContent,
+  getOfflinePlayableMedia,
+  listOfflineDownloads,
+  type OfflineDownloadEntry,
+  pauseOfflineDownload,
+  startOfflineDownload,
+} from './lib/offline-downloads.ts';
+import { useOnlineStatus } from './lib/useOnlineStatus.ts';
+
+type MainTab = 'home' | 'movies' | 'series' | 'search' | 'downloads' | 'profile' | 'admin';
+
+const DEFAULT_PREFS: UserPreferences = {
+  userId: '',
+  preferredQuality: 'auto',
+  autoplayNext: true,
+  subtitleLanguage: 'en',
+  subtitleSize: 'medium',
+  audioLanguage: 'en',
+};
+
+function formatRemaining(seconds: number): string {
+  if (seconds <= 0) return '';
+  if (seconds < 60) return `${seconds}s left`;
+  return `${Math.ceil(seconds / 60)}m left`;
+}
+
+export default function App() {
+  const isOnline = useOnlineStatus();
+  const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [preferences, setPreferences] = useState<UserPreferences>(DEFAULT_PREFS);
+  const [activeTab, setActiveTab] = useState<MainTab>('home');
+  const [feed, setFeed] = useState<HomeFeedPayload | null>(null);
+  const [loadingFeed, setLoadingFeed] = useState(false);
+  const [bannerNotice, setBannerNotice] = useState<string | null>(null);
+
+  const [selectedMovie, setSelectedMovie] = useState<MovieItem | null>(null);
+  const [selectedSeries, setSelectedSeries] = useState<SeriesItem | null>(null);
+  const [playerSession, setPlayerSession] = useState<PlayerSessionInput | null>(null);
+  const [offlineEntries, setOfflineEntries] = useState<OfflineDownloadEntry[]>([]);
+
+  const refreshOfflineList = useCallback(async () => {
+    const items = await listOfflineDownloads().catch(() => []);
+    setOfflineEntries(items);
+  }, []);
+
+  const loadFeed = useCallback(async () => {
+    setLoadingFeed(true);
+    try {
+      const [homeData, meData] = await Promise.all([
+        cinemaApi.getHomeFeed(),
+        cinemaApi.getMe().catch(() => null),
+      ]);
+      setFeed(homeData);
+      if (meData?.preferences) setPreferences(meData.preferences);
+    } catch (err) {
+      setBannerNotice(err instanceof Error ? err.message : 'Unable to refresh catalogue.');
+    } finally {
+      setLoadingFeed(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    refreshOfflineList();
+  }, [refreshOfflineList]);
+
+  useEffect(() => {
+    if (profile) {
+      loadFeed();
+    }
+  }, [profile, loadFeed]);
+
+  // Flush queued offline progress when returning online
+  useEffect(() => {
+    if (profile && isOnline) {
+      cinemaApi.flushOfflineProgress().then((count) => {
+        if (count > 0) loadFeed();
+      });
+    }
+  }, [profile, isOnline, loadFeed]);
+
+  const progressMap = useMemo(() => {
+    const map = new Map<string, WatchProgressRecord>();
+    for (const p of feed?.recentlyWatched || []) {
+      map.set(`${p.contentType}:${p.contentId}`, p);
+    }
+    return map;
+  }, [feed?.recentlyWatched]);
+
+  const watchlistKeys = useMemo(() => {
+    const set = new Set<string>();
+    for (const w of feed?.watchlist || []) set.add(`${w.contentType}:${w.contentId}`);
+    return set;
+  }, [feed?.watchlist]);
+
+  const favoriteKeys = useMemo(() => {
+    const set = new Set<string>();
+    for (const f of feed?.favorites || []) set.add(`${f.contentType}:${f.contentId}`);
+    return set;
+  }, [feed?.favorites]);
+
+  const offlineContentKeys = useMemo(() => {
+    const set = new Set<string>();
+    for (const d of offlineEntries) {
+      if (d.status === 'completed') set.add(`${d.contentType}:${d.contentId}`);
+    }
+    return set;
+  }, [offlineEntries]);
+
+  const findNextEpisode = useCallback(
+    (episodeId: string): { id: string; title: string } | null => {
+      for (const s of feed?.series || []) {
+        const allEps = s.seasons.flatMap((sea) => sea.episodes);
+        const idx = allEps.findIndex((e) => e.id === episodeId);
+        if (idx >= 0 && idx + 1 < allEps.length) {
+          const next = allEps[idx + 1];
+          return { id: next.id, title: `S${next.seasonNumber}E${next.episodeNumber} · ${next.title}` };
+        }
+      }
+      return null;
+    },
+    [feed?.series],
+  );
+
+  const handlePlay = async (contentType: 'movie' | 'episode', contentId: string, startAtZero = false) => {
+    setBannerNotice(null);
+    const existingProg = progressMap.get(`${contentType}:${contentId}`);
+    const startPositionSeconds =
+      startAtZero || !existingProg || existingProg.completed ? 0 : existingProg.positionSeconds;
+
+    let title = 'CINEMA Playback';
+    let subtitleText: string | undefined;
+    if (contentType === 'movie') {
+      const m = feed?.movies.find((mov) => mov.id === contentId);
+      if (m) {
+        title = m.title;
+        subtitleText = m.releaseYear ? String(m.releaseYear) : undefined;
+      }
+    } else {
+      for (const s of feed?.series || []) {
+        const ep = s.seasons.flatMap((sea) => sea.episodes).find((e) => e.id === contentId);
+        if (ep) {
+          title = s.title;
+          subtitleText = `S${ep.seasonNumber}E${ep.episodeNumber} · ${ep.title}`;
+          break;
+        }
+      }
+    }
+
+    // If offline, automatically play local IndexedDB copy if available
+    if (!isOnline) {
+      const offline = await getOfflinePlayableByContent(contentType, contentId);
+      if (offline) {
+        setPlayerSession({
+          contentType,
+          contentId,
+          title,
+          subtitleText,
+          streamUrl: offline.objectUrl,
+          format: offline.format,
+          startPositionSeconds,
+          subtitles: offline.subtitles,
+          isOfflinePlayback: true,
+          nextEpisode: contentType === 'episode' ? findNextEpisode(contentId) : null,
+        });
+        return;
+      }
+      setBannerNotice('You are offline and this title has not been downloaded locally.');
+      return;
+    }
+
+    try {
+      const auth = await cinemaApi.authorizePlayback({
+        contentType,
+        contentId,
+        preferredQuality: preferences.preferredQuality,
+        action: 'stream',
+      });
+
+      const nativeBridge = getNativeMedia3Bridge();
+      if (nativeBridge) {
+        const res = await nativeBridge.playMedia({
+          contentType,
+          contentId,
+          title,
+          streamUrl: auth.streamUrl,
+          format: auth.format,
+          startPositionSeconds,
+          subtitles: auth.subtitles,
+        });
+        await cinemaApi.syncProgress({
+          contentType,
+          contentId,
+          positionSeconds: res.lastPositionSeconds,
+          durationSeconds: auth.durationSeconds,
+          completed: res.completed,
+          lastPlaybackAt: new Date().toISOString(),
+        });
+        await loadFeed();
+        return;
+      }
+
+      setPlayerSession({
+        contentType,
+        contentId,
+        title,
+        subtitleText,
+        streamUrl: auth.streamUrl,
+        format: auth.format,
+        startPositionSeconds,
+        subtitles: auth.subtitles,
+        attributionText: auth.attributionText,
+        nextEpisode: contentType === 'episode' ? findNextEpisode(contentId) : null,
+      });
+    } catch (err) {
+      setBannerNotice(err instanceof Error ? err.message : 'Unable to start playback.');
+    }
+  };
+
+  const handlePlayOffline = async (
+    assetId: string,
+    contentType: 'movie' | 'episode',
+    contentId: string,
+    title: string,
+  ) => {
+    const media = await getOfflinePlayableMedia(assetId);
+    if (!media) {
+      setBannerNotice('Offline file is missing or incomplete.');
+      return;
+    }
+    const existingProg = progressMap.get(`${contentType}:${contentId}`);
+    setPlayerSession({
+      contentType,
+      contentId,
+      title,
+      streamUrl: media.objectUrl,
+      format: media.format,
+      startPositionSeconds: existingProg && !existingProg.completed ? existingProg.positionSeconds : 0,
+      subtitles: media.subtitles,
+      isOfflinePlayback: true,
+      nextEpisode: contentType === 'episode' ? findNextEpisode(contentId) : null,
+    });
+  };
+
+  const handleDownload = async (
+    contentType: 'movie' | 'episode',
+    contentId: string,
+    title: string,
+    posterUrl: string | null,
+  ) => {
+    setBannerNotice(null);
+    try {
+      const auth = await cinemaApi.authorizePlayback({
+        contentType,
+        contentId,
+        preferredQuality: preferences.preferredQuality,
+        action: 'download',
+      });
+
+      const nativeBridge = getNativeMedia3Bridge();
+      if (nativeBridge) {
+        await nativeBridge.enqueueDownload({
+          assetId: auth.assetId,
+          contentType,
+          contentId,
+          title,
+          downloadUrl: auth.streamUrl,
+          format: auth.format,
+          quality: auth.qualityLabel,
+          totalBytes: auth.fileSizeBytes,
+        });
+        setBannerNotice(`Queued "${title}" in Android Media3 DownloadService.`);
+        return;
+      }
+
+      setBannerNotice(`Downloading "${title}" for offline playback...`);
+      await startOfflineDownload({
+        assetId: auth.assetId,
+        contentType,
+        contentId,
+        title,
+        posterUrl,
+        quality: auth.qualityLabel,
+        format: auth.format,
+        streamUrl: auth.streamUrl,
+        totalBytes: auth.fileSizeBytes,
+        checksumSha256: auth.checksumSha256,
+        subtitles: auth.subtitles,
+        onProgress: (updated) => {
+          setOfflineEntries((prev) => {
+            const idx = prev.findIndex((p) => p.assetId === updated.assetId);
+            if (idx === -1) return [updated, ...prev];
+            const copy = [...prev];
+            copy[idx] = updated;
+            return copy;
+          });
+        },
+        onSyncRemote: async (updated) => {
+          await cinemaApi.syncDownloadRecord({
+            assetId: updated.assetId,
+            contentType: updated.contentType,
+            contentId: updated.contentId,
+            deviceId: getDeviceId(),
+            platform: 'web_pwa',
+            status: updated.status,
+            quality: updated.quality,
+            bytesDownloaded: updated.bytesDownloaded,
+            totalBytes: updated.totalBytes,
+            errorMessage: updated.errorMessage,
+          });
+        },
+      });
+      await refreshOfflineList();
+    } catch (err) {
+      setBannerNotice(err instanceof Error ? err.message : 'Download authorization failed.');
+    }
+  };
+
+  if (!profile) {
+    return <AuthGate onAuthenticated={(p) => setProfile(p)} />;
+  }
+
+  const featured = feed?.featured || null;
+  const movies = feed?.movies || [];
+  const series = feed?.series || [];
+  const continueWatching = feed?.continueWatching || [];
+
+  const navItems: Array<{ id: MainTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
+    { id: 'home', label: 'Home', icon: Home },
+    { id: 'movies', label: 'Movies', icon: Film },
+    { id: 'series', label: 'Series', icon: Tv },
+    { id: 'search', label: 'Search', icon: Search },
+    { id: 'downloads', label: 'Downloads', icon: Download },
+    { id: 'profile', label: 'Profile', icon: User },
+  ];
+
+  return (
+    <div className="min-h-screen bg-[#08090c] text-[#f4f4f6] pb-20 md:pb-12">
+      {/* 3-Zone Top Bar Contract */}
+      <header className="sticky top-0 z-30 border-b border-white/[0.08] bg-[#08090c]/90 backdrop-blur-md">
+        <div className="mx-auto flex max-w-7xl items-center justify-between gap-8 px-4 sm:px-6 h-16">
+          <button
+            type="button"
+            onClick={() => setActiveTab('home')}
+            className="font-display text-lg font-bold tracking-tight text-white whitespace-nowrap shrink-0"
+          >
+            CINEMA
+          </button>
+
+          <nav aria-label="Primary navigation" className="hidden md:flex items-center gap-6">
+            {navItems.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setActiveTab(item.id)}
+                className={`text-sm font-medium transition-colors whitespace-nowrap shrink-0 pb-0.5 ${
+                  activeTab === item.id
+                    ? 'text-white border-b-2 border-rose-500'
+                    : 'text-zinc-400 hover:text-white'
+                }`}
+              >
+                {item.label}
+              </button>
+            ))}
+          </nav>
+
+          <div className="flex items-center gap-3 shrink-0">
+            <PWAInstallButton />
+            <button
+              type="button"
+              onClick={() => setActiveTab(profile.role === 'admin' && activeTab !== 'admin' ? 'admin' : 'profile')}
+              className="rounded-lg border border-white/15 bg-white/5 px-3 py-1.5 text-xs font-medium text-white hover:bg-white/10 transition-colors whitespace-nowrap shrink-0"
+            >
+              {profile.role === 'admin' ? 'Admin' : profile.displayName}
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <main className="mx-auto max-w-7xl px-4 sm:px-6 pt-6 space-y-10">
+        {bannerNotice && (
+          <div
+            role="status"
+            className="flex items-center justify-between gap-4 rounded-xl border border-white/15 bg-[#111319] px-4 py-3 text-xs text-zinc-200"
+          >
+            <span>{bannerNotice}</span>
+            <button
+              type="button"
+              onClick={() => setBannerNotice(null)}
+              className="text-zinc-400 hover:text-white shrink-0"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
+        {activeTab === 'home' && (
+          <div className="space-y-10">
+            {/* Featured Hero */}
+            {featured && (
+              <section className="relative overflow-hidden rounded-2xl border border-white/[0.08] bg-[#111319] min-h-[340px] sm:min-h-[420px] flex items-end">
+                {featured.backdropUrl && (
+                  <img
+                    src={featured.backdropUrl}
+                    alt={featured.title}
+                    referrerPolicy="no-referrer"
+                    className="absolute inset-0 h-full w-full object-cover"
+                  />
+                )}
+                <div className="absolute inset-0 bg-gradient-to-t from-[#08090c] via-[#08090c]/60 to-transparent" />
+                <div className="absolute inset-0 bg-gradient-to-r from-[#08090c]/90 via-[#08090c]/40 to-transparent" />
+
+                <div className="relative z-10 p-6 sm:p-10 max-w-2xl space-y-4">
+                  <div className="flex items-center gap-2 text-xs text-zinc-300 tabular-nums">
+                    <span>Featured Archive</span>
+                    {featured.releaseYear && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span>{featured.releaseYear}</span>
+                      </>
+                    )}
+                    {featured.runtimeMinutes && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span>{featured.runtimeMinutes} min</span>
+                      </>
+                    )}
+                    {featured.genres.length > 0 && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span>{featured.genres.join(', ')}</span>
+                      </>
+                    )}
+                  </div>
+
+                  <h1 className="font-display text-3xl sm:text-5xl font-bold tracking-tight text-white text-balance">
+                    {featured.title}
+                  </h1>
+                  <p className="text-sm sm:text-base text-zinc-300 line-clamp-3 leading-relaxed">
+                    {featured.overview}
+                  </p>
+
+                  <div className="flex flex-wrap items-center gap-3 pt-1">
+                    {featured.availability.playable && (
+                      <button
+                        type="button"
+                        onClick={() => handlePlay('movie', featured.id, false)}
+                        className="inline-flex items-center gap-2 rounded-lg bg-rose-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-rose-500 transition-colors whitespace-nowrap"
+                      >
+                        <Play className="h-4 w-4 fill-current" />
+                        Watch Now
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setSelectedMovie(featured)}
+                      className="inline-flex items-center gap-2 rounded-lg border border-white/20 bg-black/50 px-5 py-2.5 text-sm font-medium text-white hover:bg-white/10 transition-colors whitespace-nowrap backdrop-blur-sm"
+                    >
+                      <Info className="h-4 w-4" />
+                      Details
+                    </button>
+                  </div>
+                </div>
+              </section>
+            )}
+
+            {/* Continue Watching */}
+            {continueWatching.length > 0 && (
+              <section className="space-y-4">
+                <h2 className="font-display text-xl font-semibold text-white">Continue Watching</h2>
+                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-5">
+                  {continueWatching.map((p) => {
+                    const metrics = calculateProgressMetrics(p.positionSeconds, p.durationSeconds);
+                    if (p.contentType === 'movie') {
+                      const mov = movies.find((m) => m.id === p.contentId);
+                      if (!mov) return null;
+                      return (
+                        <MediaPosterCard
+                          key={p.id}
+                          title={mov.title}
+                          subtitle={`${metrics.percent}% watched`}
+                          posterUrl={mov.posterUrl}
+                          playable={mov.availability.playable}
+                          isOfflineCached={offlineContentKeys.has(`movie:${mov.id}`)}
+                          progressPercent={metrics.percent}
+                          remainingText={formatRemaining(metrics.remainingSeconds)}
+                          isTestFixture={mov.isTestFixture}
+                          onSelect={() => setSelectedMovie(mov)}
+                        />
+                      );
+                    }
+                    const ser = series.find((s) =>
+                      s.seasons.some((sea) => sea.episodes.some((e) => e.id === p.contentId)),
+                    );
+                    const ep = ser?.seasons.flatMap((sea) => sea.episodes).find((e) => e.id === p.contentId);
+                    if (!ser || !ep) return null;
+                    return (
+                      <MediaPosterCard
+                        key={p.id}
+                        title={`${ser.title} · S${ep.seasonNumber}E${ep.episodeNumber}`}
+                        subtitle={ep.title}
+                        posterUrl={ser.posterUrl}
+                        playable={ep.availability.playable}
+                        isOfflineCached={offlineContentKeys.has(`episode:${ep.id}`)}
+                        progressPercent={metrics.percent}
+                        remainingText={formatRemaining(metrics.remainingSeconds)}
+                        isTestFixture={ser.isTestFixture}
+                        onSelect={() => setSelectedSeries(ser)}
+                      />
+                    );
+                  })}
+                </div>
+              </section>
+            )}
+
+            {/* Trending Movies */}
+            <section className="space-y-4">
+              <div className="flex items-center justify-between">
+                <h2 className="font-display text-xl font-semibold text-white">Movies</h2>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('movies')}
+                  className="text-xs font-medium text-zinc-400 hover:text-white"
+                >
+                  View all
+                </button>
+              </div>
+              {loadingFeed && movies.length === 0 ? (
+                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-5">
+                  {[1, 2, 3, 4, 5].map((i) => (
+                    <div key={i} className="aspect-[3/4] rounded-xl bg-white/5 animate-pulse" />
+                  ))}
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-5">
+                  {movies.map((m) => (
+                    <MediaPosterCard
+                      key={m.id}
+                      title={m.title}
+                      subtitle={`${m.releaseYear || 'Archive'}${m.runtimeMinutes ? ` · ${m.runtimeMinutes}m` : ''}`}
+                      posterUrl={m.posterUrl}
+                      playable={m.availability.playable}
+                      isOfflineCached={offlineContentKeys.has(`movie:${m.id}`)}
+                      isTestFixture={m.isTestFixture}
+                      onSelect={() => setSelectedMovie(m)}
+                    />
+                  ))}
+                </div>
+              )}
+            </section>
+
+            {/* Popular Series */}
+            <section className="space-y-4">
+              <div className="flex items-center justify-between">
+                <h2 className="font-display text-xl font-semibold text-white">Series</h2>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('series')}
+                  className="text-xs font-medium text-zinc-400 hover:text-white"
+                >
+                  View all
+                </button>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-5">
+                {series.map((s) => (
+                  <MediaPosterCard
+                    key={s.id}
+                    title={s.title}
+                    subtitle={`${s.firstAirYear || 'Archive'} · ${s.seasons.length} Season${s.seasons.length === 1 ? '' : 's'}`}
+                    posterUrl={s.posterUrl}
+                    playable={s.seasons.some((sea) => sea.episodes.some((ep) => ep.availability.playable))}
+                    isTestFixture={s.isTestFixture}
+                    onSelect={() => setSelectedSeries(s)}
+                  />
+                ))}
+              </div>
+            </section>
+          </div>
+        )}
+
+        {activeTab === 'movies' && (
+          <section className="space-y-6">
+            <div className="flex items-center gap-3 border-b border-white/[0.08] pb-5">
+              <Clapperboard className="h-5 w-5 text-rose-500" aria-hidden="true" />
+              <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-white">Movies</h1>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-5">
+              {movies.map((m) => (
+                <MediaPosterCard
+                  key={m.id}
+                  title={m.title}
+                  subtitle={`${m.releaseYear || 'Archive'}${m.genres[0] ? ` · ${m.genres[0]}` : ''}`}
+                  posterUrl={m.posterUrl}
+                  playable={m.availability.playable}
+                  isOfflineCached={offlineContentKeys.has(`movie:${m.id}`)}
+                  isTestFixture={m.isTestFixture}
+                  onSelect={() => setSelectedMovie(m)}
+                />
+              ))}
+            </div>
+          </section>
+        )}
+
+        {activeTab === 'series' && (
+          <section className="space-y-6">
+            <div className="flex items-center gap-3 border-b border-white/[0.08] pb-5">
+              <Tv className="h-5 w-5 text-rose-500" aria-hidden="true" />
+              <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-white">Series</h1>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-5">
+              {series.map((s) => (
+                <MediaPosterCard
+                  key={s.id}
+                  title={s.title}
+                  subtitle={`${s.firstAirYear || 'Archive'} · ${s.seasons.length} Season${s.seasons.length === 1 ? '' : 's'}`}
+                  posterUrl={s.posterUrl}
+                  playable={s.seasons.some((sea) => sea.episodes.some((ep) => ep.availability.playable))}
+                  isTestFixture={s.isTestFixture}
+                  onSelect={() => setSelectedSeries(s)}
+                />
+              ))}
+            </div>
+          </section>
+        )}
+
+        {activeTab === 'search' && (
+          <SearchView
+            offlineContentKeys={offlineContentKeys}
+            onSelectMovie={(m) => setSelectedMovie(m)}
+            onSelectSeries={(s) => setSelectedSeries(s)}
+          />
+        )}
+
+        {activeTab === 'downloads' && (
+          <DownloadsView
+            entries={offlineEntries}
+            onPause={async (assetId) => {
+              await pauseOfflineDownload(assetId);
+              await refreshOfflineList();
+            }}
+            onResumeOrRetry={(entry) =>
+              handleDownload(entry.contentType, entry.contentId, entry.title, entry.posterUrl)
+            }
+            onDelete={async (assetId) => {
+              await deleteOfflineDownload(assetId);
+              await refreshOfflineList();
+            }}
+            onPlayOffline={(entry) =>
+              handlePlayOffline(entry.assetId, entry.contentType, entry.contentId, entry.title)
+            }
+          />
+        )}
+
+        {activeTab === 'profile' && (
+          <ProfileView
+            profile={profile}
+            preferences={preferences}
+            movies={movies}
+            series={series}
+            recentlyWatched={feed?.recentlyWatched || []}
+            watchlist={feed?.watchlist || []}
+            onUpdatePreferences={setPreferences}
+            onSelectMovie={(m) => setSelectedMovie(m)}
+            onSelectSeries={(s) => setSelectedSeries(s)}
+            onOpenAdmin={() => setActiveTab('admin')}
+            onLogout={() => {
+              setAuthToken(null);
+              setProfile(null);
+              setFeed(null);
+            }}
+          />
+        )}
+
+        {activeTab === 'admin' && profile.role === 'admin' && (
+          <AdminDashboard onBack={() => setActiveTab('profile')} onCatalogChanged={loadFeed} />
+        )}
+      </main>
+
+      {/* Mobile Bottom Thumb-Zone Tab Bar */}
+      <nav
+        aria-label="Mobile navigation"
+        className="md:hidden fixed bottom-0 left-0 right-0 z-30 border-t border-white/[0.08] bg-[#08090c]/95 backdrop-blur-md grid grid-cols-5 h-14"
+      >
+        {navItems.slice(0, 5).map((item) => {
+          const Icon = item.icon;
+          const active = activeTab === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => setActiveTab(item.id)}
+              className={`flex flex-col items-center justify-center min-h-[44px] ${
+                active ? 'text-rose-500' : 'text-zinc-400'
+              }`}
+            >
+              <Icon className="h-4 w-4" aria-hidden="true" />
+              <span className="text-[10px] font-medium mt-0.5">{item.label}</span>
+            </button>
+          );
+        })}
+      </nav>
+
+      <OfflineIndicator onOpenDownloads={() => setActiveTab('downloads')} />
+
+      {(selectedMovie || selectedSeries) && (
+        <DetailModal
+          movie={selectedMovie}
+          series={selectedSeries}
+          progressMap={progressMap}
+          watchlistKeys={watchlistKeys}
+          favoriteKeys={favoriteKeys}
+          offlineEntries={offlineEntries}
+          onClose={() => {
+            setSelectedMovie(null);
+            setSelectedSeries(null);
+          }}
+          onPlay={(cType, cId, zero) => {
+            setSelectedMovie(null);
+            setSelectedSeries(null);
+            handlePlay(cType, cId, zero);
+          }}
+          onPlayOffline={(assetId, cType, cId, title) => {
+            setSelectedMovie(null);
+            setSelectedSeries(null);
+            handlePlayOffline(assetId, cType, cId, title);
+          }}
+          onDownload={handleDownload}
+          onToggleWatchlist={async (cType, cId) => {
+            await cinemaApi.toggleWatchlist(cType, cId);
+            await loadFeed();
+          }}
+          onToggleFavorite={async (cType, cId) => {
+            await cinemaApi.toggleFavorite(cType, cId);
+            await loadFeed();
+          }}
+        />
+      )}
+
+      {playerSession && (
+        <VideoPlayerModal
+          session={playerSession}
+          preferences={preferences}
+          onClose={() => setPlayerSession(null)}
+          onProgressSynced={() => {
+            if (isOnline) loadFeed();
+          }}
+          onPlayNextEpisode={(epId) => handlePlay('episode', epId, true)}
+        />
+      )}
+    </div>
+  );
+}
