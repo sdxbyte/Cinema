@@ -51,7 +51,7 @@ test('CINEMA E2E: direct browse-first catalog, offline IndexedDB playback, optio
   await page.getByLabel('Password').fill('admin');
   await page.locator('form button[type="submit"]').click();
 
-  await expect(page.getByRole('button', { name: 's.adhikari' })).toBeVisible({ timeout: 10000 });
+  await expect(page.getByRole('button', { name: 's.adhikari', exact: true })).toBeVisible({ timeout: 10000 });
   await expect(page.getByRole('button', { name: 'Admin', exact: true })).toHaveCount(0);
 
   // 5. Share a recommendation note while signed in
@@ -59,5 +59,5 @@ test('CINEMA E2E: direct browse-first catalog, offline IndexedDB playback, optio
   await page.getByPlaceholder('Write why people should watch this...').fill('Must watch classic!');
   await page.getByRole('button', { name: 'Share Recommendation' }).click();
   await page.getByRole('button', { name: 'Close details' }).click();
-  await expect(page.getByText('Must watch classic!')).toBeVisible({ timeout: 10000 });
+  await expect(page.getByText('Must watch classic!').first()).toBeVisible({ timeout: 10000 });
 });
