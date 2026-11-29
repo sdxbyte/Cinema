@@ -109,7 +109,17 @@ export function createCinemaApp(db: CinemaDatabase) {
       .filter(Boolean);
     const appUrl = process.env.APP_URL?.trim();
     const hostOrigin = req.headers.host ? `${req.protocol}://${req.headers.host}` : '';
-    const allowlist = new Set([appUrl, hostOrigin, 'http://localhost:3000', ...allowedEnv].filter(Boolean));
+    const allowlist = new Set(
+      [
+        appUrl,
+        hostOrigin,
+        'http://localhost:3000',
+        'https://localhost',
+        'http://localhost',
+        'capacitor://localhost',
+        ...allowedEnv,
+      ].filter(Boolean),
+    );
 
     if (origin && allowlist.has(origin)) {
       res.setHeader('Access-Control-Allow-Origin', origin);

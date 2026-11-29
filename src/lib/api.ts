@@ -1,3 +1,4 @@
+import { Capacitor } from '@capacitor/core';
 import type {
   ActivityLogEntry,
   AuthorizedPlaybackPayload,
@@ -42,6 +43,41 @@ export function getDeviceId(): string {
   return `web-${Math.abs(hash).toString(16)}`;
 }
 
+const DEFAULT_REMOTE_API_URL = 'https://ais-pre-4to4jxhrsoxzapzxz3jzg5-576079603907.europe-west2.run.app';
+const SERVER_URL_STORAGE_KEY = 'cinema_server_url';
+
+export function isNativeApp(): boolean {
+  return typeof window !== 'undefined' && Capacitor.isNativePlatform();
+}
+
+export function getApiBaseUrl(): string {
+  if (!isNativeApp()) return '';
+  try {
+    const saved = window.localStorage.getItem(SERVER_URL_STORAGE_KEY)?.trim();
+    if (saved) return saved.replace(/\/$/, '');
+  } catch {
+    // Ignore storage read errors
+  }
+  const envUrl = (import.meta as unknown as { env?: Record<string, string | undefined> }).env?.VITE_CINEMA_API_URL?.trim();
+  return (envUrl || DEFAULT_REMOTE_API_URL).replace(/\/$/, '');
+}
+
+export function setApiBaseUrl(url: string): void {
+  if (typeof window === 'undefined') return;
+  const cleaned = url.trim().replace(/\/$/, '');
+  if (cleaned) {
+    window.localStorage.setItem(SERVER_URL_STORAGE_KEY, cleaned);
+  } else {
+    window.localStorage.removeItem(SERVER_URL_STORAGE_KEY);
+  }
+}
+
+export function resolveApiUrl(pathOrUrl: string): string {
+  if (!pathOrUrl.startsWith('/')) return pathOrUrl;
+  const base = getApiBaseUrl();
+  return base ? `${base}${pathOrUrl}` : pathOrUrl;
+}
+
 async function apiFetch<T>(url: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers || {});
   if (!headers.has('Content-Type') && init.body) {
@@ -52,7 +88,7 @@ async function apiFetch<T>(url: string, init: RequestInit = {}): Promise<T> {
   }
   headers.set('X-Requested-With', 'XMLHttpRequest');
 
-  const response = await fetch(url, { ...init, headers });
+  const response = await fetch(resolveApiUrl(url), { ...init, headers });
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
     throw new Error((data as { error?: string }).error || `Request failed (${response.status})`);
@@ -170,16 +206,25 @@ export const cinemaApi = {
   getSeriesDetail: (id: string) =>
     apiFetch<{ series: SeriesItem }>(`/api/catalog/series/${encodeURIComponent(id)}`),
 
-  authorizePlayback: (body: {
+  authorizePlayback: async (body: {
     contentType: 'movie' | 'episode';
     contentId: string;
     preferredQuality?: string;
     action: 'stream' | 'download';
-  }) =>
-    apiFetch<AuthorizedPlaybackPayload>('/api/playback/authorize', {
+  }) => {
+    const payload = await apiFetch<AuthorizedPlaybackPayload>('/api/playback/authorize', {
       method: 'POST',
       body: JSON.stringify(body),
-    }),
+    });
+    return {
+      ...payload,
+      streamUrl: resolveApiUrl(payload.streamUrl),
+      subtitles: payload.subtitles.map((sub) => ({
+        ...sub,
+        url: resolveApiUrl(sub.url),
+      })),
+    };
+  },
 
   syncProgress: async (body: {
     contentType: 'movie' | 'episode';

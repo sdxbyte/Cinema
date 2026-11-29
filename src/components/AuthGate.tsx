@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { KeyRound, Lock, ShieldCheck, Ticket } from 'lucide-react';
 import type { UserProfile } from '../../packages/shared/src/types.ts';
-import { cinemaApi, setAuthToken } from '../lib/api.ts';
+import { cinemaApi, getApiBaseUrl, isNativeApp, setApiBaseUrl, setAuthToken } from '../lib/api.ts';
 
 interface AuthGateProps {
   onAuthenticated: (profile: UserProfile) => void;
@@ -22,6 +22,8 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const nativeApp = isNativeApp();
+  const [serverUrl, setServerUrl] = useState(() => getApiBaseUrl());
 
   useEffect(() => {
     let active = true;
@@ -297,6 +299,25 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
             {error && (
               <div role="alert" className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-200">
                 {error}
+              </div>
+            )}
+
+            {nativeApp && (
+              <div>
+                <label htmlFor="server-url-input" className="block text-xs font-medium text-zinc-400 mb-1.5">
+                  CINEMA Server URL
+                </label>
+                <input
+                  id="server-url-input"
+                  type="url"
+                  value={serverUrl}
+                  onChange={(e) => {
+                    setServerUrl(e.target.value);
+                    setApiBaseUrl(e.target.value);
+                  }}
+                  placeholder="https://your-cinema-server.example"
+                  className="w-full rounded-lg border border-white/10 bg-[#08090c] px-3.5 py-2 text-xs text-zinc-200 placeholder:text-zinc-600 focus:border-rose-500 focus:outline-none font-mono"
+                />
               </div>
             )}
 

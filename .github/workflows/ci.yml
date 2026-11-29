@@ -14,7 +14,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - run: npm install --no-audit --no-fund
+      - run: npm install --legacy-peer-deps --no-audit --no-fund
       - run: npm run lint
       - run: npm test
       - run: npm run build
@@ -38,23 +38,27 @@ jobs:
       - uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
-          java-version: '17'
+          java-version: '21'
       - uses: android-actions/setup-android@v3
-      - run: npm install --no-audit --no-fund
+      - run: npm install --legacy-peer-deps --no-audit --no-fund
+      - run: npm install --no-save --legacy-peer-deps --no-audit --no-fund @capacitor/android@^8.6.3
       - run: npm run build
-      - name: Sync Web Bundle into Android Assets
+      - name: Copy Web Bundle into Android Assets
         run: |
-          cd apps/mobile
-          npm install --no-save --no-audit --no-fund @capacitor/core @capacitor/cli @capacitor/android
-          npx cap sync android
-      - name: Setup Gradle 8.7
+          ASSETS_DIR="apps/mobile/android/app/src/main/assets"
+          rm -rf "$ASSETS_DIR/public"
+          mkdir -p "$ASSETS_DIR/public"
+          cp -r dist/. "$ASSETS_DIR/public/"
+          cp apps/mobile/capacitor.config.json "$ASSETS_DIR/capacitor.config.json"
+          echo "[]" > "$ASSETS_DIR/capacitor.plugins.json"
+      - name: Setup Gradle 8.14.3
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '8.7'
-      - name: Build Debug APK (com.sdxbyte.cinema)
+          gradle-version: '8.14.3'
+      - name: Build Universal APK (com.sdxbyte.cinema)
         working-directory: apps/mobile/android
         run: gradle assembleDebug
       - uses: actions/upload-artifact@v4
         with:
-          name: cinema-android-debug-apk
+          name: cinema-android-universal-apk
           path: apps/mobile/android/app/build/outputs/apk/debug/*.apk
