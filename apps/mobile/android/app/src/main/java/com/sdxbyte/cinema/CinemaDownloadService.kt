@@ -25,7 +25,7 @@ class CinemaDownloadService : DownloadService(
     FOREGROUND_NOTIFICATION_ID,
     DEFAULT_FOREGROUND_NOTIFICATION_UPDATE_INTERVAL,
     CHANNEL_ID,
-    android.R.string.ok,
+    R.string.download_channel_name,
     0
 ) {
     override fun getDownloadManager(): DownloadManager {
@@ -80,7 +80,7 @@ object CinemaDownloadStore {
 
     fun getCacheDataSourceFactory(context: Context): CacheDataSource.Factory {
         val upstream = DefaultHttpDataSource.Factory()
-            .setAllowCrossProtocolRedirects(false)
+            .setAllowCrossProtocolRedirects(true)
         return CacheDataSource.Factory()
             .setCache(getDownloadCache(context))
             .setUpstreamDataSourceFactory(upstream)
@@ -93,6 +93,7 @@ object CinemaDownloadStore {
             downloadManager ?: run {
                 val dbProvider = StandaloneDatabaseProvider(context)
                 val upstream = DefaultHttpDataSource.Factory()
+                    .setAllowCrossProtocolRedirects(true)
                 val manager = DownloadManager(
                     context,
                     dbProvider,

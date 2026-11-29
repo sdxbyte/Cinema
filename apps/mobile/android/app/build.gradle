@@ -5,11 +5,11 @@ plugins {
 
 android {
     namespace "com.sdxbyte.cinema"
-    compileSdk 35
+    compileSdk 36
 
     defaultConfig {
         applicationId "com.sdxbyte.cinema"
-        minSdk 26
+        minSdk 24
         targetSdk 35
         versionCode 1
         versionName "1.0.0"
@@ -42,20 +42,20 @@ android {
     }
 
     compileOptions {
-        sourceCompatibility JavaVersion.VERSION_17
-        targetCompatibility JavaVersion.VERSION_17
+        sourceCompatibility JavaVersion.VERSION_21
+        targetCompatibility JavaVersion.VERSION_21
     }
 
     kotlinOptions {
-        jvmTarget = "17"
+        jvmTarget = "21"
     }
 }
 
 dependencies {
     implementation fileTree(include: ['*.jar'], dir: 'libs')
-    implementation "androidx.appcompat:appcompat:1.7.0"
-    implementation "androidx.core:core-ktx:1.15.0"
-    implementation "androidx.activity:activity-ktx:1.9.3"
+    implementation "androidx.appcompat:appcompat:1.7.1"
+    implementation "androidx.core:core-ktx:1.17.0"
+    implementation "androidx.activity:activity-ktx:1.11.0"
     implementation project(':capacitor-android')
 
     // Android Media3 / ExoPlayer + HLS + DASH + Session + Offline DownloadService
