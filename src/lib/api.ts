@@ -209,11 +209,39 @@ export const cinemaApi = {
     }
   },
 
-  refreshScrapedCatalog: (query?: string) =>
-    apiFetch<{ ok: boolean; addedMovies: number; addedSeries: number; sourcesChecked: string[] }>('/api/catalog/scrape', {
-      method: 'POST',
-      body: JSON.stringify({ query }),
-    }),
+  refreshScrapedCatalog: async (query?: string, page = 1) => {
+    if (isNativeApp() && !getApiBaseUrl()) {
+      const prev = await loadCatalogCache<HomeFeedPayload>('home_feed').catch(() => null);
+      const prevMovieCount = prev?.movies.length ?? 0;
+      const prevSeriesCount = prev?.series.length ?? 0;
+      const scraped = await scrapeStandaloneCatalog(query, page);
+      const feed: HomeFeedPayload = {
+        featured: scraped.movies[0] || prev?.featured || null,
+        movies: scraped.movies,
+        series: scraped.series,
+        continueWatching: prev?.continueWatching || [],
+        recentlyWatched: prev?.recentlyWatched || [],
+        watchlist: prev?.watchlist || [],
+        favorites: prev?.favorites || [],
+        recommendations: prev?.recommendations || [],
+      };
+      await saveCatalogCache('home_feed', feed).catch(() => {});
+      return {
+        ok: true,
+        page,
+        addedMovies: Math.max(0, scraped.movies.length - prevMovieCount),
+        addedSeries: Math.max(0, scraped.series.length - prevSeriesCount),
+        sourcesChecked: ['Internet Archive', 'Internet Archive TV', 'NASA Archive', 'Wikimedia Commons'],
+      };
+    }
+    return apiFetch<{ ok: boolean; page?: number; addedMovies: number; addedSeries: number; sourcesChecked: string[] }>(
+      '/api/catalog/scrape',
+      {
+        method: 'POST',
+        body: JSON.stringify({ query, page }),
+      },
+    );
+  },
 
   searchCatalog: async (params: {
     q?: string;

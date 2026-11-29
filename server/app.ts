@@ -377,13 +377,13 @@ export function createCinemaApp(db: CinemaDatabase) {
     // On live web/Vercel cold starts (non-test), populate multi-site scraped catalog if empty
     if (!db.hasScrapedContent() && process.env.NODE_ENV !== 'test' && !process.env.VITEST) {
       if (!activeScrapePromise) {
-        activeScrapePromise = syncScrapedCatalog(db, undefined, 4).finally(() => {
+        activeScrapePromise = syncScrapedCatalog(db, undefined, 6, 1).finally(() => {
           activeScrapePromise = null;
         });
       }
       await Promise.race([
         activeScrapePromise,
-        new Promise((resolve) => setTimeout(resolve, 4000)),
+        new Promise((resolve) => setTimeout(resolve, 4500)),
       ]).catch(() => {});
     }
 
@@ -417,9 +417,10 @@ export function createCinemaApp(db: CinemaDatabase) {
 
   app.post('/api/catalog/scrape', scrapeRateLimit, async (req, res) => {
     const q = typeof req.body?.query === 'string' ? req.body.query.trim() : undefined;
+    const page = typeof req.body?.page === 'number' && Number.isFinite(req.body.page) ? Math.max(1, Math.round(req.body.page)) : 1;
     try {
-      const summary = await syncScrapedCatalog(db, q || undefined, 4);
-      res.json({ ok: true, ...summary });
+      const summary = await syncScrapedCatalog(db, q || undefined, 6, page);
+      res.json({ ok: true, page, ...summary });
     } catch (err) {
       res.status(502).json({
         ok: false,

@@ -104,19 +104,19 @@ function inferGenres(text: string, fallback: string): string[] {
   return Array.from(new Set(out)).slice(0, 3);
 }
 
-async function scrapeInternetArchiveMovies(query?: string, limit = 6): Promise<ScrapedMovieCandidate[]> {
+async function scrapeInternetArchiveMovies(query?: string, limit = 8, page = 1): Promise<ScrapedMovieCandidate[]> {
   const cleanQ = query?.replace(/["()]/g, ' ').trim();
   const qExpr = cleanQ
-    ? `(${cleanQ}) AND (collection:feature_films OR collection:sci-fi_horror OR collection:animationandcartoons OR collection:opensource_movies) AND mediatype:movies`
-    : `(collection:feature_films OR collection:opensource_movies) AND mediatype:movies`;
+    ? `(${cleanQ}) AND (collection:feature_films OR collection:sci-fi_horror OR collection:film_noir OR collection:comedy_films OR collection:animationandcartoons OR collection:opensource_movies) AND mediatype:movies`
+    : `(collection:feature_films OR collection:sci-fi_horror OR collection:film_noir OR collection:comedy_films OR collection:animationandcartoons OR collection:opensource_movies) AND mediatype:movies`;
 
   const searchUrl =
     `https://archive.org/advancedsearch.php?q=${encodeURIComponent(qExpr)}` +
-    `&fl[]=identifier,title,year,description,language&sort[]=downloads+desc&rows=${limit + 3}&output=json`;
+    `&fl[]=identifier,title,year,description,language&sort[]=downloads+desc&rows=${limit + 4}&page=${page}&output=json`;
 
   const resp = await fetch(searchUrl, {
     headers: { Accept: 'application/json', 'User-Agent': USER_AGENT },
-    signal: AbortSignal.timeout(5500),
+    signal: AbortSignal.timeout(6000),
   });
   if (!resp.ok) return [];
 
@@ -138,19 +138,20 @@ async function scrapeInternetArchiveMovies(query?: string, limit = 6): Promise<S
       try {
         const filesResp = await fetch(
           `https://archive.org/metadata/${encodeURIComponent(doc.identifier)}/files`,
-          { headers: { Accept: 'application/json', 'User-Agent': USER_AGENT }, signal: AbortSignal.timeout(4000) },
+          { headers: { Accept: 'application/json', 'User-Agent': USER_AGENT }, signal: AbortSignal.timeout(4500) },
         );
         if (!filesResp.ok) return null;
         const filesJson = (await filesResp.json()) as {
           result?: Array<{ name: string; format?: string; size?: string; length?: string }>;
         };
         const files = filesJson.result || [];
-        const mp4 = files.find(
-          (f) =>
-            f.name.toLowerCase().endsWith('.mp4') &&
-            !f.name.toLowerCase().includes('.ia.mp4') &&
-            (!f.format || f.format.toLowerCase().includes('mpeg4')),
-        ) || files.find((f) => f.name.toLowerCase().endsWith('.mp4'));
+        const mp4 =
+          files.find(
+            (f) =>
+              f.name.toLowerCase().endsWith('.mp4') &&
+              !f.name.toLowerCase().includes('.ia.mp4') &&
+              (!f.format || f.format.toLowerCase().includes('mpeg4')),
+          ) || files.find((f) => f.name.toLowerCase().endsWith('.mp4'));
         if (!mp4) return null;
 
         const streamUrl = `https://archive.org/download/${encodeURIComponent(doc.identifier)}/${mp4.name
@@ -205,19 +206,19 @@ async function scrapeInternetArchiveMovies(query?: string, limit = 6): Promise<S
   return resolved.filter((m): m is ScrapedMovieCandidate => m !== null).slice(0, limit);
 }
 
-async function scrapeInternetArchiveSeries(query?: string, limit = 3): Promise<ScrapedSeriesCandidate[]> {
+async function scrapeInternetArchiveSeries(query?: string, limit = 4, page = 1): Promise<ScrapedSeriesCandidate[]> {
   const cleanQ = query?.replace(/["()]/g, ' ').trim();
   const qExpr = cleanQ
     ? `(${cleanQ}) AND (collection:classic_tv OR collection:television) AND mediatype:movies`
-    : `collection:classic_tv AND mediatype:movies`;
+    : `(collection:classic_tv OR collection:television) AND mediatype:movies`;
 
   const searchUrl =
     `https://archive.org/advancedsearch.php?q=${encodeURIComponent(qExpr)}` +
-    `&fl[]=identifier,title,year,description,language&sort[]=downloads+desc&rows=${limit + 3}&output=json`;
+    `&fl[]=identifier,title,year,description,language&sort[]=downloads+desc&rows=${limit + 4}&page=${page}&output=json`;
 
   const resp = await fetch(searchUrl, {
     headers: { Accept: 'application/json', 'User-Agent': USER_AGENT },
-    signal: AbortSignal.timeout(5500),
+    signal: AbortSignal.timeout(6000),
   });
   if (!resp.ok) return [];
 
@@ -239,7 +240,7 @@ async function scrapeInternetArchiveSeries(query?: string, limit = 3): Promise<S
       try {
         const filesResp = await fetch(
           `https://archive.org/metadata/${encodeURIComponent(doc.identifier)}/files`,
-          { headers: { Accept: 'application/json', 'User-Agent': USER_AGENT }, signal: AbortSignal.timeout(4000) },
+          { headers: { Accept: 'application/json', 'User-Agent': USER_AGENT }, signal: AbortSignal.timeout(4500) },
         );
         if (!filesResp.ok) return null;
         const filesJson = (await filesResp.json()) as {
@@ -258,7 +259,7 @@ async function scrapeInternetArchiveSeries(query?: string, limit = 3): Promise<S
         const showTitle = (doc.title || doc.identifier).slice(0, 180);
 
         const episodes = mp4s
-          .slice(0, 8)
+          .slice(0, 12)
           .map((epFile, idx) => {
             const streamUrl = `https://archive.org/download/${encodeURIComponent(doc.identifier)}/${epFile.name
               .split('/')
@@ -310,11 +311,12 @@ async function scrapeInternetArchiveSeries(query?: string, limit = 3): Promise<S
   return resolved.filter((s): s is ScrapedSeriesCandidate => s !== null).slice(0, limit);
 }
 
-async function scrapeNasaVideos(query?: string, limit = 4): Promise<ScrapedMovieCandidate[]> {
-  const q = query?.trim() || 'apollo documentary';
+async function scrapeNasaVideos(query?: string, limit = 5, page = 1): Promise<ScrapedMovieCandidate[]> {
+  const defaultTopics = ['apollo documentary', 'earth from space', 'james webb', 'mars rover'];
+  const q = query?.trim() || defaultTopics[(page - 1) % defaultTopics.length];
   const resp = await fetch(
-    `https://images-api.nasa.gov/search?q=${encodeURIComponent(q)}&media_type=video&page_size=${limit + 2}`,
-    { headers: { Accept: 'application/json', 'User-Agent': USER_AGENT }, signal: AbortSignal.timeout(5000) },
+    `https://images-api.nasa.gov/search?q=${encodeURIComponent(q)}&media_type=video&page=${page}&page_size=${limit + 2}`,
+    { headers: { Accept: 'application/json', 'User-Agent': USER_AGENT }, signal: AbortSignal.timeout(5500) },
   );
   if (!resp.ok) return [];
 
@@ -389,11 +391,13 @@ async function scrapeNasaVideos(query?: string, limit = 4): Promise<ScrapedMovie
   return resolved.filter((m): m is ScrapedMovieCandidate => m !== null).slice(0, limit);
 }
 
-async function scrapePeerTubeCinema(query?: string, limit = 4): Promise<ScrapedMovieCandidate[]> {
-  const q = query?.trim() || 'blender open movie';
+async function scrapePeerTubeCinema(query?: string, limit = 5, page = 1): Promise<ScrapedMovieCandidate[]> {
+  const defaultQueries = ['blender open movie', 'short film', 'science fiction film', 'documentary film'];
+  const q = query?.trim() || defaultQueries[(page - 1) % defaultQueries.length];
+  const start = (page - 1) * limit;
   const searchResp = await fetch(
-    `https://sepiasearch.org/api/v1/search/videos?search=${encodeURIComponent(q)}&nsfw=false&count=${limit + 3}`,
-    { headers: { Accept: 'application/json', 'User-Agent': USER_AGENT }, signal: AbortSignal.timeout(5000) },
+    `https://sepiasearch.org/api/v1/search/videos?search=${encodeURIComponent(q)}&nsfw=false&start=${start}&count=${limit + 3}`,
+    { headers: { Accept: 'application/json', 'User-Agent': USER_AGENT }, signal: AbortSignal.timeout(5500) },
   );
   if (!searchResp.ok) return [];
 
@@ -471,16 +475,18 @@ async function scrapePeerTubeCinema(query?: string, limit = 4): Promise<ScrapedM
   return resolved.filter((m): m is ScrapedMovieCandidate => m !== null).slice(0, limit);
 }
 
-async function scrapeWikimediaFilms(query?: string, limit = 3): Promise<ScrapedMovieCandidate[]> {
-  const q = query?.trim() ? `filetype:video ${query.trim()}` : 'filetype:video silent film';
+async function scrapeWikimediaFilms(query?: string, limit = 4, page = 1): Promise<ScrapedMovieCandidate[]> {
+  const defaultQueries = ['filetype:video silent film', 'filetype:video documentary', 'filetype:video feature film', 'filetype:video animation'];
+  const q = query?.trim() ? `filetype:video ${query.trim()}` : defaultQueries[(page - 1) % defaultQueries.length];
+  const offset = (page - 1) * limit;
   const url =
     `https://commons.wikimedia.org/w/api.php?action=query&generator=search` +
-    `&gsrsearch=${encodeURIComponent(q)}&gsrnamespace=6&gsrlimit=${limit + 2}` +
+    `&gsrsearch=${encodeURIComponent(q)}&gsrnamespace=6&gsrlimit=${limit + 2}&gsroffset=${offset}` +
     `&prop=videoinfo&viprop=url|mime|size|thumburl&iiurlwidth=640&format=json&origin=*`;
 
   const resp = await fetch(url, {
     headers: { Accept: 'application/json', 'User-Agent': USER_AGENT },
-    signal: AbortSignal.timeout(5000),
+    signal: AbortSignal.timeout(5500),
   });
   if (!resp.ok) return [];
 
@@ -540,13 +546,18 @@ async function scrapeWikimediaFilms(query?: string, limit = 3): Promise<ScrapedM
   return out;
 }
 
-export async function scrapeMultiSiteCatalog(query?: string, limitPerSource = 4): Promise<MultiScrapeResult> {
+export async function scrapeMultiSiteCatalog(
+  query?: string,
+  limitPerSource = 6,
+  page = 1,
+): Promise<MultiScrapeResult> {
+  const safePage = Math.max(1, Math.min(20, page));
   const tasks = await Promise.allSettled([
-    scrapeInternetArchiveMovies(query, limitPerSource),
-    scrapeInternetArchiveSeries(query, Math.max(2, Math.floor(limitPerSource / 2))),
-    scrapeNasaVideos(query, Math.max(2, Math.floor(limitPerSource / 2))),
-    scrapePeerTubeCinema(query, Math.max(2, Math.floor(limitPerSource / 2))),
-    scrapeWikimediaFilms(query, Math.max(2, Math.floor(limitPerSource / 2))),
+    scrapeInternetArchiveMovies(query, limitPerSource, safePage),
+    scrapeInternetArchiveSeries(query, Math.max(3, Math.floor(limitPerSource * 0.6)), safePage),
+    scrapeNasaVideos(query, Math.max(3, Math.floor(limitPerSource * 0.7)), safePage),
+    scrapePeerTubeCinema(query, Math.max(3, Math.floor(limitPerSource * 0.7)), safePage),
+    scrapeWikimediaFilms(query, Math.max(3, Math.floor(limitPerSource * 0.6)), safePage),
   ]);
 
   const movies: ScrapedMovieCandidate[] = [];
@@ -580,9 +591,10 @@ export async function scrapeMultiSiteCatalog(query?: string, limitPerSource = 4)
 export async function syncScrapedCatalog(
   db: CinemaDatabase,
   query?: string,
-  limitPerSource = 4,
+  limitPerSource = 6,
+  page = 1,
 ): Promise<{ addedMovies: number; addedSeries: number; sourcesChecked: string[] }> {
-  const scraped = await scrapeMultiSiteCatalog(query, limitPerSource);
+  const scraped = await scrapeMultiSiteCatalog(query, limitPerSource, page);
   let addedMovies = 0;
   let addedSeries = 0;
 

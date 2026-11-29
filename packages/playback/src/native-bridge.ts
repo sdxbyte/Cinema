@@ -31,6 +31,7 @@ export interface CinemaMedia3Plugin {
   getDownloads(): Promise<{
     items: Array<{
       assetId: string;
+      title?: string;
       status: 'queued' | 'downloading' | 'paused' | 'completed' | 'failed';
       bytesDownloaded: number;
       totalBytes: number;
