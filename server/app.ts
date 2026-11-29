@@ -493,11 +493,13 @@ export function createCinemaApp(db: CinemaDatabase) {
     res.json({ recommendation: rec });
   });
 
-  app.post('/api/recommendations', requireAuth, (req: AuthenticatedRequest, res) => {
+  app.post('/api/recommendations', (req: AuthenticatedRequest, res) => {
+    const user = resolveOptionalUser(req);
     const schema = z.object({
       contentType: z.enum(['movie', 'series']),
       contentId: z.string().min(1),
       note: z.string().trim().min(1).max(400),
+      authorName: z.string().trim().min(1).max(60).optional(),
     });
     const parsed = schema.safeParse(req.body);
     if (!parsed.success) {
@@ -511,8 +513,8 @@ export function createCinemaApp(db: CinemaDatabase) {
       return res.status(404).json({ error: 'Title not found.' });
     }
     const recommendation = db.createRecommendation({
-      userId: req.user!.id,
-      authorName: req.user!.displayName,
+      userId: user?.id || db.getOrCreateGuestUserId(),
+      authorName: user?.displayName || parsed.data.authorName || 'Viewer',
       contentType: parsed.data.contentType,
       contentId: parsed.data.contentId,
       title: target.title,

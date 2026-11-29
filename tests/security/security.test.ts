@@ -60,7 +60,7 @@ describe('CINEMA Security Verification Suite', () => {
     db.close();
   });
 
-  it('denies unauthenticated access to account, recommendation creation, and admin endpoints', async () => {
+  it('denies unauthenticated access to account, progress, admin, and unsigned stream endpoints while allowing direct recommendations', async () => {
     expect((await fetch(`${baseUrl}/api/auth/me`)).status).toBe(401);
     expect((await fetch(`${baseUrl}/api/progress`)).status).toBe(401);
     expect(
@@ -71,7 +71,7 @@ describe('CINEMA Security Verification Suite', () => {
           body: JSON.stringify({ contentType: 'movie', contentId: 'mov-tears-of-steel', note: 'hi' }),
         })
       ).status,
-    ).toBe(401);
+    ).toBe(201);
     expect((await fetch(`${baseUrl}/api/admin/overview`)).status).toBe(401);
     expect((await fetch(`${baseUrl}/api/media-stream/asset-mov-tos-1080?token=invalid`)).status).toBe(403);
   });

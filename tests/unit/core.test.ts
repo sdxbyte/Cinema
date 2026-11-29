@@ -11,6 +11,7 @@ import {
 } from '../../packages/auth/src/crypto.ts';
 import { calculateProgressMetrics, resolveProgressConflict } from '../../packages/playback/src/sync.ts';
 import { selectAuthorizedSource } from '../../services/ingestion/src/validator.ts';
+import { extractVideoCandidatesFromHtml, isSafeHttpUrl } from '../../services/metadata/src/scrapling-engine.ts';
 import type { MediaSource, SourceAdapterConfig } from '../../packages/shared/src/types.ts';
 
 describe('Auth & Media Cryptography', () => {
@@ -188,5 +189,32 @@ describe('Source Adapters & Content Rights Validator', () => {
     const selected = selectAuthorizedSource(sources, adapters, 'stream');
     expect(selected.ok).toBe(true);
     expect(selected.selected?.asset.id).toBe('as2');
+  });
+});
+
+describe('Scrapling Adaptive Media Extractor & SSRF Guardrails', () => {
+  it('extracts mp4, webm, and m3u8 streams from OpenGraph/HTML and blocks internal SSRF URLs', () => {
+    const html = `
+      <html>
+        <head>
+          <meta property="og:title" content="Archive Classic" />
+          <meta property="og:image" content="/posters/classic.jpg" />
+          <meta property="og:video" content="https://cdn.example.org/videos/classic.mp4" />
+        </head>
+        <body>
+          <video><source src="/streams/master.m3u8" /></video>
+          <a href="http://127.0.0.1/secret.mp4">Internal</a>
+        </body>
+      </html>
+    `;
+    const extracted = extractVideoCandidatesFromHtml(html, 'https://archive.example.org/movie');
+    expect(extracted.map((c) => c.streamUrl)).toEqual([
+      'https://cdn.example.org/videos/classic.mp4',
+      'https://archive.example.org/streams/master.m3u8',
+    ]);
+    expect(extracted[0].posterUrl).toBe('https://archive.example.org/posters/classic.jpg');
+    expect(extracted[1].format).toBe('hls');
+    expect(isSafeHttpUrl('http://169.254.169.254/latest')).toBe(false);
+    expect(isSafeHttpUrl('https://archive.org/download/sample/film.mp4')).toBe(true);
   });
 });

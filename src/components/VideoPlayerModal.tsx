@@ -80,7 +80,10 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [pipSupported, setPipSupported] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [retryCount, setRetryCount] = useState(0);
+  const [useCors, setUseCors] = useState(session.subtitles.length > 0);
   const [nextCountdown, setNextCountdown] = useState<number | null>(null);
+  const hlsRecoveredRef = useRef(0);
 
   const lastSavedRef = useRef<number>(0);
 
@@ -112,6 +115,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     setError(null);
     setHlsLevels([]);
     setAudioTracks([]);
+    hlsRecoveredRef.current = 0;
 
     if (hlsRef.current) {
       hlsRef.current.destroy();
@@ -120,7 +124,13 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
 
     if (session.format === 'hls' && !vid.canPlayType('application/vnd.apple.mpegurl')) {
       if (Hls.isSupported()) {
-        const hls = new Hls({ enableWorker: true });
+        const hls = new Hls({
+          enableWorker: true,
+          maxBufferLength: 30,
+          fragLoadingMaxRetry: 4,
+          manifestLoadingMaxRetry: 3,
+          levelLoadingMaxRetry: 3,
+        });
         hlsRef.current = hls;
         hls.loadSource(session.streamUrl);
         hls.attachMedia(vid);
@@ -139,9 +149,19 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
           vid.play().catch(() => {});
         });
         hls.on(Hls.Events.ERROR, (_e, data) => {
-          if (data.fatal) {
-            setError('Adaptive stream failed to load. Check network or try an alternative source.');
+          if (!data.fatal) return;
+          if (hlsRecoveredRef.current < 2) {
+            hlsRecoveredRef.current += 1;
+            if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+              hls.startLoad();
+              return;
+            }
+            if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+              hls.recoverMediaError();
+              return;
+            }
           }
+          setError('Adaptive stream failed to load. Check network or retry playback.');
         });
       } else {
         setError('HLS streaming is not supported in this browser.');
@@ -157,7 +177,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
         hlsRef.current = null;
       }
     };
-  }, [session.streamUrl, session.format, session.startPositionSeconds]);
+  }, [session.streamUrl, session.format, session.startPositionSeconds, retryCount, useCors]);
 
   // Apply subtitle textTracks selection
   useEffect(() => {
@@ -305,7 +325,8 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
           ref={videoRef}
           className="max-h-full max-w-full w-full h-full object-contain"
           playsInline
-          crossOrigin="anonymous"
+          preload="auto"
+          crossOrigin={useCors ? 'anonymous' : undefined}
           onLoadedMetadata={(e) => {
             const vid = e.currentTarget;
             setDuration(vid.duration || 0);
@@ -329,7 +350,15 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
             }
           }}
           onError={() => {
-            setError('Unable to play this media stream. Verify connectivity or source availability.');
+            if (useCors) {
+              setUseCors(false);
+              return;
+            }
+            if (retryCount < 2) {
+              window.setTimeout(() => setRetryCount((c) => c + 1), 600);
+              return;
+            }
+            setError('Unable to play this media stream. Verify connectivity or retry.');
           }}
         >
           {session.subtitles.map((sub) => (
@@ -347,13 +376,25 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
         {error && (
           <div className="absolute inset-x-4 max-w-md mx-auto rounded-xl border border-rose-500/40 bg-black/90 p-5 text-center">
             <p className="text-sm text-rose-200">{error}</p>
-            <button
-              type="button"
-              onClick={handleClose}
-              className="mt-4 rounded-lg bg-white/10 px-4 py-2 text-xs font-medium hover:bg-white/20"
-            >
-              Return to Catalogue
-            </button>
+            <div className="mt-4 flex items-center justify-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setError(null);
+                  setRetryCount((c) => c + 1);
+                }}
+                className="rounded-lg bg-rose-600 px-4 py-2 text-xs font-medium text-white hover:bg-rose-500"
+              >
+                Retry Stream
+              </button>
+              <button
+                type="button"
+                onClick={handleClose}
+                className="rounded-lg bg-white/10 px-4 py-2 text-xs font-medium hover:bg-white/20"
+              >
+                Return to Catalogue
+              </button>
+            </div>
           </div>
         )}
 

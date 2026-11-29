@@ -30,6 +30,8 @@ jobs:
   android-apk:
     runs-on: ubuntu-latest
     needs: web-and-api
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -75,3 +77,15 @@ jobs:
         with:
           name: cinema-android-universal-apk
           path: apps/mobile/android/app/build/outputs/apk/debug/*.apk
+      - name: Publish GitHub Release with Universal APK
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          APK_FILE="$(find apps/mobile/android/app/build/outputs/apk/debug -name '*.apk' | head -n 1)"
+          cp "$APK_FILE" cinema-universal.apk
+          TAG="v1.0.${{ github.run_number }}"
+          gh release create "$TAG" cinema-universal.apk \
+            --title "CINEMA Android APK $TAG" \
+            --notes "Universal Android APK (ARM + x86_64, Android 7–15) — Direct access with zero login, Scrapling multi-site media scraper, and strict device-only offline storage." \
+            --latest

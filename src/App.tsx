@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Clapperboard, Download, Film, Home, Info, Play, RefreshCw, Search, Share2, Tv, User } from 'lucide-react';
+import { Clapperboard, Download, Film, Home, Info, Play, RefreshCw, Search, Share2, Tv } from 'lucide-react';
 import { calculateProgressMetrics } from '../packages/playback/src/sync.ts';
 import { getNativeMedia3Bridge } from '../packages/playback/src/native-bridge.ts';
 import type {
@@ -7,19 +7,16 @@ import type {
   RecommendationRecord,
   SeriesItem,
   UserPreferences,
-  UserProfile,
   WatchProgressRecord,
 } from '../packages/shared/src/types.ts';
-import { AuthGate } from './components/AuthGate.tsx';
 import { DetailModal } from './components/DetailModal.tsx';
 import { DownloadsView } from './components/DownloadsView.tsx';
 import { MediaPosterCard } from './components/MediaPosterCard.tsx';
 import { OfflineIndicator } from './components/OfflineIndicator.tsx';
-import { ProfileView } from './components/ProfileView.tsx';
 import { PWAInstallButton } from './components/PWAInstallButton.tsx';
 import { SearchView } from './components/SearchView.tsx';
 import { type PlayerSessionInput, VideoPlayerModal } from './components/VideoPlayerModal.tsx';
-import { cinemaApi, type HomeFeedPayload, setAuthToken } from './lib/api.ts';
+import { cinemaApi, type HomeFeedPayload } from './lib/api.ts';
 import {
   deleteOfflineDownload,
   getOfflinePlayableByContent,
@@ -32,7 +29,7 @@ import {
 } from './lib/offline-downloads.ts';
 import { useOnlineStatus } from './lib/useOnlineStatus.ts';
 
-type MainTab = 'home' | 'movies' | 'series' | 'search' | 'downloads' | 'profile';
+type MainTab = 'home' | 'movies' | 'series' | 'search' | 'downloads';
 
 const DEFAULT_PREFS: UserPreferences = {
   userId: '',
@@ -51,9 +48,7 @@ function formatRemaining(seconds: number): string {
 
 export default function App() {
   const isOnline = useOnlineStatus();
-  const [profile, setProfile] = useState<UserProfile | null>(null);
-  const [authModalOpen, setAuthModalOpen] = useState(false);
-  const [preferences, setPreferences] = useState<UserPreferences>(DEFAULT_PREFS);
+  const [preferences] = useState<UserPreferences>(DEFAULT_PREFS);
   const [activeTab, setActiveTab] = useState<MainTab>('home');
   const [feed, setFeed] = useState<HomeFeedPayload | null>(null);
   const [loadingFeed, setLoadingFeed] = useState(true);
@@ -77,16 +72,12 @@ export default function App() {
     try {
       const homeData = await cinemaApi.getHomeFeed();
       setFeed(homeData);
-      if (profile) {
-        const meData = await cinemaApi.getMe().catch(() => null);
-        if (meData?.preferences) setPreferences(meData.preferences);
-      }
     } catch (err) {
       setBannerNotice(err instanceof Error ? err.message : 'Unable to refresh catalogue.');
     } finally {
       setLoadingFeed(false);
     }
-  }, [profile]);
+  }, []);
 
   useEffect(() => {
     refreshOfflineList();
@@ -151,15 +142,6 @@ export default function App() {
       }
     }
   }, [feed, handledDeepLink]);
-
-  // Flush queued offline progress when returning online while signed in
-  useEffect(() => {
-    if (profile && isOnline) {
-      cinemaApi.flushOfflineProgress().then((count) => {
-        if (count > 0) loadFeed();
-      });
-    }
-  }, [profile, isOnline, loadFeed]);
 
   const handleScrapeRefresh = async () => {
     setScraping(true);
@@ -478,7 +460,6 @@ export default function App() {
     { id: 'series', label: 'Series', icon: Tv },
     { id: 'search', label: 'Search', icon: Search },
     { id: 'downloads', label: 'Downloads', icon: Download },
-    ...(profile ? [{ id: 'profile' as MainTab, label: 'Profile', icon: User }] : []),
   ];
 
   const handleOpenRecommendation = (rec: RecommendationRecord) => {
@@ -536,23 +517,6 @@ export default function App() {
 
           <div className="flex items-center gap-3 shrink-0">
             <PWAInstallButton />
-            {profile ? (
-              <button
-                type="button"
-                onClick={() => setActiveTab('profile')}
-                className="rounded-lg border border-white/15 bg-white/5 px-3 py-1.5 text-xs font-medium text-white hover:bg-white/10 transition-colors whitespace-nowrap shrink-0"
-              >
-                {profile.displayName}
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => setAuthModalOpen(true)}
-                className="rounded-lg border border-white/15 bg-white/5 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-white/10 transition-colors whitespace-nowrap shrink-0"
-              >
-                Sign In
-              </button>
-            )}
           </div>
         </div>
       </header>
@@ -897,25 +861,6 @@ export default function App() {
             }
           />
         )}
-
-        {activeTab === 'profile' && profile && (
-          <ProfileView
-            profile={profile}
-            preferences={preferences}
-            movies={movies}
-            series={series}
-            recentlyWatched={feed?.recentlyWatched || []}
-            watchlist={feed?.watchlist || []}
-            onUpdatePreferences={setPreferences}
-            onSelectMovie={(m) => setSelectedMovie(m)}
-            onSelectSeries={(s) => setSelectedSeries(s)}
-            onLogout={() => {
-              setAuthToken(null);
-              setProfile(null);
-              setActiveTab('home');
-            }}
-          />
-        )}
       </main>
 
       {/* Mobile Bottom Thumb-Zone Tab Bar */}
@@ -944,20 +889,10 @@ export default function App() {
 
       <OfflineIndicator onOpenDownloads={() => setActiveTab('downloads')} />
 
-      <AuthGate
-        isOpen={authModalOpen}
-        onClose={() => setAuthModalOpen(false)}
-        onAuthenticated={(p) => {
-          setProfile(p);
-          setBannerNotice(`Signed in as ${p.displayName}. Watch progress and recommendations now sync to your account.`);
-        }}
-      />
-
       {(selectedMovie || selectedSeries) && (
         <DetailModal
           movie={selectedMovie}
           series={selectedSeries}
-          isAuthenticated={Boolean(profile)}
           progressMap={progressMap}
           watchlistKeys={watchlistKeys}
           favoriteKeys={favoriteKeys}
@@ -984,11 +919,6 @@ export default function App() {
           onToggleFavorite={async (cType, cId) => {
             await cinemaApi.toggleFavorite(cType, cId);
             await loadFeed();
-          }}
-          onRequireAuth={() => {
-            setSelectedMovie(null);
-            setSelectedSeries(null);
-            setAuthModalOpen(true);
           }}
           onRecommendationCreated={() => {
             loadFeed();
