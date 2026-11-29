@@ -243,16 +243,16 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
 
             <div>
               <label htmlFor="email-input" className="block text-xs font-medium text-zinc-300 mb-1.5">
-                Email Address
+                {mode === 'login' ? 'Username or Email' : 'Email Address'}
               </label>
               <input
                 id="email-input"
-                type="email"
+                type={mode === 'login' ? 'text' : 'email'}
                 required
-                autoComplete="email"
+                autoComplete={mode === 'login' ? 'username' : 'email'}
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                placeholder="member@domain.example"
+                placeholder={mode === 'login' ? 'username or member@domain.example' : 'member@domain.example'}
                 className="w-full rounded-lg border border-white/10 bg-[#08090c] px-3.5 py-2.5 text-sm text-white placeholder:text-zinc-600 focus:border-rose-500 focus:outline-none"
               />
             </div>

@@ -49,6 +49,14 @@ describe('CINEMA API Integration Suite', () => {
     adminToken = bootJson.token;
     expect(bootJson.profile.role).toBe('admin');
 
+    // Verify login works with both email and displayName/username
+    const usernameLogin = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'Lead Admin', password: 'AdminPassword!123' }),
+    });
+    expect(usernameLogin.status).toBe(200);
+
     // Second bootstrap attempt must fail
     const secondBoot = await fetch(`${baseUrl}/api/auth/bootstrap-admin`, {
       method: 'POST',

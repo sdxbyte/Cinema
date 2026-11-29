@@ -213,12 +213,12 @@ export function createCinemaApp(db: CinemaDatabase) {
 
   app.post('/api/auth/login', authRateLimit, async (req, res) => {
     const schema = z.object({
-      email: z.string().email().max(200),
+      email: z.string().trim().min(1).max(200),
       password: z.string().min(1).max(128),
     });
     const parsed = schema.safeParse(req.body);
     if (!parsed.success) {
-      return res.status(400).json({ error: 'Valid email and password are required.' });
+      return res.status(400).json({ error: 'Valid username/email and password are required.' });
     }
     const { profile, reason } = await db.authenticateUser(parsed.data.email, parsed.data.password);
     if (!profile) {

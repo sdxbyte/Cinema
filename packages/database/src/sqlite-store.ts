@@ -550,17 +550,27 @@ export class CinemaDatabase {
     return this.getProfileById(id)!;
   }
 
-  async authenticateUser(email: string, password: string): Promise<{ profile: UserProfile | null; reason?: string }> {
-    const row = this.db
-      .prepare('SELECT * FROM profiles WHERE email = ?')
-      .get(email.toLowerCase().trim()) as ProfileRow | undefined;
+  async authenticateUser(identifier: string, password: string): Promise<{ profile: UserProfile | null; reason?: string }> {
+    const normalized = identifier.toLowerCase().trim();
+    let row = this.db
+      .prepare('SELECT * FROM profiles WHERE LOWER(email) = ?')
+      .get(normalized) as ProfileRow | undefined;
 
     if (!row) {
-      return { profile: null, reason: 'Invalid email or password.' };
+      const byName = this.db
+        .prepare('SELECT * FROM profiles WHERE LOWER(display_name) = ?')
+        .all(normalized) as unknown as ProfileRow[];
+      if (byName.length === 1) {
+        row = byName[0];
+      }
+    }
+
+    if (!row) {
+      return { profile: null, reason: 'Invalid username/email or password.' };
     }
     const valid = await verifyPassword(password, row.password_hash);
     if (!valid) {
-      return { profile: null, reason: 'Invalid email or password.' };
+      return { profile: null, reason: 'Invalid username/email or password.' };
     }
     if (row.status === 'suspended') {
       return { profile: null, reason: 'Account is suspended. Contact an administrator.' };
