@@ -12,6 +12,9 @@ function getApp() {
   return cachedApp;
 }
 
-export default function handler(req: Parameters<ReturnType<typeof createCinemaApp>>[0], res: Parameters<ReturnType<typeof createCinemaApp>>[1]) {
+export default function handler(
+  req: Parameters<ReturnType<typeof createCinemaApp>>[0],
+  res: Parameters<ReturnType<typeof createCinemaApp>>[1],
+) {
   return getApp()(req, res);
 }
