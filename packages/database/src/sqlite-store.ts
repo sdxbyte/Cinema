@@ -6,8 +6,13 @@ import {
   generateInvitationToken,
   hashInvitationToken,
   hashPassword,
+  hashPasswordSync,
   verifyPassword,
 } from '../../auth/src/crypto.ts';
+import type {
+  ScrapedMovieCandidate,
+  ScrapedSeriesCandidate,
+} from '../../../services/metadata/src/multi-scraper.ts';
 import { resolveProgressConflict, type IncomingProgressEvent } from '../../playback/src/sync.ts';
 import type {
   ActivityLogEntry,
@@ -23,6 +28,7 @@ import type {
   MediaSource,
   MovieItem,
   PlatformType,
+  RecommendationRecord,
   SeasonItem,
   SeriesItem,
   SourceAdapterConfig,
@@ -66,6 +72,7 @@ export class CinemaDatabase {
     this.db.exec('PRAGMA journal_mode = WAL;');
     this.initSchema();
     this.seedFixturesIfEmpty();
+    this.ensurePermanentAdmin();
   }
 
   close(): void {
@@ -325,10 +332,25 @@ export class CinemaDatabase {
         created_at TEXT NOT NULL
       );
 
+      CREATE TABLE IF NOT EXISTS recommendations (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+        author_name TEXT NOT NULL,
+        content_type TEXT NOT NULL CHECK (content_type IN ('movie', 'series')),
+        content_id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        poster_url TEXT,
+        note TEXT NOT NULL DEFAULT '',
+        share_code TEXT NOT NULL UNIQUE,
+        created_at TEXT NOT NULL
+      );
+
       CREATE INDEX IF NOT EXISTS idx_watch_progress_user ON watch_progress(user_id, last_playback_at DESC);
       CREATE INDEX IF NOT EXISTS idx_media_sources_content ON media_sources(content_type, content_id);
+      CREATE INDEX IF NOT EXISTS idx_media_sources_extref ON media_sources(external_ref);
       CREATE INDEX IF NOT EXISTS idx_subtitles_content ON subtitles(content_type, content_id);
       CREATE INDEX IF NOT EXISTS idx_downloads_user ON downloads(user_id, status);
+      CREATE INDEX IF NOT EXISTS idx_recommendations_code ON recommendations(share_code);
     `);
   }
 
@@ -507,6 +529,59 @@ export class CinemaDatabase {
 
   // ---------------- AUTH & PROFILES ----------------
 
+  ensurePermanentAdmin(): void {
+    const username = (process.env.CINEMA_ADMIN_USERNAME || 's.adhikari').trim();
+    const email = (process.env.CINEMA_ADMIN_EMAIL || 's.adhikari8107@gmail.com').toLowerCase().trim();
+    const password = process.env.CINEMA_ADMIN_PASSWORD || 'admin';
+    const now = new Date().toISOString();
+
+    const existing = this.db
+      .prepare('SELECT * FROM profiles WHERE LOWER(display_name) = ? OR LOWER(email) = ? LIMIT 1')
+      .get(username.toLowerCase(), email) as ProfileRow | undefined;
+
+    if (!existing) {
+      const id = crypto.randomUUID();
+      const passwordHash = hashPasswordSync(password);
+      this.db
+        .prepare(
+          `INSERT INTO profiles (id, email, display_name, password_hash, role, status, session_version, invited_by, created_at, updated_at)
+           VALUES (?, ?, ?, ?, 'admin', 'active', 1, NULL, ?, ?)`,
+        )
+        .run(id, email, username, passwordHash, now, now);
+      this.db
+        .prepare(
+          `INSERT OR IGNORE INTO user_preferences (user_id, preferred_quality, autoplay_next, subtitle_language, subtitle_size, audio_language, updated_at)
+           VALUES (?, 'auto', 1, 'en', 'medium', 'en', ?)`,
+        )
+        .run(id, now);
+      return;
+    }
+
+    const expectedKey = existing.password_hash.split('$');
+    let passwordMatches = false;
+    if (expectedKey.length === 3 && expectedKey[0] === 'scrypt') {
+      const derived = crypto.scryptSync(password, expectedKey[1], 64, { N: 16384, r: 8, p: 1 });
+      const stored = Buffer.from(expectedKey[2], 'hex');
+      passwordMatches = stored.length === derived.length && crypto.timingSafeEqual(stored, derived);
+    }
+
+    if (
+      existing.display_name !== username ||
+      existing.role !== 'admin' ||
+      existing.status !== 'active' ||
+      !passwordMatches
+    ) {
+      const newHash = passwordMatches ? existing.password_hash : hashPasswordSync(password);
+      this.db
+        .prepare(
+          `UPDATE profiles
+           SET display_name = ?, role = 'admin', status = 'active', password_hash = ?, updated_at = ?
+           WHERE id = ?`,
+        )
+        .run(username, newHash, now, existing.id);
+    }
+  }
+
   hasAnyAdmin(): boolean {
     const row = this.db.prepare(`SELECT COUNT(*) as c FROM profiles WHERE role = 'admin'`).get() as { c: number };
     return row.c > 0;
@@ -550,6 +625,46 @@ export class CinemaDatabase {
     return this.getProfileById(id)!;
   }
 
+  async registerMember(username: string, password: string, email?: string): Promise<UserProfile> {
+    const cleanName = username.trim();
+    const cleanEmail = (email?.trim() || `${cleanName.toLowerCase().replace(/[^a-z0-9._-]/g, '_')}@member.cinema.local`).toLowerCase();
+    const passwordHash = await hashPassword(password);
+    const now = new Date().toISOString();
+    const userId = crypto.randomUUID();
+
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const dupName = this.db
+        .prepare('SELECT id FROM profiles WHERE LOWER(display_name) = ? OR LOWER(email) = ?')
+        .get(cleanName.toLowerCase(), cleanEmail);
+      if (dupName) {
+        throw new Error('An account with that username or email already exists.');
+      }
+
+      this.db
+        .prepare(
+          `INSERT INTO profiles (id, email, display_name, password_hash, role, status, session_version, invited_by, created_at, updated_at)
+           VALUES (?, ?, ?, ?, 'member', 'active', 1, NULL, ?, ?)`,
+        )
+        .run(userId, cleanEmail, cleanName, passwordHash, now, now);
+
+      this.db
+        .prepare(
+          `INSERT INTO user_preferences (user_id, preferred_quality, autoplay_next, subtitle_language, subtitle_size, audio_language, updated_at)
+           VALUES (?, 'auto', 1, 'en', 'medium', 'en', ?)`,
+        )
+        .run(userId, now);
+
+      this.logActivity(userId, 'auth.register', 'profile', userId, { username: cleanName });
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+
+    return this.getProfileById(userId)!;
+  }
+
   async authenticateUser(identifier: string, password: string): Promise<{ profile: UserProfile | null; reason?: string }> {
     const normalized = identifier.toLowerCase().trim();
     let row = this.db
@@ -573,7 +688,7 @@ export class CinemaDatabase {
       return { profile: null, reason: 'Invalid username/email or password.' };
     }
     if (row.status === 'suspended') {
-      return { profile: null, reason: 'Account is suspended. Contact an administrator.' };
+      return { profile: null, reason: 'Account is suspended.' };
     }
 
     this.logActivity(row.id, 'auth.login', 'profile', row.id, {});
@@ -791,8 +906,10 @@ export class CinemaDatabase {
   listMovies(includeUnpublished = false): MovieItem[] {
     const rows = (
       includeUnpublished
-        ? this.db.prepare('SELECT * FROM movies ORDER BY created_at DESC').all()
-        : this.db.prepare('SELECT * FROM movies WHERE is_published = 1 ORDER BY created_at DESC').all()
+        ? this.db.prepare('SELECT * FROM movies ORDER BY is_test_fixture ASC, is_featured DESC, created_at DESC').all()
+        : this.db
+            .prepare('SELECT * FROM movies WHERE is_published = 1 ORDER BY is_test_fixture ASC, is_featured DESC, created_at DESC')
+            .all()
     ) as Array<Record<string, unknown>>;
     return rows.map((r) => this.mapMovie(r));
   }
@@ -805,8 +922,10 @@ export class CinemaDatabase {
   listSeries(includeUnpublished = false): SeriesItem[] {
     const rows = (
       includeUnpublished
-        ? this.db.prepare('SELECT * FROM series ORDER BY created_at DESC').all()
-        : this.db.prepare('SELECT * FROM series WHERE is_published = 1 ORDER BY created_at DESC').all()
+        ? this.db.prepare('SELECT * FROM series ORDER BY is_test_fixture ASC, is_featured DESC, created_at DESC').all()
+        : this.db
+            .prepare('SELECT * FROM series WHERE is_published = 1 ORDER BY is_test_fixture ASC, is_featured DESC, created_at DESC')
+            .all()
     ) as Array<Record<string, unknown>>;
     return rows.map((r) => this.mapSeries(r));
   }
@@ -814,6 +933,173 @@ export class CinemaDatabase {
   getSeriesById(id: string): SeriesItem | null {
     const row = this.db.prepare('SELECT * FROM series WHERE id = ?').get(id) as Record<string, unknown> | undefined;
     return row ? this.mapSeries(row) : null;
+  }
+
+  hasScrapedContent(): boolean {
+    const row = this.db.prepare('SELECT COUNT(*) as c FROM movies WHERE is_test_fixture = 0').get() as { c: number };
+    return row.c > 0;
+  }
+
+  upsertScrapedMovie(m: ScrapedMovieCandidate): boolean {
+    const existingSource = this.db
+      .prepare('SELECT id FROM media_sources WHERE external_ref = ? LIMIT 1')
+      .get(m.externalRef) as { id: string } | undefined;
+    if (existingSource) return false;
+
+    const id = crypto.randomUUID();
+    const sourceId = crypto.randomUUID();
+    const assetId = crypto.randomUUID();
+    const now = new Date().toISOString();
+
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.db
+        .prepare(
+          `INSERT INTO movies (id, tmdb_id, title, original_title, overview, release_year, runtime_minutes, language, poster_url, backdrop_url, rating, cast_json, is_published, is_featured, is_test_fixture, created_at, updated_at)
+           VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', 1, 0, 0, ?, ?)`,
+        )
+        .run(
+          id,
+          m.title,
+          m.title,
+          m.overview,
+          m.releaseYear,
+          m.runtimeMinutes,
+          m.language || 'en',
+          m.posterUrl,
+          m.backdropUrl,
+          m.rating,
+          now,
+          now,
+        );
+
+      for (const genreName of m.genres) {
+        const slug = genreName.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+        const gRow = this.db.prepare('SELECT id FROM genres WHERE slug = ?').get(slug) as { id: string } | undefined;
+        const genreId = gRow?.id || `genre-${slug}`;
+        if (!gRow) {
+          this.db.prepare('INSERT OR IGNORE INTO genres (id, slug, name) VALUES (?, ?, ?)').run(genreId, slug, genreName);
+        }
+        this.db
+          .prepare('INSERT OR IGNORE INTO content_genres (content_type, content_id, genre_id) VALUES (?, ?, ?)')
+          .run('movie', id, genreId);
+      }
+
+      this.db
+        .prepare(
+          `INSERT INTO media_sources (id, adapter_id, content_type, content_id, external_ref, priority, health_status, last_checked_at, created_at, updated_at)
+           VALUES (?, 'adapter-pd', 'movie', ?, ?, 5, 'healthy', ?, ?, ?)`,
+        )
+        .run(sourceId, id, m.externalRef, now, now, now);
+
+      this.db
+        .prepare(
+          `INSERT INTO content_rights (id, source_id, license_type, stream_allowed, download_allowed, allowed_regions_json, expires_at, attribution_text, verified_at)
+           VALUES (?, ?, 'public_domain', 1, 1, '["GLOBAL"]', NULL, ?, ?)`,
+        )
+        .run(crypto.randomUUID(), sourceId, m.attributionText, now);
+
+      this.db
+        .prepare(
+          `INSERT INTO media_assets (id, source_id, storage_key_or_url, format, quality_label, file_size_bytes, duration_seconds, is_drm_protected, audio_tracks_json, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 0, '["en"]', ?)`,
+        )
+        .run(assetId, sourceId, m.streamUrl, m.format, m.qualityLabel, m.fileSizeBytes, m.durationSeconds, now);
+
+      if (m.subtitleUrl) {
+        this.db
+          .prepare(
+            `INSERT INTO subtitles (id, content_type, content_id, language_code, label, format, url_or_key, is_default, created_at)
+             VALUES (?, 'movie', ?, 'en', 'English', 'vtt', ?, 1, ?)`,
+          )
+          .run(crypto.randomUUID(), id, m.subtitleUrl, now);
+      }
+
+      this.db.exec('COMMIT');
+      return true;
+    } catch {
+      this.db.exec('ROLLBACK');
+      return false;
+    }
+  }
+
+  upsertScrapedSeries(s: ScrapedSeriesCandidate): boolean {
+    const existingSource = this.db
+      .prepare('SELECT id FROM media_sources WHERE external_ref LIKE ? LIMIT 1')
+      .get(`${s.externalRef}:%`) as { id: string } | undefined;
+    if (existingSource) return false;
+
+    const seriesId = crypto.randomUUID();
+    const seasonId = crypto.randomUUID();
+    const now = new Date().toISOString();
+
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.db
+        .prepare(
+          `INSERT INTO series (id, tmdb_id, title, overview, first_air_year, language, poster_url, backdrop_url, rating, cast_json, is_published, is_featured, is_test_fixture, created_at, updated_at)
+           VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, '[]', 1, 0, 0, ?, ?)`,
+        )
+        .run(seriesId, s.title, s.overview, s.firstAirYear, s.language || 'en', s.posterUrl, s.backdropUrl, s.rating, now, now);
+
+      for (const genreName of s.genres) {
+        const slug = genreName.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+        const gRow = this.db.prepare('SELECT id FROM genres WHERE slug = ?').get(slug) as { id: string } | undefined;
+        const genreId = gRow?.id || `genre-${slug}`;
+        if (!gRow) {
+          this.db.prepare('INSERT OR IGNORE INTO genres (id, slug, name) VALUES (?, ?, ?)').run(genreId, slug, genreName);
+        }
+        this.db
+          .prepare('INSERT OR IGNORE INTO content_genres (content_type, content_id, genre_id) VALUES (?, ?, ?)')
+          .run('series', seriesId, genreId);
+      }
+
+      this.db
+        .prepare(
+          `INSERT INTO seasons (id, series_id, season_number, title, overview, poster_url, air_date, created_at)
+           VALUES (?, ?, 1, 'Season 1', ?, ?, NULL, ?)`,
+        )
+        .run(seasonId, seriesId, s.overview, s.posterUrl, now);
+
+      for (const ep of s.episodes) {
+        const epId = crypto.randomUUID();
+        const sourceId = crypto.randomUUID();
+        const assetId = crypto.randomUUID();
+        this.db
+          .prepare(
+            `INSERT INTO episodes (id, series_id, season_id, episode_number, title, overview, runtime_minutes, still_url, air_date, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
+          )
+          .run(epId, seriesId, seasonId, ep.episodeNumber, ep.title, ep.overview, ep.runtimeMinutes, ep.stillUrl, now, now);
+
+        this.db
+          .prepare(
+            `INSERT INTO media_sources (id, adapter_id, content_type, content_id, external_ref, priority, health_status, last_checked_at, created_at, updated_at)
+             VALUES (?, 'adapter-pd', 'episode', ?, ?, 5, 'healthy', ?, ?, ?)`,
+          )
+          .run(sourceId, epId, `${s.externalRef}:ep${ep.episodeNumber}`, now, now, now);
+
+        this.db
+          .prepare(
+            `INSERT INTO content_rights (id, source_id, license_type, stream_allowed, download_allowed, allowed_regions_json, expires_at, attribution_text, verified_at)
+             VALUES (?, ?, 'public_domain', 1, 1, '["GLOBAL"]', NULL, ?, ?)`,
+          )
+          .run(crypto.randomUUID(), sourceId, `${s.sourceSite} (Public Domain)`, now);
+
+        this.db
+          .prepare(
+            `INSERT INTO media_assets (id, source_id, storage_key_or_url, format, quality_label, file_size_bytes, duration_seconds, is_drm_protected, audio_tracks_json, created_at)
+             VALUES (?, ?, ?, ?, '720p', ?, ?, 0, '["en"]', ?)`,
+          )
+          .run(assetId, sourceId, ep.streamUrl, ep.format, ep.fileSizeBytes, ep.durationSeconds, now);
+      }
+
+      this.db.exec('COMMIT');
+      return true;
+    } catch {
+      this.db.exec('ROLLBACK');
+      return false;
+    }
   }
 
   getEpisodeById(id: string): EpisodeItem | null {
@@ -1581,6 +1867,54 @@ export class CinemaDatabase {
     return { favorited: true };
   }
 
+  // ---------------- RECOMMENDATIONS ----------------
+
+  createRecommendation(input: {
+    userId: string;
+    authorName: string;
+    contentType: 'movie' | 'series';
+    contentId: string;
+    title: string;
+    posterUrl: string | null;
+    note: string;
+  }): RecommendationRecord {
+    const id = crypto.randomUUID();
+    const shareCode = `rec_${crypto.randomBytes(6).toString('base64url')}`;
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO recommendations (id, user_id, author_name, content_type, content_id, title, poster_url, note, share_code, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        input.userId,
+        input.authorName,
+        input.contentType,
+        input.contentId,
+        input.title,
+        input.posterUrl,
+        input.note.trim(),
+        shareCode,
+        now,
+      );
+    return this.getRecommendationByShareCode(shareCode)!;
+  }
+
+  listRecommendations(limit = 20): RecommendationRecord[] {
+    const rows = this.db
+      .prepare('SELECT * FROM recommendations ORDER BY created_at DESC LIMIT ?')
+      .all(limit) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapRecommendation(r));
+  }
+
+  getRecommendationByShareCode(shareCode: string): RecommendationRecord | null {
+    const row = this.db.prepare('SELECT * FROM recommendations WHERE share_code = ?').get(shareCode) as
+      | Record<string, unknown>
+      | undefined;
+    return row ? this.mapRecommendation(row) : null;
+  }
+
   // ---------------- DOWNLOADS & PREFERENCES ----------------
 
   upsertDownloadRecord(input: {
@@ -2030,6 +2364,21 @@ export class CinemaDatabase {
       completed: Boolean(row.completed),
       lastPlaybackAt: String(row.last_playback_at),
       lastSyncedAt: String(row.last_synced_at),
+    };
+  }
+
+  private mapRecommendation(row: Record<string, unknown>): RecommendationRecord {
+    return {
+      id: String(row.id),
+      userId: String(row.user_id),
+      authorName: String(row.author_name),
+      contentType: row.content_type as 'movie' | 'series',
+      contentId: String(row.content_id),
+      title: String(row.title),
+      posterUrl: row.poster_url ? String(row.poster_url) : null,
+      note: String(row.note || ''),
+      shareCode: String(row.share_code),
+      createdAt: String(row.created_at),
     };
   }
 }

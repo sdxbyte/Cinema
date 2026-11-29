@@ -51,7 +51,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
   return (
     <section className="space-y-6">
       <div className="space-y-4 border-b border-white/[0.08] pb-6">
-        <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-white">Search Archive</h1>
+        <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-white">Search Movies & Series</h1>
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-3">
           <div className="lg:col-span-5 relative">
@@ -60,7 +60,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
               type="search"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search title, actor, year, or genre..."
+              placeholder="Search any movie, series, or topic across sites..."
               aria-label="Search movies and series"
               className="w-full rounded-lg border border-white/10 bg-[#111319] pl-10 pr-4 py-2.5 text-sm text-white placeholder:text-zinc-500 focus:border-rose-500 focus:outline-none"
             />
@@ -91,9 +91,11 @@ export const SearchView: React.FC<SearchViewProps> = ({
               <option value="all">All Genres</option>
               <option value="Sci-Fi">Sci-Fi</option>
               <option value="Fantasy">Fantasy</option>
+              <option value="Documentary">Documentary</option>
               <option value="Thriller">Thriller</option>
               <option value="Animation">Animation</option>
               <option value="Drama">Drama</option>
+              <option value="Classic TV">Classic TV</option>
             </select>
 
             <input

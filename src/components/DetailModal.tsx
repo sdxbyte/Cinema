@@ -1,11 +1,19 @@
 import React, { useState } from 'react';
-import { Bookmark, Check, Download, Heart, Play, RotateCcw, ShieldAlert, X } from 'lucide-react';
-import type { EpisodeItem, MovieItem, SeriesItem, WatchProgressRecord } from '../../packages/shared/src/types.ts';
+import { Bookmark, Check, Download, Heart, Play, RotateCcw, Send, Share2, ShieldAlert, X } from 'lucide-react';
+import type {
+  EpisodeItem,
+  MovieItem,
+  RecommendationRecord,
+  SeriesItem,
+  WatchProgressRecord,
+} from '../../packages/shared/src/types.ts';
+import { cinemaApi } from '../lib/api.ts';
 import type { OfflineDownloadEntry } from '../lib/offline-downloads.ts';
 
 interface DetailModalProps {
   movie?: MovieItem | null;
   series?: SeriesItem | null;
+  isAuthenticated: boolean;
   progressMap: Map<string, WatchProgressRecord>;
   watchlistKeys: Set<string>;
   favoriteKeys: Set<string>;
@@ -16,6 +24,8 @@ interface DetailModalProps {
   onDownload: (contentType: 'movie' | 'episode', contentId: string, title: string, posterUrl: string | null) => void;
   onToggleWatchlist: (contentType: 'movie' | 'series', contentId: string) => void;
   onToggleFavorite: (contentType: 'movie' | 'series', contentId: string) => void;
+  onRequireAuth: () => void;
+  onRecommendationCreated?: (rec: RecommendationRecord) => void;
 }
 
 function formatBytes(bytes: number): string {
@@ -28,6 +38,7 @@ function formatBytes(bytes: number): string {
 export const DetailModal: React.FC<DetailModalProps> = ({
   movie,
   series,
+  isAuthenticated,
   progressMap,
   watchlistKeys,
   favoriteKeys,
@@ -38,8 +49,13 @@ export const DetailModal: React.FC<DetailModalProps> = ({
   onDownload,
   onToggleWatchlist,
   onToggleFavorite,
+  onRequireAuth,
+  onRecommendationCreated,
 }) => {
   const [selectedSeasonIdx, setSelectedSeasonIdx] = useState(0);
+  const [shareNote, setShareNote] = useState('');
+  const [shareStatus, setShareStatus] = useState<string | null>(null);
+  const [sharing, setSharing] = useState(false);
 
   if (!movie && !series) return null;
 
@@ -63,6 +79,61 @@ export const DetailModal: React.FC<DetailModalProps> = ({
     : undefined;
 
   const currentSeason = series?.seasons[selectedSeasonIdx] || series?.seasons[0] || null;
+
+  const shareOrCopyUrl = async (url: string, label: string) => {
+    try {
+      if (typeof navigator !== 'undefined' && navigator.share) {
+        await navigator.share({ title: `${title} · CINEMA`, text: label, url });
+        setShareStatus('Shared');
+        return;
+      }
+      if (typeof navigator !== 'undefined' && navigator.clipboard) {
+        await navigator.clipboard.writeText(url);
+        setShareStatus('Link copied');
+        return;
+      }
+    } catch {
+      // Fall back to showing URL status if user cancels share sheet
+    }
+    setShareStatus(`Share link ready: ${url}`);
+  };
+
+  const handleQuickShare = async () => {
+    const origin = typeof window !== 'undefined' && window.location.origin.startsWith('http')
+      ? window.location.origin
+      : 'https://cinema.app';
+    const url = `${origin}/?watch=${encodeURIComponent(`${contentType}:${contentId}`)}`;
+    await shareOrCopyUrl(url, `Watch ${title} on CINEMA`);
+  };
+
+  const handlePublishRecommendation = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isAuthenticated) {
+      onRequireAuth();
+      return;
+    }
+    if (!shareNote.trim()) return;
+    setSharing(true);
+    setShareStatus(null);
+    try {
+      const { recommendation } = await cinemaApi.createRecommendation({
+        contentType,
+        contentId,
+        note: shareNote.trim(),
+      });
+      setShareNote('');
+      onRecommendationCreated?.(recommendation);
+      const origin = typeof window !== 'undefined' && window.location.origin.startsWith('http')
+        ? window.location.origin
+        : 'https://cinema.app';
+      const recUrl = `${origin}/?rec=${encodeURIComponent(recommendation.shareCode)}`;
+      await shareOrCopyUrl(recUrl, `${title} — "${recommendation.note}"`);
+    } catch (err) {
+      setShareStatus(err instanceof Error ? err.message : 'Unable to save recommendation.');
+    } finally {
+      setSharing(false);
+    }
+  };
 
   const renderEpisodeRow = (ep: EpisodeItem) => {
     const epProg = progressMap.get(`episode:${ep.id}`);
@@ -199,7 +270,6 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                 {title}
               </h2>
 
-              {/* Unboxed Zero-Pill Metadata */}
               <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-400 tabular-nums">
                 {year && <span>{year}</span>}
                 {movie?.runtimeMinutes && (
@@ -238,7 +308,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
               )}
 
               {/* Primary Actions */}
-              <div className="pt-2 flex flex-wrap items-center gap-3">
+              <div className="pt-2 flex flex-wrap items-center gap-2.5">
                 {movie && (
                   <>
                     {movieOffline && (
@@ -279,7 +349,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                     ) : (
                       <div className="inline-flex items-center gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-2 text-xs text-amber-200">
                         <ShieldAlert className="h-4 w-4 text-amber-400 shrink-0" />
-                        <span>Metadata only — no authorized stream attached</span>
+                        <span>Metadata only — no stream attached</span>
                       </div>
                     )}
 
@@ -313,15 +383,65 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                 >
                   <Heart className={`h-4 w-4 ${inFavorites ? 'fill-rose-500 text-rose-500' : ''}`} />
                 </button>
+
+                <button
+                  type="button"
+                  onClick={handleQuickShare}
+                  className="inline-flex items-center gap-2 rounded-lg border border-white/15 bg-white/5 px-4 py-2.5 text-sm font-medium text-zinc-200 hover:bg-white/10 whitespace-nowrap"
+                >
+                  <Share2 className="h-4 w-4" />
+                  Share
+                </button>
               </div>
 
               {movie?.availability.attributionText && (
                 <p className="text-xs text-zinc-500 pt-1">
-                  Rights: {movie.availability.attributionText}
+                  Source: {movie.availability.attributionText}
                   {movie.availability.qualities.length > 0 ? ` · ${movie.availability.qualities.join(', ')}` : ''}
                 </p>
               )}
             </div>
+          </div>
+
+          {/* Share Recommendation Box */}
+          <div className="rounded-xl border border-white/[0.08] bg-[#08090c]/80 p-4 space-y-2.5">
+            <div className="flex items-center justify-between gap-3">
+              <p className="text-xs font-semibold text-zinc-200">Recommend to friends</p>
+              {shareStatus && <span className="text-xs text-emerald-400">{shareStatus}</span>}
+            </div>
+            {isAuthenticated ? (
+              <form onSubmit={handlePublishRecommendation} className="flex flex-col sm:flex-row gap-2.5">
+                <input
+                  type="text"
+                  maxLength={400}
+                  value={shareNote}
+                  onChange={(e) => setShareNote(e.target.value)}
+                  placeholder="Write why people should watch this..."
+                  className="flex-1 rounded-lg border border-white/10 bg-[#111319] px-3 py-2 text-xs text-white placeholder:text-zinc-500 focus:border-rose-500 focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={sharing || !shareNote.trim()}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-white/10 px-4 py-2 text-xs font-semibold text-white hover:bg-white/15 disabled:opacity-50 whitespace-nowrap"
+                >
+                  <Send className="h-3.5 w-3.5" />
+                  Share Recommendation
+                </button>
+              </form>
+            ) : (
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs text-zinc-400">
+                  Copy a direct watch link above, or sign in to post a recommendation note.
+                </p>
+                <button
+                  type="button"
+                  onClick={onRequireAuth}
+                  className="rounded-lg border border-white/15 bg-white/5 px-3 py-1.5 text-xs font-medium text-white hover:bg-white/10 whitespace-nowrap"
+                >
+                  Sign in to Recommend
+                </button>
+              </div>
+            )}
           </div>
 
           {/* Series Seasons & Episodes */}

@@ -24,39 +24,31 @@ describe('CINEMA Security Verification Suite', () => {
       });
     });
 
-    const boot = await fetch(`${baseUrl}/api/auth/bootstrap-admin`, {
+    const adminLogin = await fetch(`${baseUrl}/api/auth/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: 'sec-admin@cinema.local', displayName: 'SecAdmin', password: 'Password!123' }),
+      body: JSON.stringify({ identifier: 's.adhikari', password: 'admin' }),
     }).then((r) => r.json());
-    adminToken = boot.token;
+    adminToken = adminLogin.token;
 
-    const inv = await fetch(`${baseUrl}/api/admin/invitations`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
-      body: JSON.stringify({ role: 'member', maxUses: 5, expiresInHours: 12 }),
-    }).then((r) => r.json());
-
-    const uA = await fetch(`${baseUrl}/api/auth/invitations/redeem`, {
+    const uA = await fetch(`${baseUrl}/api/auth/register`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        token: inv.rawToken,
+        username: 'SecUserA',
         email: 'usera@cinema.local',
-        displayName: 'User A',
         password: 'Password!123',
       }),
     }).then((r) => r.json());
     userAToken = uA.token;
     userAId = uA.profile.id;
 
-    const uB = await fetch(`${baseUrl}/api/auth/invitations/redeem`, {
+    const uB = await fetch(`${baseUrl}/api/auth/register`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        token: inv.rawToken,
+        username: 'SecUserB',
         email: 'userb@cinema.local',
-        displayName: 'User B',
         password: 'Password!123',
       }),
     }).then((r) => r.json());
@@ -68,8 +60,18 @@ describe('CINEMA Security Verification Suite', () => {
     db.close();
   });
 
-  it('denies unauthenticated access to catalog, playback, and admin endpoints', async () => {
-    expect((await fetch(`${baseUrl}/api/catalog/home`)).status).toBe(401);
+  it('denies unauthenticated access to account, recommendation creation, and admin endpoints', async () => {
+    expect((await fetch(`${baseUrl}/api/auth/me`)).status).toBe(401);
+    expect((await fetch(`${baseUrl}/api/progress`)).status).toBe(401);
+    expect(
+      (
+        await fetch(`${baseUrl}/api/recommendations`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ contentType: 'movie', contentId: 'mov-tears-of-steel', note: 'hi' }),
+        })
+      ).status,
+    ).toBe(401);
     expect((await fetch(`${baseUrl}/api/admin/overview`)).status).toBe(401);
     expect((await fetch(`${baseUrl}/api/media-stream/asset-mov-tos-1080?token=invalid`)).status).toBe(403);
   });
@@ -121,7 +123,7 @@ describe('CINEMA Security Verification Suite', () => {
     expect(ssrfResp.status).toBe(400);
   });
 
-  it('immediately blocks suspended accounts from catalog and media streaming', async () => {
+  it('immediately blocks suspended accounts from protected endpoints', async () => {
     const susResp = await fetch(`${baseUrl}/api/admin/users/${userAId}/status`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
@@ -129,9 +131,9 @@ describe('CINEMA Security Verification Suite', () => {
     });
     expect(susResp.status).toBe(200);
 
-    const catResp = await fetch(`${baseUrl}/api/catalog/home`, {
+    const meResp = await fetch(`${baseUrl}/api/auth/me`, {
       headers: { Authorization: `Bearer ${userAToken}` },
     });
-    expect([401, 403]).toContain(catResp.status);
+    expect([401, 403]).toContain(meResp.status);
   });
 });

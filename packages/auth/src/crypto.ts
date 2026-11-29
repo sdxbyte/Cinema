@@ -11,6 +11,12 @@ export function getMediaSigningSecret(): string {
   return process.env.MEDIA_SIGNING_SECRET || EPHEMERAL_FALLBACK_SECRET;
 }
 
+export function hashPasswordSync(password: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(password, salt, 64, { N: 16384, r: 8, p: 1 });
+  return `scrypt$${salt}$${derived.toString('hex')}`;
+}
+
 export async function hashPassword(password: string): Promise<string> {
   const salt = crypto.randomBytes(16).toString('hex');
   const derived = await new Promise<Buffer>((resolve, reject) => {

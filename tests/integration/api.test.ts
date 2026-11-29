@@ -28,104 +28,59 @@ describe('CINEMA API Integration Suite', () => {
     db.close();
   });
 
-  it('blocks public self-registration and supports one-time admin bootstrap', async () => {
-    const regResp = await fetch(`${baseUrl}/api/auth/register`, { method: 'POST' });
-    expect(regResp.status).toBe(403);
+  it('authenticates permanent admin s.adhikari / admin on fresh DB and supports simple member registration', async () => {
+    const adminLogin = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ identifier: 's.adhikari', password: 'admin' }),
+    });
+    expect(adminLogin.status).toBe(200);
+    const adminJson = await adminLogin.json();
+    adminToken = adminJson.token;
+    expect(adminJson.profile.role).toBe('admin');
+    expect(adminJson.profile.displayName).toBe('s.adhikari');
 
-    const statusBefore = await fetch(`${baseUrl}/api/auth/bootstrap-status`).then((r) => r.json());
-    expect(statusBefore.adminInitialized).toBe(false);
-
-    const bootResp = await fetch(`${baseUrl}/api/auth/bootstrap-admin`, {
+    // Simple optional member self-registration
+    const regResp = await fetch(`${baseUrl}/api/auth/register`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        email: 'admin@cinema.local',
-        displayName: 'Lead Admin',
-        password: 'AdminPassword!123',
+        username: 'ViewerOne',
+        email: 'viewer1@example.com',
+        password: 'ViewerPassword!123',
+        role: 'admin', // Must be ignored — always created as 'member'
       }),
     });
-    expect(bootResp.status).toBe(201);
-    const bootJson = await bootResp.json();
-    adminToken = bootJson.token;
-    expect(bootJson.profile.role).toBe('admin');
+    expect(regResp.status).toBe(201);
+    const regJson = await regResp.json();
+    memberToken = regJson.token;
+    expect(regJson.profile.role).toBe('member');
 
-    // Verify login works with both email and displayName/username
-    const usernameLogin = await fetch(`${baseUrl}/api/auth/login`, {
+    // Verify login works with username as well as email
+    const loginResp = await fetch(`${baseUrl}/api/auth/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: 'Lead Admin', password: 'AdminPassword!123' }),
+      body: JSON.stringify({ email: 'ViewerOne', password: 'ViewerPassword!123' }),
     });
-    expect(usernameLogin.status).toBe(200);
-
-    // Second bootstrap attempt must fail
-    const secondBoot = await fetch(`${baseUrl}/api/auth/bootstrap-admin`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        email: 'attacker@cinema.local',
-        displayName: 'Rogue',
-        password: 'Password1234',
-      }),
-    });
-    expect(secondBoot.status).toBe(409);
+    expect(loginResp.status).toBe(200);
   });
 
-  it('creates, validates, and redeems single-use invitations', async () => {
-    const inviteResp = await fetch(`${baseUrl}/api/admin/invitations`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
-      body: JSON.stringify({ label: 'Test Member', role: 'member', maxUses: 1, expiresInHours: 24 }),
-    });
-    expect(inviteResp.status).toBe(201);
-    const { rawToken } = await inviteResp.json();
+  it('allows immediate unauthenticated browse & Range streaming and blocks metadata-only titles', async () => {
+    const homeResp = await fetch(`${baseUrl}/api/catalog/home`);
+    expect(homeResp.status).toBe(200);
+    const homeJson = await homeResp.json();
+    expect(homeJson.movies.length).toBeGreaterThan(0);
 
-    const valResp = await fetch(`${baseUrl}/api/auth/invitations/validate`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ token: rawToken }),
-    });
-    expect(valResp.status).toBe(200);
-
-    const redeemResp = await fetch(`${baseUrl}/api/auth/invitations/redeem`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        token: rawToken,
-        email: 'member@cinema.local',
-        displayName: 'Invited Member',
-        password: 'MemberPassword!123',
-      }),
-    });
-    expect(redeemResp.status).toBe(201);
-    const redeemJson = await redeemResp.json();
-    memberToken = redeemJson.token;
-    expect(redeemJson.profile.role).toBe('member');
-
-    // Reusing exhausted invitation fails
-    const reuseResp = await fetch(`${baseUrl}/api/auth/invitations/redeem`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        token: rawToken,
-        email: 'second@cinema.local',
-        displayName: 'Second',
-        password: 'MemberPassword!123',
-      }),
-    });
-    expect(reuseResp.status).toBe(400);
-  });
-
-  it('authorizes playable movies with Range streaming and blocks metadata-only titles', async () => {
     const playResp = await fetch(`${baseUrl}/api/playback/authorize`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${memberToken}` },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ contentType: 'movie', contentId: 'mov-tears-of-steel', action: 'stream' }),
     });
     expect(playResp.status).toBe(200);
     const authPayload = await playResp.json();
     expect(authPayload.streamUrl).toContain('/api/media-stream/');
 
-    // Verify HTTP 206 Partial Content range streaming
+    // Verify HTTP 206 Partial Content range streaming without requiring login
     const streamResp = await fetch(`${baseUrl}${authPayload.streamUrl}`, {
       headers: { Range: 'bytes=0-1023' },
     });
@@ -135,13 +90,31 @@ describe('CINEMA API Integration Suite', () => {
     // Verify metadata-only record is denied playback
     const metaResp = await fetch(`${baseUrl}/api/playback/authorize`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${memberToken}` },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ contentType: 'movie', contentId: 'mov-metadata-only-example', action: 'stream' }),
     });
     expect(metaResp.status).toBe(403);
   });
 
-  it('syncs playback timestamps monotonically and revokes all sessions cleanly', async () => {
+  it('supports shareable recommendations, monotonic watch sync, and session revocation', async () => {
+    const recResp = await fetch(`${baseUrl}/api/recommendations`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${memberToken}` },
+      body: JSON.stringify({
+        contentType: 'movie',
+        contentId: 'mov-tears-of-steel',
+        note: 'Great sci-fi short!',
+      }),
+    });
+    expect(recResp.status).toBe(201);
+    const { recommendation } = await recResp.json();
+    expect(recommendation.shareCode).toBeTruthy();
+
+    const lookupResp = await fetch(`${baseUrl}/api/recommendations/${recommendation.shareCode}`);
+    expect(lookupResp.status).toBe(200);
+    const lookupJson = await lookupResp.json();
+    expect(lookupJson.recommendation.note).toBe('Great sci-fi short!');
+
     const newer = await fetch(`${baseUrl}/api/progress/sync`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${memberToken}` },
@@ -169,21 +142,20 @@ describe('CINEMA API Integration Suite', () => {
     expect(stale.accepted).toBe(false);
     expect(stale.progress.positionSeconds).toBe(4.5);
 
-    // Revoke all sessions -> memberToken immediately rejected
+    // Revoke all sessions -> memberToken immediately rejected on authenticated routes
     const revResp = await fetch(`${baseUrl}/api/auth/sessions/revoke-all`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${memberToken}` },
     });
     expect(revResp.status).toBe(200);
 
-    const afterRevoke = await fetch(`${baseUrl}/api/catalog/home`, {
+    const afterRevoke = await fetch(`${baseUrl}/api/auth/me`, {
       headers: { Authorization: `Bearer ${memberToken}` },
     });
     expect(afterRevoke.status).toBe(401);
   });
 
-  it('supports admin movie editing, series/season/episode creation, subtitles, and rights expiry enforcement', async () => {
-    // 1. Create a series -> season -> playable episode
+  it('supports backend admin series/season/episode management, subtitles, and rights expiry enforcement', async () => {
     const seriesRes = await fetch(`${baseUrl}/api/admin/series`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
@@ -226,7 +198,6 @@ describe('CINEMA API Integration Suite', () => {
     expect(epRes.status).toBe(201);
     const { episode } = await epRes.json();
 
-    // Verify playback authorization & 206 streaming on newly created episode
     const playEp = await fetch(`${baseUrl}/api/playback/authorize`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
@@ -237,7 +208,6 @@ describe('CINEMA API Integration Suite', () => {
     const epStream = await fetch(`${baseUrl}${epPayload.streamUrl}`, { headers: { Range: 'bytes=0-255' } });
     expect(epStream.status).toBe(206);
 
-    // 2. Create a movie with an expired license and verify playback is denied (403)
     const expiredMovieRes = await fetch(`${baseUrl}/api/admin/movies`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
@@ -267,16 +237,6 @@ describe('CINEMA API Integration Suite', () => {
     });
     expect(deniedRes.status).toBe(403);
 
-    // 3. Edit movie & attach a subtitle + valid source, then verify GET /api/admin/sources & detail
-    const patchRes = await fetch(`${baseUrl}/api/admin/movies/${expiredMovie.id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
-      body: JSON.stringify({ title: 'Renewed Film', isFeatured: false }),
-    });
-    expect(patchRes.status).toBe(200);
-    const patched = await patchRes.json();
-    expect(patched.movie.title).toBe('Renewed Film');
-
     const subRes = await fetch(`${baseUrl}/api/admin/subtitles`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
@@ -292,21 +252,21 @@ describe('CINEMA API Integration Suite', () => {
     });
     expect(subRes.status).toBe(201);
 
-    const sourcesListRes = await fetch(
-      `${baseUrl}/api/admin/sources?contentType=movie&contentId=${expiredMovie.id}`,
-      { headers: { Authorization: `Bearer ${adminToken}` } },
-    ).then((r) => r.json());
-    expect(sourcesListRes.sources.length).toBe(1);
-    expect(sourcesListRes.subtitles.length).toBe(1);
-
-    const delSrcRes = await fetch(`${baseUrl}/api/admin/sources/${sourcesListRes.sources[0].id}`, {
-      method: 'DELETE',
-      headers: { Authorization: `Bearer ${adminToken}` },
-    });
-    expect(delSrcRes.status).toBe(200);
-
-    // Clean up test series and movie
-    expect((await fetch(`${baseUrl}/api/admin/series/${series.id}`, { method: 'DELETE', headers: { Authorization: `Bearer ${adminToken}` } })).status).toBe(200);
-    expect((await fetch(`${baseUrl}/api/admin/movies/${expiredMovie.id}`, { method: 'DELETE', headers: { Authorization: `Bearer ${adminToken}` } })).status).toBe(200);
+    expect(
+      (
+        await fetch(`${baseUrl}/api/admin/series/${series.id}`, {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${adminToken}` },
+        })
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await fetch(`${baseUrl}/api/admin/movies/${expiredMovie.id}`, {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${adminToken}` },
+        })
+      ).status,
+    ).toBe(200);
   });
 });

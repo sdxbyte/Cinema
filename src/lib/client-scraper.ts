@@ -1,0 +1,330 @@
+import type { AuthorizedPlaybackPayload, MediaFormat, MovieItem, SeriesItem } from '../../packages/shared/src/types.ts';
+
+interface StandaloneMediaEntry {
+  streamUrl: string;
+  format: MediaFormat;
+  durationSeconds: number;
+  fileSizeBytes: number;
+  attributionText: string;
+  subtitleUrl: string | null;
+}
+
+const standaloneMediaIndex = new Map<string, StandaloneMediaEntry>();
+let cachedStandaloneCatalog: { movies: MovieItem[]; series: SeriesItem[]; fetchedAt: number } | null = null;
+
+function stripHtml(text: string): string {
+  return text.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function toHttps(url: string): string {
+  return url.startsWith('http://') ? `https://${url.slice(7)}` : url;
+}
+
+async function fetchArchiveMovies(query?: string, limit = 6): Promise<MovieItem[]> {
+  const cleanQ = query?.replace(/["()]/g, ' ').trim();
+  const qExpr = cleanQ
+    ? `(${cleanQ}) AND (collection:feature_films OR collection:sci-fi_horror OR collection:opensource_movies) AND mediatype:movies`
+    : `(collection:feature_films OR collection:opensource_movies) AND mediatype:movies`;
+
+  const resp = await fetch(
+    `https://archive.org/advancedsearch.php?q=${encodeURIComponent(qExpr)}&fl[]=identifier,title,year,description,language&sort[]=downloads+desc&rows=${limit + 2}&output=json`,
+    { signal: AbortSignal.timeout(5500) },
+  );
+  if (!resp.ok) return [];
+  const data = (await resp.json()) as {
+    response?: { docs?: Array<{ identifier: string; title?: string; year?: string | number; description?: string | string[]; language?: string | string[] }> };
+  };
+  const docs = (data.response?.docs || []).slice(0, limit + 1);
+  const items = await Promise.all(
+    docs.map(async (doc): Promise<MovieItem | null> => {
+      try {
+        const filesRes = await fetch(`https://archive.org/metadata/${encodeURIComponent(doc.identifier)}/files`, {
+          signal: AbortSignal.timeout(4000),
+        });
+        if (!filesRes.ok) return null;
+        const filesJson = (await filesRes.json()) as { result?: Array<{ name: string; format?: string; size?: string; length?: string }> };
+        const mp4 = (filesJson.result || []).find((f) => f.name.toLowerCase().endsWith('.mp4'));
+        if (!mp4) return null;
+        const id = `ia-movie:${doc.identifier}`;
+        const streamUrl = `https://archive.org/download/${encodeURIComponent(doc.identifier)}/${mp4.name
+          .split('/')
+          .map(encodeURIComponent)
+          .join('/')}`;
+        const sizeBytes = mp4.size ? Number.parseInt(mp4.size, 10) : 0;
+        const durSec = mp4.length ? Math.round(Number.parseFloat(mp4.length)) : 3600;
+        const posterUrl = `https://archive.org/services/img/${encodeURIComponent(doc.identifier)}`;
+        const rawDesc = Array.isArray(doc.description) ? doc.description.join(' ') : doc.description || '';
+        const yearNum = doc.year ? Number.parseInt(String(doc.year).slice(0, 4), 10) : NaN;
+
+        standaloneMediaIndex.set(`movie:${id}`, {
+          streamUrl,
+          format: 'mp4',
+          durationSeconds: Number.isFinite(durSec) && durSec > 0 ? durSec : 3600,
+          fileSizeBytes: Number.isFinite(sizeBytes) ? sizeBytes : 0,
+          attributionText: 'Internet Archive (Public Domain)',
+          subtitleUrl: null,
+        });
+
+        return {
+          id,
+          tmdbId: null,
+          title: (doc.title || doc.identifier).slice(0, 180),
+          originalTitle: null,
+          overview: stripHtml(rawDesc).slice(0, 500) || 'Public-domain feature film from Internet Archive.',
+          releaseYear: Number.isFinite(yearNum) ? yearNum : null,
+          runtimeMinutes: Number.isFinite(durSec) && durSec > 0 ? Math.max(1, Math.round(durSec / 60)) : null,
+          language: String(Array.isArray(doc.language) ? doc.language[0] : doc.language || 'en').slice(0, 12),
+          posterUrl,
+          backdropUrl: posterUrl,
+          rating: 7.4,
+          cast: [],
+          genres: ['Archive'],
+          categories: ['Public-Domain Classics'],
+          isPublished: true,
+          isFeatured: false,
+          isTestFixture: false,
+          createdAt: new Date().toISOString(),
+          availability: {
+            playable: true,
+            downloadable: true,
+            licenseType: 'public_domain',
+            attributionText: 'Internet Archive (Public Domain)',
+            formats: ['mp4'],
+            qualities: ['720p'],
+            maxFileSizeBytes: Number.isFinite(sizeBytes) ? sizeBytes : 0,
+          },
+        };
+      } catch {
+        return null;
+      }
+    }),
+  );
+  return items.filter((m): m is MovieItem => m !== null).slice(0, limit);
+}
+
+async function fetchArchiveSeries(query?: string, limit = 3): Promise<SeriesItem[]> {
+  const cleanQ = query?.replace(/["()]/g, ' ').trim();
+  const qExpr = cleanQ
+    ? `(${cleanQ}) AND (collection:classic_tv OR collection:television) AND mediatype:movies`
+    : `collection:classic_tv AND mediatype:movies`;
+  const resp = await fetch(
+    `https://archive.org/advancedsearch.php?q=${encodeURIComponent(qExpr)}&fl[]=identifier,title,year,description,language&sort[]=downloads+desc&rows=${limit + 2}&output=json`,
+    { signal: AbortSignal.timeout(5500) },
+  );
+  if (!resp.ok) return [];
+  const data = (await resp.json()) as {
+    response?: { docs?: Array<{ identifier: string; title?: string; year?: string | number; description?: string | string[]; language?: string | string[] }> };
+  };
+  const items = await Promise.all(
+    (data.response?.docs || []).slice(0, limit + 1).map(async (doc): Promise<SeriesItem | null> => {
+      try {
+        const filesRes = await fetch(`https://archive.org/metadata/${encodeURIComponent(doc.identifier)}/files`, {
+          signal: AbortSignal.timeout(4000),
+        });
+        if (!filesRes.ok) return null;
+        const filesJson = (await filesRes.json()) as { result?: Array<{ name: string; size?: string; length?: string }> };
+        const mp4s = (filesJson.result || []).filter((f) => f.name.toLowerCase().endsWith('.mp4')).slice(0, 6);
+        if (mp4s.length === 0) return null;
+        const seriesId = `ia-series:${doc.identifier}`;
+        const seasonId = `${seriesId}:s1`;
+        const posterUrl = `https://archive.org/services/img/${encodeURIComponent(doc.identifier)}`;
+        const rawDesc = Array.isArray(doc.description) ? doc.description.join(' ') : doc.description || '';
+        const yearNum = doc.year ? Number.parseInt(String(doc.year).slice(0, 4), 10) : NaN;
+
+        const episodes = mp4s.map((f, idx) => {
+          const epId = `${seriesId}:ep${idx + 1}`;
+          const streamUrl = `https://archive.org/download/${encodeURIComponent(doc.identifier)}/${f.name
+            .split('/')
+            .map(encodeURIComponent)
+            .join('/')}`;
+          const sizeBytes = f.size ? Number.parseInt(f.size, 10) : 0;
+          const durSec = f.length ? Math.round(Number.parseFloat(f.length)) : 1500;
+          standaloneMediaIndex.set(`episode:${epId}`, {
+            streamUrl,
+            format: 'mp4',
+            durationSeconds: Number.isFinite(durSec) && durSec > 0 ? durSec : 1500,
+            fileSizeBytes: Number.isFinite(sizeBytes) ? sizeBytes : 0,
+            attributionText: 'Internet Archive TV (Public Domain)',
+            subtitleUrl: null,
+          });
+          return {
+            id: epId,
+            seriesId,
+            seasonId,
+            seasonNumber: 1,
+            episodeNumber: idx + 1,
+            title: f.name.split('/').pop()?.replace(/\.mp4$/i, '').replace(/[_-]+/g, ' ') || `Episode ${idx + 1}`,
+            overview: stripHtml(rawDesc).slice(0, 300),
+            runtimeMinutes: Number.isFinite(durSec) && durSec > 0 ? Math.max(1, Math.round(durSec / 60)) : 25,
+            stillUrl: posterUrl,
+            airDate: null,
+            availability: {
+              playable: true,
+              downloadable: true,
+              licenseType: 'public_domain' as const,
+              attributionText: 'Internet Archive TV',
+              formats: ['mp4' as const],
+              qualities: ['720p'],
+              maxFileSizeBytes: Number.isFinite(sizeBytes) ? sizeBytes : 0,
+            },
+          };
+        });
+
+        return {
+          id: seriesId,
+          tmdbId: null,
+          title: (doc.title || doc.identifier).slice(0, 180),
+          overview: stripHtml(rawDesc).slice(0, 500) || 'Classic television series.',
+          firstAirYear: Number.isFinite(yearNum) ? yearNum : null,
+          language: String(Array.isArray(doc.language) ? doc.language[0] : doc.language || 'en').slice(0, 12),
+          posterUrl,
+          backdropUrl: posterUrl,
+          rating: 7.6,
+          cast: [],
+          genres: ['Classic TV'],
+          categories: ['Series'],
+          isPublished: true,
+          isFeatured: false,
+          isTestFixture: false,
+          createdAt: new Date().toISOString(),
+          seasons: [
+            {
+              id: seasonId,
+              seriesId,
+              seasonNumber: 1,
+              title: 'Season 1',
+              overview: '',
+              posterUrl,
+              episodes,
+            },
+          ],
+        };
+      } catch {
+        return null;
+      }
+    }),
+  );
+  return items.filter((s): s is SeriesItem => s !== null).slice(0, limit);
+}
+
+async function fetchNasaMovies(query?: string, limit = 4): Promise<MovieItem[]> {
+  const q = query?.trim() || 'apollo documentary';
+  const resp = await fetch(`https://images-api.nasa.gov/search?q=${encodeURIComponent(q)}&media_type=video&page_size=${limit + 1}`, {
+    signal: AbortSignal.timeout(5000),
+  });
+  if (!resp.ok) return [];
+  const data = (await resp.json()) as {
+    collection?: {
+      items?: Array<{
+        href: string;
+        data?: Array<{ nasa_id: string; title?: string; description?: string; date_created?: string }>;
+        links?: Array<{ href: string; render?: string }>;
+      }>;
+    };
+  };
+  const items = await Promise.all(
+    (data.collection?.items || []).slice(0, limit).map(async (item): Promise<MovieItem | null> => {
+      try {
+        const meta = item.data?.[0];
+        if (!meta?.nasa_id) return null;
+        const assets = (await fetch(toHttps(item.href), { signal: AbortSignal.timeout(3500) }).then((r) => r.json())) as string[];
+        const mp4 = assets.find((u) => u.endsWith('~medium.mp4')) || assets.find((u) => u.endsWith('.mp4'));
+        if (!mp4) return null;
+        const id = `nasa:${meta.nasa_id}`;
+        const streamUrl = toHttps(mp4);
+        const thumb = item.links?.find((l) => l.render === 'image')?.href || null;
+        const posterUrl = thumb ? toHttps(thumb) : null;
+        const yearNum = meta.date_created ? Number.parseInt(meta.date_created.slice(0, 4), 10) : NaN;
+
+        standaloneMediaIndex.set(`movie:${id}`, {
+          streamUrl,
+          format: 'mp4',
+          durationSeconds: 720,
+          fileSizeBytes: 0,
+          attributionText: 'NASA Video Archive (Public Domain)',
+          subtitleUrl: null,
+        });
+
+        return {
+          id,
+          tmdbId: null,
+          title: (meta.title || meta.nasa_id).slice(0, 180),
+          originalTitle: null,
+          overview: stripHtml(meta.description || 'NASA documentary footage.').slice(0, 500),
+          releaseYear: Number.isFinite(yearNum) ? yearNum : null,
+          runtimeMinutes: 12,
+          language: 'en',
+          posterUrl,
+          backdropUrl: posterUrl,
+          rating: 8.0,
+          cast: [],
+          genres: ['Documentary', 'Sci-Fi'],
+          categories: ['Documentaries'],
+          isPublished: true,
+          isFeatured: false,
+          isTestFixture: false,
+          createdAt: new Date().toISOString(),
+          availability: {
+            playable: true,
+            downloadable: true,
+            licenseType: 'public_domain',
+            attributionText: 'NASA Video Archive',
+            formats: ['mp4'],
+            qualities: ['720p'],
+            maxFileSizeBytes: 0,
+          },
+        };
+      } catch {
+        return null;
+      }
+    }),
+  );
+  return items.filter((m): m is MovieItem => m !== null);
+}
+
+export async function scrapeStandaloneCatalog(query?: string): Promise<{ movies: MovieItem[]; series: SeriesItem[] }> {
+  if (!query && cachedStandaloneCatalog && Date.now() - cachedStandaloneCatalog.fetchedAt < 1000 * 60 * 10) {
+    return { movies: cachedStandaloneCatalog.movies, series: cachedStandaloneCatalog.series };
+  }
+
+  const [iaMovies, nasaMovies, iaSeries] = await Promise.allSettled([
+    fetchArchiveMovies(query, 6),
+    fetchNasaMovies(query, 4),
+    fetchArchiveSeries(query, 3),
+  ]);
+
+  const movies = [
+    ...(iaMovies.status === 'fulfilled' ? iaMovies.value : []),
+    ...(nasaMovies.status === 'fulfilled' ? nasaMovies.value : []),
+  ];
+  const series = iaSeries.status === 'fulfilled' ? iaSeries.value : [];
+
+  if (!query && (movies.length > 0 || series.length > 0)) {
+    cachedStandaloneCatalog = { movies, series, fetchedAt: Date.now() };
+  }
+  return { movies, series };
+}
+
+export function authorizeStandalonePlayback(
+  contentType: 'movie' | 'episode',
+  contentId: string,
+): AuthorizedPlaybackPayload | null {
+  const entry = standaloneMediaIndex.get(`${contentType}:${contentId}`);
+  if (!entry) return null;
+  return {
+    assetId: `standalone-${contentId}`,
+    streamUrl: entry.streamUrl,
+    format: entry.format,
+    qualityLabel: '720p',
+    durationSeconds: entry.durationSeconds,
+    fileSizeBytes: entry.fileSizeBytes,
+    checksumSha256: null,
+    audioTracks: ['en'],
+    subtitles: entry.subtitleUrl
+      ? [{ id: `sub-${contentId}`, languageCode: 'en', label: 'English', url: entry.subtitleUrl, isDefault: true }]
+      : [],
+    licenseType: 'public_domain',
+    attributionText: entry.attributionText,
+    expiresAt: new Date(Date.now() + 900_000).toISOString(),
+  };
+}

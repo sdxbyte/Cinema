@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { LogOut, Shield, SlidersHorizontal } from 'lucide-react';
+import { LogOut, Server, SlidersHorizontal } from 'lucide-react';
 import type {
   MovieItem,
   SeriesItem,
@@ -7,7 +7,7 @@ import type {
   UserProfile,
   WatchProgressRecord,
 } from '../../packages/shared/src/types.ts';
-import { cinemaApi, setAuthToken } from '../lib/api.ts';
+import { cinemaApi, getApiBaseUrl, isNativeApp, setApiBaseUrl, setAuthToken } from '../lib/api.ts';
 
 interface ProfileViewProps {
   profile: UserProfile;
@@ -19,7 +19,6 @@ interface ProfileViewProps {
   onUpdatePreferences: (prefs: UserPreferences) => void;
   onSelectMovie: (movie: MovieItem) => void;
   onSelectSeries: (series: SeriesItem) => void;
-  onOpenAdmin: () => void;
   onLogout: () => void;
 }
 
@@ -33,12 +32,13 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   onUpdatePreferences,
   onSelectMovie,
   onSelectSeries,
-  onOpenAdmin,
   onLogout,
 }) => {
   const [newPassword, setNewPassword] = useState('');
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [savingPrefs, setSavingPrefs] = useState(false);
+  const nativeApp = isNativeApp();
+  const [serverUrl, setServerUrl] = useState(() => getApiBaseUrl());
 
   const handlePrefChange = async (patch: Partial<Omit<UserPreferences, 'userId'>>) => {
     setSavingPrefs(true);
@@ -78,21 +78,11 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         <div>
           <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-white">{profile.displayName}</h1>
           <p className="mt-1 text-sm text-zinc-400">
-            {profile.email} · {profile.role === 'admin' ? 'Administrator' : 'Invited Member'}
+            {profile.email} · Synced Account
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
-          {profile.role === 'admin' && (
-            <button
-              type="button"
-              onClick={onOpenAdmin}
-              className="inline-flex items-center gap-2 rounded-lg bg-rose-600 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-500 whitespace-nowrap"
-            >
-              <Shield className="h-4 w-4" />
-              Admin Console
-            </button>
-          )}
           <button
             type="button"
             onClick={handleRevokeAll}
@@ -114,6 +104,28 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
       {statusMessage && (
         <div role="status" className="rounded-lg border border-white/15 bg-[#111319] px-4 py-2.5 text-xs text-zinc-200">
           {statusMessage}
+        </div>
+      )}
+
+      {nativeApp && (
+        <div className="rounded-xl border border-white/[0.08] bg-[#111319] p-6 space-y-3">
+          <div className="flex items-center gap-2 text-white">
+            <Server className="h-4 w-4 text-rose-500" aria-hidden="true" />
+            <h2 className="font-display text-lg font-semibold">Vercel Sync Server (Optional)</h2>
+          </div>
+          <p className="text-xs text-zinc-400">
+            Point the Android app to your Vercel CINEMA URL for cross-device watch sync, or leave empty to stream directly on-device.
+          </p>
+          <input
+            type="url"
+            value={serverUrl}
+            onChange={(e) => {
+              setServerUrl(e.target.value);
+              setApiBaseUrl(e.target.value);
+            }}
+            placeholder="https://your-cinema-app.vercel.app"
+            className="w-full rounded-lg border border-white/10 bg-[#08090c] px-3.5 py-2 text-xs text-white placeholder:text-zinc-600 font-mono focus:border-rose-500 focus:outline-none"
+          />
         </div>
       )}
 
