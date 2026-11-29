@@ -1,0 +1,909 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import express, { type NextFunction, type Request, type Response } from 'express';
+import helmet from 'helmet';
+import { z } from 'zod';
+import {
+  signMediaAccessToken,
+  signSessionToken,
+  verifyMediaAccessToken,
+  verifySessionToken,
+} from '../packages/auth/src/crypto.ts';
+import { CinemaDatabase } from '../packages/database/src/sqlite-store.ts';
+import { isSupabaseConfigured } from '../packages/database/src/supabase-adapter.ts';
+import type { AuthorizedPlaybackPayload, UserProfile } from '../packages/shared/src/types.ts';
+import { selectAuthorizedSource } from '../services/ingestion/src/validator.ts';
+import { searchFreePublicDomainMovies, searchFreeTvMetadata } from '../services/metadata/src/free-sources.ts';
+import { isTmdbConfigured, searchTmdbMetadata } from '../services/metadata/src/tmdb.ts';
+
+interface AuthenticatedRequest extends Request {
+  user?: UserProfile;
+}
+
+const FIXTURES_ROOT = path.resolve(process.cwd(), 'fixtures/media');
+
+function isValidMediaOrAssetRef(val: string): boolean {
+  if (
+    val.startsWith('/src/assets/') ||
+    val.startsWith('local://fixtures/media/') ||
+    val.startsWith('metadata://')
+  ) {
+    return true;
+  }
+  try {
+    const parsed = new URL(val);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
+    const host = parsed.hostname.toLowerCase();
+    if (
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host === '169.254.169.254' ||
+      host.startsWith('10.') ||
+      host.startsWith('192.168.')
+    ) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function createRateLimiter(windowMs: number, maxRequests: number) {
+  const buckets = new Map<string, { count: number; resetAt: number }>();
+  return (req: Request, res: Response, next: NextFunction) => {
+    const ip = req.ip || req.socket.remoteAddress || 'unknown';
+    const now = Date.now();
+    const existing = buckets.get(ip);
+    if (!existing || existing.resetAt <= now) {
+      buckets.set(ip, { count: 1, resetAt: now + windowMs });
+      return next();
+    }
+    if (existing.count >= maxRequests) {
+      return res.status(429).json({ error: 'Too many requests. Please wait before retrying.' });
+    }
+    existing.count += 1;
+    return next();
+  };
+}
+
+function resolveSafeFixturePath(storageKey: string): string | null {
+  if (!storageKey.startsWith('local://fixtures/media/')) return null;
+  const rel = storageKey.replace('local://fixtures/media/', '');
+  const resolved = path.resolve(FIXTURES_ROOT, rel);
+  if (!resolved.startsWith(FIXTURES_ROOT + path.sep)) return null;
+  if (!fs.existsSync(resolved)) return null;
+  return resolved;
+}
+
+function buildSignedRemoteUrl(storageKeyOrUrl: string, token: string, expiresAt: string): string {
+  const base = process.env.MEDIA_CDN_BASE_URL?.trim();
+  const target = storageKeyOrUrl.startsWith('http')
+    ? storageKeyOrUrl
+    : base
+      ? `${base.replace(/\/$/, '')}/${storageKeyOrUrl.replace(/^\//, '')}`
+      : storageKeyOrUrl;
+
+  const sep = target.includes('?') ? '&' : '?';
+  return `${target}${sep}sig=${encodeURIComponent(token)}&exp=${encodeURIComponent(expiresAt)}`;
+}
+
+export function createCinemaApp(db: CinemaDatabase) {
+  const app = express();
+  app.set('trust proxy', 1);
+
+  app.use(
+    helmet({
+      contentSecurityPolicy: false,
+      crossOriginEmbedderPolicy: false,
+      frameguard: false,
+    }),
+  );
+
+  app.use((req, res, next) => {
+    const origin = req.headers.origin;
+    const allowedEnv = (process.env.ALLOWED_ORIGINS || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const appUrl = process.env.APP_URL?.trim();
+    const hostOrigin = req.headers.host ? `${req.protocol}://${req.headers.host}` : '';
+    const allowlist = new Set([appUrl, hostOrigin, 'http://localhost:3000', ...allowedEnv].filter(Boolean));
+
+    if (origin && allowlist.has(origin)) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Credentials', 'true');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS');
+    }
+    if (req.method === 'OPTIONS') {
+      return res.status(204).end();
+    }
+    next();
+  });
+
+  app.use(express.json({ limit: '1mb' }));
+
+  const authRateLimit = createRateLimiter(60_000, 30);
+
+  const requireAuth = (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    const authHeader = req.headers.authorization;
+    const token = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
+    if (!token) {
+      return res.status(401).json({ error: 'Authentication required.' });
+    }
+    const payload = verifySessionToken(token);
+    if (!payload) {
+      return res.status(401).json({ error: 'Invalid or expired session.' });
+    }
+    const profile = db.getProfileById(payload.sub);
+    if (!profile) {
+      return res.status(401).json({ error: 'Account not found.' });
+    }
+    if (profile.status !== 'active') {
+      return res.status(403).json({ error: 'Account is suspended.' });
+    }
+    if (profile.sessionVersion !== payload.sv) {
+      return res.status(401).json({ error: 'Session has been revoked.' });
+    }
+    req.user = profile;
+    next();
+  };
+
+  const requireAdmin = (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    if (!req.user || req.user.role !== 'admin') {
+      return res.status(403).json({ error: 'Administrator privileges required.' });
+    }
+    next();
+  };
+
+  // ---------------- HEALTH & SYSTEM INFO ----------------
+  app.get('/api/health', (_req, res) => {
+    res.json({
+      ok: true,
+      service: 'cinema-api',
+      supabaseConfigured: isSupabaseConfigured(),
+      tmdbConfigured: isTmdbConfigured(),
+    });
+  });
+
+  // ---------------- AUTH & INVITATION ROUTES ----------------
+  app.get('/api/auth/bootstrap-status', (_req, res) => {
+    res.json({
+      adminInitialized: db.hasAnyAdmin(),
+      bootstrapSecretRequired: Boolean(process.env.ADMIN_BOOTSTRAP_SECRET?.trim()),
+    });
+  });
+
+  app.post('/api/auth/bootstrap-admin', authRateLimit, async (req, res) => {
+    const schema = z.object({
+      email: z.string().email().max(200),
+      displayName: z.string().min(2).max(80),
+      password: z.string().min(8).max(128),
+      bootstrapSecret: z.string().optional(),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Invalid registration details.', issues: parsed.error.issues });
+    }
+    const requiredSecret = process.env.ADMIN_BOOTSTRAP_SECRET?.trim();
+    if (requiredSecret) {
+      const provided = parsed.data.bootstrapSecret || '';
+      const a = Buffer.from(provided);
+      const b = Buffer.from(requiredSecret);
+      if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+        return res.status(403).json({ error: 'Invalid admin bootstrap secret.' });
+      }
+    }
+    try {
+      const profile = await db.bootstrapAdmin(parsed.data.email, parsed.data.displayName, parsed.data.password);
+      const token = signSessionToken({
+        sub: profile.id,
+        email: profile.email,
+        role: profile.role,
+        sv: profile.sessionVersion,
+      });
+      res.status(201).json({ token, profile });
+    } catch (err) {
+      res.status(409).json({ error: err instanceof Error ? err.message : 'Unable to initialize administrator.' });
+    }
+  });
+
+  app.post('/api/auth/login', authRateLimit, async (req, res) => {
+    const schema = z.object({
+      email: z.string().email().max(200),
+      password: z.string().min(1).max(128),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Valid email and password are required.' });
+    }
+    const { profile, reason } = await db.authenticateUser(parsed.data.email, parsed.data.password);
+    if (!profile) {
+      return res.status(401).json({ error: reason || 'Invalid credentials.' });
+    }
+    const token = signSessionToken({
+      sub: profile.id,
+      email: profile.email,
+      role: profile.role,
+      sv: profile.sessionVersion,
+    });
+    res.json({ token, profile });
+  });
+
+  // Explicitly block public self-registration
+  app.post('/api/auth/register', (_req, res) => {
+    res.status(403).json({
+      error: 'Public registration is disabled. CINEMA requires an administrator invitation.',
+    });
+  });
+
+  app.post('/api/auth/invitations/validate', authRateLimit, (req, res) => {
+    const schema = z.object({ token: z.string().min(8).max(200) });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ valid: false, reason: 'Invalid token format.' });
+    }
+    const result = db.validateInvitationToken(parsed.data.token);
+    if (!result.valid || !result.invitation) {
+      return res.status(404).json({ valid: false, reason: result.reason });
+    }
+    res.json({
+      valid: true,
+      role: result.invitation.role,
+      expiresAt: result.invitation.expiresAt,
+      label: result.invitation.label,
+    });
+  });
+
+  app.post('/api/auth/invitations/redeem', authRateLimit, async (req, res) => {
+    const schema = z.object({
+      token: z.string().min(8).max(200),
+      email: z.string().email().max(200),
+      displayName: z.string().min(2).max(80),
+      password: z.string().min(8).max(128),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Invalid input. Password must be at least 8 characters.' });
+    }
+    try {
+      const profile = await db.redeemInvitation(
+        parsed.data.token,
+        parsed.data.email,
+        parsed.data.displayName,
+        parsed.data.password,
+      );
+      const sessionToken = signSessionToken({
+        sub: profile.id,
+        email: profile.email,
+        role: profile.role,
+        sv: profile.sessionVersion,
+      });
+      res.status(201).json({ token: sessionToken, profile });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to redeem invitation.' });
+    }
+  });
+
+  app.get('/api/auth/me', requireAuth, (req: AuthenticatedRequest, res) => {
+    const preferences = db.getUserPreferences(req.user!.id);
+    res.json({ profile: req.user, preferences });
+  });
+
+  app.post('/api/auth/sessions/revoke-all', requireAuth, (req: AuthenticatedRequest, res) => {
+    const newVersion = db.incrementSessionVersion(req.user!.id);
+    res.json({ ok: true, sessionVersion: newVersion });
+  });
+
+  app.post('/api/auth/password-reset', requireAuth, async (req: AuthenticatedRequest, res) => {
+    const schema = z.object({ newPassword: z.string().min(8).max(128) });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Password must be at least 8 characters.' });
+    }
+    await db.resetPassword(req.user!.id, parsed.data.newPassword);
+    const updated = db.getProfileById(req.user!.id)!;
+    const token = signSessionToken({
+      sub: updated.id,
+      email: updated.email,
+      role: updated.role,
+      sv: updated.sessionVersion,
+    });
+    res.json({ ok: true, token });
+  });
+
+  // ---------------- CATALOGUE & DISCOVERY ----------------
+  app.get('/api/catalog/home', requireAuth, (req: AuthenticatedRequest, res) => {
+    const userId = req.user!.id;
+    const movies = db.listMovies(false);
+    const series = db.listSeries(false);
+    const progress = db.getUserWatchProgress(userId);
+    const watchlist = db.getWatchlist(userId);
+    const favorites = db.getFavorites(userId);
+
+    const featured = movies.find((m) => m.isFeatured) || movies[0] || null;
+    const continueWatching = progress
+      .filter((p) => !p.completed && p.positionSeconds > 0)
+      .slice(0, 12);
+
+    res.json({
+      featured,
+      movies,
+      series,
+      continueWatching,
+      recentlyWatched: progress.slice(0, 12),
+      watchlist,
+      favorites,
+    });
+  });
+
+  app.get('/api/catalog/search', requireAuth, (req, res) => {
+    const q = typeof req.query.q === 'string' ? req.query.q : '';
+    const type =
+      req.query.type === 'movie' || req.query.type === 'series' || req.query.type === 'all'
+        ? req.query.type
+        : 'all';
+    const genre = typeof req.query.genre === 'string' && req.query.genre !== 'all' ? req.query.genre : undefined;
+    const year = typeof req.query.year === 'string' && req.query.year ? Number.parseInt(req.query.year, 10) : undefined;
+    const language =
+      typeof req.query.language === 'string' && req.query.language !== 'all' ? req.query.language : undefined;
+    const sort =
+      req.query.sort === 'year_desc' || req.query.sort === 'rating_desc' || req.query.sort === 'title_asc'
+        ? req.query.sort
+        : 'relevance';
+
+    const results = db.searchCatalog({
+      q,
+      type,
+      genre,
+      year: Number.isFinite(year) ? year : undefined,
+      language,
+      sort,
+    });
+    res.json(results);
+  });
+
+  app.get('/api/catalog/movies/:id', requireAuth, (req, res) => {
+    const movie = db.getMovieById(String(req.params.id));
+    if (!movie || (!movie.isPublished && (req as AuthenticatedRequest).user?.role !== 'admin')) {
+      return res.status(404).json({ error: 'Movie not found.' });
+    }
+    const subtitles = db.getSubtitlesForContent('movie', movie.id);
+    res.json({ movie, subtitles });
+  });
+
+  app.get('/api/catalog/series/:id', requireAuth, (req, res) => {
+    const series = db.getSeriesById(String(req.params.id));
+    if (!series || (!series.isPublished && (req as AuthenticatedRequest).user?.role !== 'admin')) {
+      return res.status(404).json({ error: 'Series not found.' });
+    }
+    res.json({ series });
+  });
+
+  // ---------------- PLAYBACK & DOWNLOAD AUTHORIZATION ----------------
+  app.post('/api/playback/authorize', requireAuth, (req: AuthenticatedRequest, res) => {
+    const schema = z.object({
+      contentType: z.enum(['movie', 'episode']),
+      contentId: z.string().min(1),
+      preferredQuality: z.string().optional(),
+      action: z.enum(['stream', 'download']).default('stream'),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Invalid playback authorization request.' });
+    }
+
+    const { contentType, contentId, preferredQuality, action } = parsed.data;
+    const sources = db.getSourcesForContent(contentType, contentId);
+    const adaptersById = new Map(db.listAdapters().map((a) => [a.id, a]));
+    const selection = selectAuthorizedSource(sources, adaptersById, action, preferredQuality);
+
+    if (!selection.ok || !selection.selected) {
+      return res.status(403).json({
+        error: selection.errors[0] || 'Playback not authorized for this title.',
+        reasons: selection.errors,
+      });
+    }
+
+    const { source, asset } = selection.selected;
+    const { token, expiresAt } = signMediaAccessToken(asset.id, req.user!.id, action, 900);
+    const isLocalFixture = asset.storageKeyOrUrl.startsWith('local://fixtures/media/');
+    const streamUrl = isLocalFixture
+      ? `/api/media-stream/${encodeURIComponent(asset.id)}?token=${encodeURIComponent(token)}`
+      : buildSignedRemoteUrl(asset.storageKeyOrUrl, token, expiresAt);
+
+    const subtitles = db.getSubtitlesForContent(contentType, contentId).map((sub) => ({
+      id: sub.id,
+      languageCode: sub.languageCode,
+      label: sub.label,
+      isDefault: sub.isDefault,
+      url: sub.urlOrKey.startsWith('local://fixtures/media/')
+        ? `/api/subtitles/${encodeURIComponent(sub.id)}?token=${encodeURIComponent(token)}`
+        : sub.urlOrKey,
+    }));
+
+    const payload: AuthorizedPlaybackPayload = {
+      assetId: asset.id,
+      streamUrl,
+      format: asset.format,
+      qualityLabel: asset.qualityLabel,
+      durationSeconds: asset.durationSeconds,
+      fileSizeBytes: asset.fileSizeBytes,
+      checksumSha256: asset.checksumSha256,
+      audioTracks: asset.audioTracks,
+      subtitles,
+      licenseType: source.rights.licenseType,
+      attributionText: source.rights.attributionText,
+      expiresAt,
+    };
+
+    db.logActivity(req.user!.id, `media.authorize_${action}`, contentType, contentId, {
+      assetId: asset.id,
+      format: asset.format,
+    });
+
+    res.json(payload);
+  });
+
+  // Range-supporting local test-fixture streaming endpoint (requires valid signed media token)
+  // Remote licensed/CDN media is NEVER proxied here; authorize returns direct signed CDN URLs.
+  app.get('/api/media-stream/:assetId', (req, res) => {
+    const token = typeof req.query.token === 'string' ? req.query.token : '';
+    const payload = verifyMediaAccessToken(token);
+    if (!payload || payload.assetId !== String(req.params.assetId)) {
+      return res.status(403).json({ error: 'Invalid or expired media authorization token.' });
+    }
+    const profile = db.getProfileById(payload.userId);
+    if (!profile || profile.status !== 'active') {
+      return res.status(403).json({ error: 'Account inactive.' });
+    }
+    const asset = db.getAssetById(payload.assetId);
+    if (!asset) {
+      return res.status(404).json({ error: 'Media asset not found.' });
+    }
+    const filePath = resolveSafeFixturePath(asset.storageKeyOrUrl);
+    if (!filePath) {
+      return res.status(404).json({ error: 'Local media fixture not available.' });
+    }
+
+    const stat = fs.statSync(filePath);
+    const total = stat.size;
+    const contentType = asset.format === 'webm' ? 'video/webm' : 'video/mp4';
+    const range = req.headers.range;
+
+    if (range) {
+      const match = /^bytes=(\d+)-(\d*)$/.exec(range);
+      if (!match) {
+        return res.status(416).setHeader('Content-Range', `bytes */${total}`).end();
+      }
+      const start = Number.parseInt(match[1], 10);
+      const end = match[2] ? Math.min(Number.parseInt(match[2], 10), total - 1) : total - 1;
+      if (start >= total || start > end) {
+        return res.status(416).setHeader('Content-Range', `bytes */${total}`).end();
+      }
+      res.writeHead(206, {
+        'Content-Range': `bytes ${start}-${end}/${total}`,
+        'Accept-Ranges': 'bytes',
+        'Content-Length': end - start + 1,
+        'Content-Type': contentType,
+        'Cache-Control': 'private, no-store',
+      });
+      return fs.createReadStream(filePath, { start, end }).pipe(res);
+    }
+
+    res.writeHead(200, {
+      'Content-Length': total,
+      'Accept-Ranges': 'bytes',
+      'Content-Type': contentType,
+      'Cache-Control': 'private, no-store',
+    });
+    return fs.createReadStream(filePath).pipe(res);
+  });
+
+  app.get('/api/subtitles/:subtitleId', (req, res) => {
+    const token = typeof req.query.token === 'string' ? req.query.token : '';
+    const payload = verifyMediaAccessToken(token);
+    if (!payload) {
+      return res.status(403).json({ error: 'Invalid or expired subtitle authorization token.' });
+    }
+    const subId = String(req.params.subtitleId);
+    const movies = db.listMovies(true);
+    const series = db.listSeries(true);
+    let foundUrl: string | null = null;
+    for (const m of movies) {
+      const match = db.getSubtitlesForContent('movie', m.id).find((s) => s.id === subId);
+      if (match) {
+        foundUrl = match.urlOrKey;
+        break;
+      }
+    }
+    if (!foundUrl) {
+      for (const s of series) {
+        for (const sea of s.seasons) {
+          for (const ep of sea.episodes) {
+            const match = db.getSubtitlesForContent('episode', ep.id).find((sub) => sub.id === subId);
+            if (match) {
+              foundUrl = match.urlOrKey;
+              break;
+            }
+          }
+        }
+      }
+    }
+    if (!foundUrl) return res.status(404).json({ error: 'Subtitle not found.' });
+    const filePath = resolveSafeFixturePath(foundUrl);
+    if (!filePath) return res.status(404).json({ error: 'Subtitle file unavailable.' });
+    res.setHeader('Content-Type', 'text/vtt; charset=utf-8');
+    return fs.createReadStream(filePath).pipe(res);
+  });
+
+  // ---------------- USER SYNC: PROGRESS, WATCHLIST, DOWNLOADS, PREFERENCES ----------------
+  app.post('/api/progress/sync', requireAuth, (req: AuthenticatedRequest, res) => {
+    const schema = z.object({
+      contentType: z.enum(['movie', 'episode']),
+      contentId: z.string().min(1),
+      positionSeconds: z.number().min(0),
+      durationSeconds: z.number().min(0),
+      completed: z.boolean().optional(),
+      lastPlaybackAt: z.string().datetime(),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Invalid progress sync payload.' });
+    }
+    const result = db.syncWatchProgress({
+      userId: req.user!.id,
+      ...parsed.data,
+    });
+    res.json(result);
+  });
+
+  app.get('/api/progress', requireAuth, (req: AuthenticatedRequest, res) => {
+    res.json({ progress: db.getUserWatchProgress(req.user!.id) });
+  });
+
+  app.post('/api/watchlist/toggle', requireAuth, (req: AuthenticatedRequest, res) => {
+    const schema = z.object({
+      contentType: z.enum(['movie', 'series']),
+      contentId: z.string().min(1),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: 'Invalid watchlist payload.' });
+    const result = db.toggleWatchlist(req.user!.id, parsed.data.contentType, parsed.data.contentId);
+    res.json(result);
+  });
+
+  app.post('/api/favorites/toggle', requireAuth, (req: AuthenticatedRequest, res) => {
+    const schema = z.object({
+      contentType: z.enum(['movie', 'series']),
+      contentId: z.string().min(1),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: 'Invalid favorite payload.' });
+    const result = db.toggleFavorite(req.user!.id, parsed.data.contentType, parsed.data.contentId);
+    res.json(result);
+  });
+
+  app.get('/api/downloads', requireAuth, (req: AuthenticatedRequest, res) => {
+    res.json({ downloads: db.listDownloadsForUser(req.user!.id) });
+  });
+
+  app.post('/api/downloads/records', requireAuth, (req: AuthenticatedRequest, res) => {
+    const schema = z.object({
+      assetId: z.string().min(1),
+      contentType: z.enum(['movie', 'episode']),
+      contentId: z.string().min(1),
+      deviceId: z.string().min(1).max(128),
+      platform: z.enum(['android', 'web_pwa']),
+      status: z.enum(['queued', 'downloading', 'paused', 'completed', 'failed', 'deleted']),
+      quality: z.string().min(1).max(32),
+      bytesDownloaded: z.number().min(0),
+      totalBytes: z.number().min(0),
+      errorMessage: z.string().max(500).nullable().optional(),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: 'Invalid download state payload.' });
+    const record = db.upsertDownloadRecord({
+      userId: req.user!.id,
+      ...parsed.data,
+    });
+    res.json({ download: record });
+  });
+
+  app.delete('/api/downloads/:id', requireAuth, (req: AuthenticatedRequest, res) => {
+    const deleted = db.deleteDownloadRecord(req.user!.id, String(req.params.id));
+    if (!deleted) return res.status(404).json({ error: 'Download record not found.' });
+    res.json({ ok: true });
+  });
+
+  app.patch('/api/preferences', requireAuth, (req: AuthenticatedRequest, res) => {
+    const schema = z.object({
+      preferredQuality: z.string().max(32).optional(),
+      autoplayNext: z.boolean().optional(),
+      subtitleLanguage: z.string().max(16).optional(),
+      subtitleSize: z.enum(['small', 'medium', 'large']).optional(),
+      audioLanguage: z.string().max(16).optional(),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: 'Invalid preferences.' });
+    const preferences = db.updateUserPreferences(req.user!.id, parsed.data);
+    res.json({ preferences });
+  });
+
+  // ---------------- ADMIN MANAGEMENT ROUTES ----------------
+  app.get('/api/admin/overview', requireAuth, requireAdmin, (_req, res) => {
+    res.json({
+      stats: db.getAdminStats(),
+      users: db.listProfiles(),
+      invitations: db.listInvitations(),
+      adapters: db.listAdapters(),
+      logs: db.listActivityLogs(40),
+      movies: db.listMovies(true),
+      series: db.listSeries(true),
+      tmdbConfigured: isTmdbConfigured(),
+    });
+  });
+
+  app.post('/api/admin/invitations', requireAuth, requireAdmin, (req: AuthenticatedRequest, res) => {
+    const schema = z.object({
+      label: z.string().max(100).optional(),
+      role: z.enum(['admin', 'member']).default('member'),
+      maxUses: z.number().int().min(1).max(100).default(1),
+      expiresInHours: z.number().int().min(1).max(720).default(72),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: 'Invalid invitation parameters.' });
+    const { invitation, rawToken } = db.createInvitation(req.user!.id, parsed.data);
+    res.status(201).json({ invitation, rawToken });
+  });
+
+  app.patch('/api/admin/invitations/:id/revoke', requireAuth, requireAdmin, (req: AuthenticatedRequest, res) => {
+    const updated = db.revokeInvitation(req.user!.id, String(req.params.id));
+    if (!updated) return res.status(404).json({ error: 'Invitation not found.' });
+    res.json({ invitation: updated });
+  });
+
+  app.patch('/api/admin/users/:id/status', requireAuth, requireAdmin, (req: AuthenticatedRequest, res) => {
+    const schema = z.object({ status: z.enum(['active', 'suspended']) });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: 'Invalid status.' });
+    if (String(req.params.id) === req.user!.id && parsed.data.status === 'suspended') {
+      return res.status(400).json({ error: 'Cannot suspend your own active administrator account.' });
+    }
+    const updated = db.updateUserStatus(req.user!.id, String(req.params.id), parsed.data.status);
+    if (!updated) return res.status(404).json({ error: 'User not found.' });
+    res.json({ user: updated });
+  });
+
+  app.post('/api/admin/movies', requireAuth, requireAdmin, (req: AuthenticatedRequest, res) => {
+    const schema = z.object({
+      title: z.string().min(1).max(200),
+      overview: z.string().max(2000).default(''),
+      releaseYear: z.number().int().min(1888).max(2100).nullable().optional(),
+      runtimeMinutes: z.number().int().min(1).max(1200).nullable().optional(),
+      language: z.string().max(12).default('en'),
+      posterUrl: z.string().max(500).refine((v) => !v || isValidMediaOrAssetRef(v), 'Unsafe poster URL').nullable().optional(),
+      backdropUrl: z.string().max(500).refine((v) => !v || isValidMediaOrAssetRef(v), 'Unsafe backdrop URL').nullable().optional(),
+      rating: z.number().min(0).max(10).nullable().optional(),
+      tmdbId: z.number().int().nullable().optional(),
+      genres: z.array(z.string().max(40)).optional(),
+      isFeatured: z.boolean().optional(),
+      source: z
+        .object({
+          adapterId: z.string().min(1),
+          licenseType: z.enum(['public_domain', 'licensed', 'personal_owned', 'metadata_only']),
+          streamAllowed: z.boolean(),
+          downloadAllowed: z.boolean(),
+          storageKeyOrUrl: z.string().min(1).max(1000).refine(isValidMediaOrAssetRef, 'Unsafe media URL'),
+          format: z.enum(['mp4', 'webm', 'hls', 'dash', 'mkv']),
+          qualityLabel: z.string().max(24).default('1080p'),
+          fileSizeBytes: z.number().min(0).optional(),
+          durationSeconds: z.number().min(0).optional(),
+          attributionText: z.string().max(300).nullable().optional(),
+          expiresAt: z.string().datetime().nullable().optional(),
+        })
+        .optional(),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Invalid movie payload.', issues: parsed.error.issues });
+    }
+    const movie = db.createMovie(req.user!.id, parsed.data);
+    res.status(201).json({ movie });
+  });
+
+  app.patch('/api/admin/movies/:id', requireAuth, requireAdmin, (req: AuthenticatedRequest, res) => {
+    const schema = z.object({
+      title: z.string().min(1).max(200).optional(),
+      overview: z.string().max(2000).optional(),
+      releaseYear: z.number().int().min(1888).max(2100).nullable().optional(),
+      runtimeMinutes: z.number().int().min(1).max(1200).nullable().optional(),
+      language: z.string().max(12).optional(),
+      posterUrl: z.string().max(500).refine((v) => !v || isValidMediaOrAssetRef(v), 'Unsafe poster URL').nullable().optional(),
+      backdropUrl: z.string().max(500).refine((v) => !v || isValidMediaOrAssetRef(v), 'Unsafe backdrop URL').nullable().optional(),
+      isPublished: z.boolean().optional(),
+      isFeatured: z.boolean().optional(),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: 'Invalid movie update payload.' });
+    const movie = db.updateMovie(req.user!.id, String(req.params.id), parsed.data);
+    if (!movie) return res.status(404).json({ error: 'Movie not found.' });
+    res.json({ movie });
+  });
+
+  app.delete('/api/admin/movies/:id', requireAuth, requireAdmin, (req: AuthenticatedRequest, res) => {
+    const ok = db.deleteMovie(req.user!.id, String(req.params.id));
+    if (!ok) return res.status(404).json({ error: 'Movie not found.' });
+    res.json({ ok: true });
+  });
+
+  app.post('/api/admin/series', requireAuth, requireAdmin, (req: AuthenticatedRequest, res) => {
+    const schema = z.object({
+      title: z.string().min(1).max(200),
+      overview: z.string().max(2000).default(''),
+      firstAirYear: z.number().int().min(1920).max(2100).nullable().optional(),
+      language: z.string().max(12).default('en'),
+      posterUrl: z.string().max(500).refine((v) => !v || isValidMediaOrAssetRef(v), 'Unsafe poster URL').nullable().optional(),
+      backdropUrl: z.string().max(500).refine((v) => !v || isValidMediaOrAssetRef(v), 'Unsafe backdrop URL').nullable().optional(),
+      rating: z.number().min(0).max(10).nullable().optional(),
+      tmdbId: z.number().int().nullable().optional(),
+      genres: z.array(z.string().max(40)).optional(),
+      isFeatured: z.boolean().optional(),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: 'Invalid series payload.' });
+    const series = db.createSeries(req.user!.id, parsed.data);
+    res.status(201).json({ series });
+  });
+
+  app.delete('/api/admin/series/:id', requireAuth, requireAdmin, (req: AuthenticatedRequest, res) => {
+    const ok = db.deleteSeries(req.user!.id, String(req.params.id));
+    if (!ok) return res.status(404).json({ error: 'Series not found.' });
+    res.json({ ok: true });
+  });
+
+  app.post('/api/admin/series/:id/seasons', requireAuth, requireAdmin, (req: AuthenticatedRequest, res) => {
+    const schema = z.object({
+      seasonNumber: z.number().int().min(0).max(100),
+      title: z.string().min(1).max(200),
+      overview: z.string().max(2000).optional(),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: 'Invalid season payload.' });
+    try {
+      const season = db.addSeason(req.user!.id, String(req.params.id), parsed.data);
+      res.status(201).json({ season });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to add season.' });
+    }
+  });
+
+  app.post('/api/admin/seasons/:id/episodes', requireAuth, requireAdmin, (req: AuthenticatedRequest, res) => {
+    const schema = z.object({
+      episodeNumber: z.number().int().min(0).max(1000),
+      title: z.string().min(1).max(200),
+      overview: z.string().max(2000).optional(),
+      runtimeMinutes: z.number().int().min(1).max(600).nullable().optional(),
+      source: z
+        .object({
+          adapterId: z.string().min(1),
+          licenseType: z.enum(['public_domain', 'licensed', 'personal_owned', 'metadata_only']),
+          streamAllowed: z.boolean(),
+          downloadAllowed: z.boolean(),
+          storageKeyOrUrl: z.string().min(1).max(1000).refine(isValidMediaOrAssetRef, 'Unsafe media URL'),
+          format: z.enum(['mp4', 'webm', 'hls', 'dash', 'mkv']),
+          qualityLabel: z.string().max(24).default('1080p'),
+          fileSizeBytes: z.number().min(0).optional(),
+          durationSeconds: z.number().min(0).optional(),
+          expiresAt: z.string().datetime().nullable().optional(),
+        })
+        .optional(),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: 'Invalid episode payload.' });
+    try {
+      const episode = db.addEpisode(req.user!.id, String(req.params.id), parsed.data);
+      res.status(201).json({ episode });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to add episode.' });
+    }
+  });
+
+  app.get('/api/admin/sources', requireAuth, requireAdmin, (req, res) => {
+    const contentType = req.query.contentType === 'episode' ? 'episode' : req.query.contentType === 'movie' ? 'movie' : null;
+    const contentId = typeof req.query.contentId === 'string' ? req.query.contentId.trim() : '';
+    if (!contentType || !contentId) {
+      return res.status(400).json({ error: 'contentType and contentId are required.' });
+    }
+    const sources = db.getSourcesForContent(contentType, contentId);
+    const subtitles = db.getSubtitlesForContent(contentType, contentId);
+    res.json({ sources, subtitles });
+  });
+
+  app.post('/api/admin/sources', requireAuth, requireAdmin, (req: AuthenticatedRequest, res) => {
+    const schema = z.object({
+      contentType: z.enum(['movie', 'episode']),
+      contentId: z.string().min(1),
+      adapterId: z.string().min(1),
+      licenseType: z.enum(['public_domain', 'licensed', 'personal_owned', 'metadata_only']),
+      streamAllowed: z.boolean(),
+      downloadAllowed: z.boolean(),
+      storageKeyOrUrl: z.string().min(1).max(1000).refine(isValidMediaOrAssetRef, 'Unsafe media URL'),
+      format: z.enum(['mp4', 'webm', 'hls', 'dash', 'mkv']),
+      qualityLabel: z.string().max(24).default('1080p'),
+      fileSizeBytes: z.number().min(0).optional(),
+      durationSeconds: z.number().min(0).optional(),
+      expiresAt: z.string().datetime().nullable().optional(),
+      attributionText: z.string().max(300).nullable().optional(),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: 'Invalid media source payload.' });
+    const source = db.addMediaSource(req.user!.id, parsed.data);
+    res.status(201).json({ source });
+  });
+
+  app.delete('/api/admin/sources/:id', requireAuth, requireAdmin, (req: AuthenticatedRequest, res) => {
+    const ok = db.deleteMediaSource(req.user!.id, String(req.params.id));
+    if (!ok) return res.status(404).json({ error: 'Media source not found.' });
+    res.json({ ok: true });
+  });
+
+  app.post('/api/admin/subtitles', requireAuth, requireAdmin, (req: AuthenticatedRequest, res) => {
+    const schema = z.object({
+      contentType: z.enum(['movie', 'episode']),
+      contentId: z.string().min(1),
+      languageCode: z.string().min(2).max(12),
+      label: z.string().min(1).max(60),
+      format: z.enum(['vtt', 'srt']),
+      urlOrKey: z.string().min(1).max(1000).refine(isValidMediaOrAssetRef, 'Unsafe subtitle URL'),
+      isDefault: z.boolean().optional(),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: 'Invalid subtitle payload.' });
+    const subtitle = db.addSubtitle(req.user!.id, parsed.data);
+    res.status(201).json({ subtitle });
+  });
+
+  app.patch('/api/admin/adapters/:id', requireAuth, requireAdmin, (req: AuthenticatedRequest, res) => {
+    const schema = z.object({ isEnabled: z.boolean() });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: 'Invalid adapter update.' });
+    const adapter = db.toggleAdapter(req.user!.id, String(req.params.id), parsed.data.isEnabled);
+    if (!adapter) return res.status(404).json({ error: 'Adapter not found.' });
+    res.json({ adapter });
+  });
+
+  app.post('/api/admin/sources/health-check', requireAuth, requireAdmin, (req: AuthenticatedRequest, res) => {
+    const result = db.runSourceHealthCheck(req.user!.id);
+    res.json(result);
+  });
+
+  app.get('/api/admin/tmdb/search', requireAuth, requireAdmin, async (req, res) => {
+    const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+    const type = req.query.type === 'tv' ? 'tv' : 'movie';
+    if (!q) return res.status(400).json({ error: 'Query parameter q is required.' });
+    const result = await searchTmdbMetadata(q, type);
+    res.json(result);
+  });
+
+  app.get('/api/admin/free-catalog/search', requireAuth, requireAdmin, async (req, res) => {
+    const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+    const type = req.query.type === 'tv' ? 'tv' : 'movie';
+    if (!q) return res.status(400).json({ error: 'Query parameter q is required.' });
+    try {
+      const result = type === 'tv' ? await searchFreeTvMetadata(q) : await searchFreePublicDomainMovies(q);
+      res.json(result);
+    } catch (err) {
+      res.status(502).json({
+        results: [],
+        attribution: '',
+        error: err instanceof Error ? err.message : 'Free catalog lookup failed.',
+      });
+    }
+  });
+
+  return app;
+}

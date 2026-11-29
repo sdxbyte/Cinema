@@ -1,0 +1,61 @@
+name: CINEMA CI & Android Build
+
+on:
+  push:
+    branches: [main, staging]
+  pull_request:
+    branches: [main, staging]
+
+jobs:
+  web-and-api:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+      - run: npm ci
+      - run: npm run lint
+      - run: npm test
+      - run: npm run build
+      - name: Install Playwright Chromium & Run E2E
+        run: |
+          npx playwright install chromium
+          npx tsx server.ts &
+          SERVER_PID=$!
+          sleep 3
+          npm run test:e2e
+          kill $SERVER_PID || true
+
+  android-apk:
+    runs-on: ubuntu-latest
+    needs: web-and-api
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+      - run: npm ci
+      - run: npm run build
+      - name: Sync Web Bundle into Android Assets
+        run: |
+          cd apps/mobile
+          npm install --no-save @capacitor/core @capacitor/cli @capacitor/android
+          npx cap sync android
+      - name: Setup Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - name: Build Debug APK (com.sdxbyte.cinema)
+        working-directory: apps/mobile/android
+        run: gradle assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cinema-android-debug-apk
+          path: apps/mobile/android/app/build/outputs/apk/debug/*.apk

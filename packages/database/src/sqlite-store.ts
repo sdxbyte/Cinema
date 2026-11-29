@@ -1,0 +1,2025 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import {
+  generateInvitationToken,
+  hashInvitationToken,
+  hashPassword,
+  verifyPassword,
+} from '../../auth/src/crypto.ts';
+import { resolveProgressConflict, type IncomingProgressEvent } from '../../playback/src/sync.ts';
+import type {
+  ActivityLogEntry,
+  AdapterType,
+  CastMember,
+  DownloadRecord,
+  DownloadStatus,
+  EpisodeItem,
+  InvitationRecord,
+  LicenseType,
+  MediaAsset,
+  MediaFormat,
+  MediaSource,
+  MovieItem,
+  PlatformType,
+  SeasonItem,
+  SeriesItem,
+  SourceAdapterConfig,
+  SubtitleTrack,
+  UserPreferences,
+  UserProfile,
+  UserRole,
+  UserStatus,
+  WatchProgressRecord,
+} from '../../shared/src/types.ts';
+import {
+  SAMPLE_ADAPTERS,
+  SAMPLE_CATEGORIES,
+  SAMPLE_GENRES,
+  SAMPLE_MOVIES,
+  SAMPLE_SERIES,
+} from '../../../supabase/seed/fixtures.ts';
+
+interface ProfileRow {
+  id: string;
+  email: string;
+  display_name: string;
+  password_hash: string;
+  role: UserRole;
+  status: UserStatus;
+  session_version: number;
+  invited_by: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export class CinemaDatabase {
+  private readonly db: DatabaseSync;
+
+  constructor(dbPath = path.resolve(process.cwd(), 'data/cinema.sqlite')) {
+    if (dbPath !== ':memory:') {
+      fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+    }
+    this.db = new DatabaseSync(dbPath);
+    this.db.exec('PRAGMA foreign_keys = ON;');
+    this.db.exec('PRAGMA journal_mode = WAL;');
+    this.initSchema();
+    this.seedFixturesIfEmpty();
+  }
+
+  close(): void {
+    this.db.close();
+  }
+
+  private initSchema(): void {
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS profiles (
+        id TEXT PRIMARY KEY,
+        email TEXT NOT NULL UNIQUE,
+        display_name TEXT NOT NULL,
+        password_hash TEXT NOT NULL,
+        role TEXT NOT NULL DEFAULT 'member' CHECK (role IN ('admin', 'member')),
+        status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'suspended')),
+        session_version INTEGER NOT NULL DEFAULT 1,
+        invited_by TEXT REFERENCES profiles(id) ON DELETE SET NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS invitations (
+        id TEXT PRIMARY KEY,
+        token_hash TEXT NOT NULL UNIQUE,
+        label TEXT,
+        role TEXT NOT NULL DEFAULT 'member' CHECK (role IN ('admin', 'member')),
+        created_by TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+        expires_at TEXT NOT NULL,
+        max_uses INTEGER NOT NULL DEFAULT 1,
+        current_uses INTEGER NOT NULL DEFAULT 0,
+        revoked_at TEXT,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS movies (
+        id TEXT PRIMARY KEY,
+        tmdb_id INTEGER UNIQUE,
+        title TEXT NOT NULL,
+        original_title TEXT,
+        overview TEXT NOT NULL DEFAULT '',
+        release_year INTEGER,
+        runtime_minutes INTEGER,
+        language TEXT NOT NULL DEFAULT 'en',
+        poster_url TEXT,
+        backdrop_url TEXT,
+        rating REAL,
+        cast_json TEXT NOT NULL DEFAULT '[]',
+        is_published INTEGER NOT NULL DEFAULT 1,
+        is_featured INTEGER NOT NULL DEFAULT 0,
+        is_test_fixture INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS series (
+        id TEXT PRIMARY KEY,
+        tmdb_id INTEGER UNIQUE,
+        title TEXT NOT NULL,
+        overview TEXT NOT NULL DEFAULT '',
+        first_air_year INTEGER,
+        language TEXT NOT NULL DEFAULT 'en',
+        poster_url TEXT,
+        backdrop_url TEXT,
+        rating REAL,
+        cast_json TEXT NOT NULL DEFAULT '[]',
+        is_published INTEGER NOT NULL DEFAULT 1,
+        is_featured INTEGER NOT NULL DEFAULT 0,
+        is_test_fixture INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS seasons (
+        id TEXT PRIMARY KEY,
+        series_id TEXT NOT NULL REFERENCES series(id) ON DELETE CASCADE,
+        season_number INTEGER NOT NULL,
+        title TEXT NOT NULL,
+        overview TEXT NOT NULL DEFAULT '',
+        poster_url TEXT,
+        air_date TEXT,
+        created_at TEXT NOT NULL,
+        UNIQUE (series_id, season_number)
+      );
+
+      CREATE TABLE IF NOT EXISTS episodes (
+        id TEXT PRIMARY KEY,
+        series_id TEXT NOT NULL REFERENCES series(id) ON DELETE CASCADE,
+        season_id TEXT NOT NULL REFERENCES seasons(id) ON DELETE CASCADE,
+        episode_number INTEGER NOT NULL,
+        title TEXT NOT NULL,
+        overview TEXT NOT NULL DEFAULT '',
+        runtime_minutes INTEGER,
+        still_url TEXT,
+        air_date TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE (season_id, episode_number)
+      );
+
+      CREATE TABLE IF NOT EXISTS genres (
+        id TEXT PRIMARY KEY,
+        slug TEXT NOT NULL UNIQUE,
+        name TEXT NOT NULL UNIQUE
+      );
+
+      CREATE TABLE IF NOT EXISTS categories (
+        id TEXT PRIMARY KEY,
+        slug TEXT NOT NULL UNIQUE,
+        name TEXT NOT NULL,
+        sort_order INTEGER NOT NULL DEFAULT 0
+      );
+
+      CREATE TABLE IF NOT EXISTS content_genres (
+        content_type TEXT NOT NULL CHECK (content_type IN ('movie', 'series')),
+        content_id TEXT NOT NULL,
+        genre_id TEXT NOT NULL REFERENCES genres(id) ON DELETE CASCADE,
+        PRIMARY KEY (content_type, content_id, genre_id)
+      );
+
+      CREATE TABLE IF NOT EXISTS content_categories (
+        content_type TEXT NOT NULL CHECK (content_type IN ('movie', 'series')),
+        content_id TEXT NOT NULL,
+        category_id TEXT NOT NULL REFERENCES categories(id) ON DELETE CASCADE,
+        PRIMARY KEY (content_type, content_id, category_id)
+      );
+
+      CREATE TABLE IF NOT EXISTS source_adapters (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE,
+        adapter_type TEXT NOT NULL CHECK (adapter_type IN ('public_domain', 'licensed', 'personal', 'metadata_only')),
+        is_enabled INTEGER NOT NULL DEFAULT 1,
+        priority INTEGER NOT NULL DEFAULT 100,
+        health_status TEXT NOT NULL DEFAULT 'healthy' CHECK (health_status IN ('healthy', 'degraded', 'unavailable')),
+        last_sync_at TEXT,
+        last_error TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS media_sources (
+        id TEXT PRIMARY KEY,
+        adapter_id TEXT NOT NULL REFERENCES source_adapters(id) ON DELETE RESTRICT,
+        content_type TEXT NOT NULL CHECK (content_type IN ('movie', 'episode')),
+        content_id TEXT NOT NULL,
+        external_ref TEXT,
+        priority INTEGER NOT NULL DEFAULT 100,
+        health_status TEXT NOT NULL DEFAULT 'healthy' CHECK (health_status IN ('healthy', 'degraded', 'unavailable')),
+        last_checked_at TEXT,
+        last_error TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS media_assets (
+        id TEXT PRIMARY KEY,
+        source_id TEXT NOT NULL REFERENCES media_sources(id) ON DELETE CASCADE,
+        storage_key_or_url TEXT NOT NULL,
+        format TEXT NOT NULL CHECK (format IN ('mp4', 'webm', 'hls', 'dash', 'mkv')),
+        quality_label TEXT NOT NULL DEFAULT '1080p',
+        file_size_bytes INTEGER NOT NULL DEFAULT 0,
+        duration_seconds INTEGER NOT NULL DEFAULT 0,
+        is_drm_protected INTEGER NOT NULL DEFAULT 0,
+        checksum_sha256 TEXT,
+        audio_tracks_json TEXT NOT NULL DEFAULT '["en"]',
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS subtitles (
+        id TEXT PRIMARY KEY,
+        content_type TEXT NOT NULL CHECK (content_type IN ('movie', 'episode')),
+        content_id TEXT NOT NULL,
+        language_code TEXT NOT NULL,
+        label TEXT NOT NULL,
+        format TEXT NOT NULL CHECK (format IN ('vtt', 'srt')),
+        url_or_key TEXT NOT NULL,
+        is_default INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS content_rights (
+        id TEXT PRIMARY KEY,
+        source_id TEXT NOT NULL UNIQUE REFERENCES media_sources(id) ON DELETE CASCADE,
+        license_type TEXT NOT NULL CHECK (license_type IN ('public_domain', 'licensed', 'personal_owned', 'metadata_only')),
+        stream_allowed INTEGER NOT NULL DEFAULT 0,
+        download_allowed INTEGER NOT NULL DEFAULT 0,
+        allowed_regions_json TEXT NOT NULL DEFAULT '["GLOBAL"]',
+        expires_at TEXT,
+        attribution_text TEXT,
+        verified_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS watch_progress (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+        content_type TEXT NOT NULL CHECK (content_type IN ('movie', 'episode')),
+        content_id TEXT NOT NULL,
+        position_seconds REAL NOT NULL DEFAULT 0,
+        duration_seconds REAL NOT NULL DEFAULT 0,
+        completed INTEGER NOT NULL DEFAULT 0,
+        last_playback_at TEXT NOT NULL,
+        last_synced_at TEXT NOT NULL,
+        UNIQUE (user_id, content_type, content_id)
+      );
+
+      CREATE TABLE IF NOT EXISTS watchlists (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+        content_type TEXT NOT NULL CHECK (content_type IN ('movie', 'series')),
+        content_id TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        UNIQUE (user_id, content_type, content_id)
+      );
+
+      CREATE TABLE IF NOT EXISTS favorites (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+        content_type TEXT NOT NULL CHECK (content_type IN ('movie', 'series')),
+        content_id TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        UNIQUE (user_id, content_type, content_id)
+      );
+
+      CREATE TABLE IF NOT EXISTS downloads (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+        asset_id TEXT NOT NULL REFERENCES media_assets(id) ON DELETE CASCADE,
+        content_type TEXT NOT NULL CHECK (content_type IN ('movie', 'episode')),
+        content_id TEXT NOT NULL,
+        device_id TEXT NOT NULL,
+        platform TEXT NOT NULL CHECK (platform IN ('android', 'web_pwa')),
+        status TEXT NOT NULL CHECK (status IN ('queued', 'downloading', 'paused', 'completed', 'failed', 'deleted')),
+        quality TEXT NOT NULL,
+        bytes_downloaded INTEGER NOT NULL DEFAULT 0,
+        total_bytes INTEGER NOT NULL DEFAULT 0,
+        error_message TEXT,
+        updated_at TEXT NOT NULL,
+        UNIQUE (user_id, asset_id, device_id)
+      );
+
+      CREATE TABLE IF NOT EXISTS user_preferences (
+        user_id TEXT PRIMARY KEY REFERENCES profiles(id) ON DELETE CASCADE,
+        preferred_quality TEXT NOT NULL DEFAULT 'auto',
+        autoplay_next INTEGER NOT NULL DEFAULT 1,
+        subtitle_language TEXT NOT NULL DEFAULT 'en',
+        subtitle_size TEXT NOT NULL DEFAULT 'medium' CHECK (subtitle_size IN ('small', 'medium', 'large')),
+        audio_language TEXT NOT NULL DEFAULT 'en',
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS activity_logs (
+        id TEXT PRIMARY KEY,
+        actor_id TEXT REFERENCES profiles(id) ON DELETE SET NULL,
+        action TEXT NOT NULL,
+        target_type TEXT NOT NULL,
+        target_id TEXT,
+        metadata_json TEXT NOT NULL DEFAULT '{}',
+        created_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_watch_progress_user ON watch_progress(user_id, last_playback_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_media_sources_content ON media_sources(content_type, content_id);
+      CREATE INDEX IF NOT EXISTS idx_subtitles_content ON subtitles(content_type, content_id);
+      CREATE INDEX IF NOT EXISTS idx_downloads_user ON downloads(user_id, status);
+    `);
+  }
+
+  private seedFixturesIfEmpty(): void {
+    const countRow = this.db.prepare('SELECT COUNT(*) as c FROM movies').get() as { c: number };
+    if (countRow.c > 0) return;
+
+    const now = new Date().toISOString();
+
+    const insertGenre = this.db.prepare('INSERT OR IGNORE INTO genres (id, slug, name) VALUES (?, ?, ?)');
+    for (const g of SAMPLE_GENRES) insertGenre.run(g.id, g.slug, g.name);
+
+    const insertCat = this.db.prepare(
+      'INSERT OR IGNORE INTO categories (id, slug, name, sort_order) VALUES (?, ?, ?, ?)',
+    );
+    for (const c of SAMPLE_CATEGORIES) insertCat.run(c.id, c.slug, c.name, c.sortOrder);
+
+    const insertAdapter = this.db.prepare(`
+      INSERT OR IGNORE INTO source_adapters (id, name, adapter_type, is_enabled, priority, health_status, last_sync_at, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    for (const a of SAMPLE_ADAPTERS) {
+      insertAdapter.run(a.id, a.name, a.adapterType, a.isEnabled ? 1 : 0, a.priority, a.healthStatus, now, now, now);
+    }
+
+    const insertMovie = this.db.prepare(`
+      INSERT INTO movies (id, tmdb_id, title, original_title, overview, release_year, runtime_minutes, language, poster_url, backdrop_url, rating, cast_json, is_published, is_featured, is_test_fixture, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)
+    `);
+    const insertCg = this.db.prepare(
+      'INSERT OR IGNORE INTO content_genres (content_type, content_id, genre_id) VALUES (?, ?, ?)',
+    );
+    const insertCc = this.db.prepare(
+      'INSERT OR IGNORE INTO content_categories (content_type, content_id, category_id) VALUES (?, ?, ?)',
+    );
+    const insertSource = this.db.prepare(`
+      INSERT INTO media_sources (id, adapter_id, content_type, content_id, external_ref, priority, health_status, last_checked_at, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, 10, 'healthy', ?, ?, ?)
+    `);
+    const insertRights = this.db.prepare(`
+      INSERT INTO content_rights (id, source_id, license_type, stream_allowed, download_allowed, allowed_regions_json, expires_at, attribution_text, verified_at)
+      VALUES (?, ?, ?, ?, ?, '["GLOBAL"]', NULL, ?, ?)
+    `);
+    const insertAsset = this.db.prepare(`
+      INSERT INTO media_assets (id, source_id, storage_key_or_url, format, quality_label, file_size_bytes, duration_seconds, is_drm_protected, checksum_sha256, audio_tracks_json, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, 0, NULL, '["en"]', ?)
+    `);
+    const insertSub = this.db.prepare(`
+      INSERT INTO subtitles (id, content_type, content_id, language_code, label, format, url_or_key, is_default, created_at)
+      VALUES (?, ?, ?, ?, ?, 'vtt', ?, ?, ?)
+    `);
+
+    for (const m of SAMPLE_MOVIES) {
+      insertMovie.run(
+        m.id,
+        m.tmdbId,
+        m.title,
+        m.originalTitle,
+        m.overview,
+        m.releaseYear,
+        m.runtimeMinutes,
+        m.language,
+        m.posterUrl,
+        m.backdropUrl,
+        m.rating,
+        JSON.stringify(m.cast),
+        m.isFeatured ? 1 : 0,
+        m.isTestFixture ? 1 : 0,
+        now,
+        now,
+      );
+      for (const gId of m.genres) insertCg.run('movie', m.id, gId);
+      for (const cId of m.categories) insertCc.run('movie', m.id, cId);
+
+      insertSource.run(m.source.id, m.source.adapterId, 'movie', m.id, `fixture:${m.id}`, now, now, now);
+      insertRights.run(
+        `rights-${m.source.id}`,
+        m.source.id,
+        m.source.licenseType,
+        m.source.streamAllowed ? 1 : 0,
+        m.source.downloadAllowed ? 1 : 0,
+        m.source.attributionText,
+        now,
+      );
+      insertAsset.run(
+        m.source.assetId,
+        m.source.id,
+        m.source.storageKeyOrUrl,
+        m.source.format,
+        m.source.qualityLabel,
+        m.source.fileSizeBytes,
+        m.source.durationSeconds,
+        now,
+      );
+
+      if (m.source.streamAllowed) {
+        insertSub.run(`sub-${m.id}-en`, 'movie', m.id, 'en', 'English', 'local://fixtures/media/sample-en.vtt', 1, now);
+        insertSub.run(`sub-${m.id}-es`, 'movie', m.id, 'es', 'Español', 'local://fixtures/media/sample-es.vtt', 0, now);
+      }
+    }
+
+    const insertSeries = this.db.prepare(`
+      INSERT INTO series (id, tmdb_id, title, overview, first_air_year, language, poster_url, backdrop_url, rating, cast_json, is_published, is_featured, is_test_fixture, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)
+    `);
+    const insertSeason = this.db.prepare(`
+      INSERT INTO seasons (id, series_id, season_number, title, overview, poster_url, air_date, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    const insertEpisode = this.db.prepare(`
+      INSERT INTO episodes (id, series_id, season_id, episode_number, title, overview, runtime_minutes, still_url, air_date, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+
+    for (const s of SAMPLE_SERIES) {
+      insertSeries.run(
+        s.id,
+        s.tmdbId,
+        s.title,
+        s.overview,
+        s.firstAirYear,
+        s.language,
+        s.posterUrl,
+        s.backdropUrl,
+        s.rating,
+        JSON.stringify(s.cast),
+        s.isFeatured ? 1 : 0,
+        s.isTestFixture ? 1 : 0,
+        now,
+        now,
+      );
+      for (const gId of s.genres) insertCg.run('series', s.id, gId);
+      for (const cId of s.categories) insertCc.run('series', s.id, cId);
+
+      for (const sea of s.seasons) {
+        insertSeason.run(sea.id, s.id, sea.seasonNumber, sea.title, sea.overview, s.posterUrl, '2023-10-01', now);
+        for (const ep of sea.episodes) {
+          insertEpisode.run(
+            ep.id,
+            s.id,
+            sea.id,
+            ep.episodeNumber,
+            ep.title,
+            ep.overview,
+            ep.runtimeMinutes,
+            ep.stillUrl,
+            ep.airDate,
+            now,
+            now,
+          );
+          insertSource.run(ep.sourceId, 'adapter-pd', 'episode', ep.id, `fixture:${ep.id}`, now, now, now);
+          insertRights.run(
+            `rights-${ep.sourceId}`,
+            ep.sourceId,
+            'public_domain',
+            1,
+            1,
+            'Open Anthology CC-BY (Test Fixture Stream)',
+            now,
+          );
+          insertAsset.run(
+            ep.assetId,
+            ep.sourceId,
+            ep.storageKeyOrUrl,
+            'mp4',
+            '1080p',
+            ep.fileSizeBytes,
+            ep.durationSeconds,
+            now,
+          );
+          insertSub.run(`sub-${ep.id}-en`, 'episode', ep.id, 'en', 'English', 'local://fixtures/media/sample-en.vtt', 1, now);
+        }
+      }
+    }
+  }
+
+  // ---------------- AUTH & PROFILES ----------------
+
+  hasAnyAdmin(): boolean {
+    const row = this.db.prepare(`SELECT COUNT(*) as c FROM profiles WHERE role = 'admin'`).get() as { c: number };
+    return row.c > 0;
+  }
+
+  async bootstrapAdmin(email: string, displayName: string, password: string): Promise<UserProfile> {
+    if (this.hasAnyAdmin()) {
+      throw new Error('Administrator account already initialized.');
+    }
+    const id = crypto.randomUUID();
+    const now = new Date().toISOString();
+    const passwordHash = await hashPassword(password);
+
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const check = this.db.prepare(`SELECT COUNT(*) as c FROM profiles WHERE role = 'admin'`).get() as { c: number };
+      if (check.c > 0) {
+        throw new Error('Administrator account already initialized.');
+      }
+      this.db
+        .prepare(
+          `INSERT INTO profiles (id, email, display_name, password_hash, role, status, session_version, invited_by, created_at, updated_at)
+           VALUES (?, ?, ?, ?, 'admin', 'active', 1, NULL, ?, ?)`,
+        )
+        .run(id, email.toLowerCase().trim(), displayName.trim(), passwordHash, now, now);
+
+      this.db
+        .prepare(
+          `INSERT INTO user_preferences (user_id, preferred_quality, autoplay_next, subtitle_language, subtitle_size, audio_language, updated_at)
+           VALUES (?, 'auto', 1, 'en', 'medium', 'en', ?)`,
+        )
+        .run(id, now);
+
+      this.logActivity(id, 'admin.bootstrap', 'profile', id, { email: email.toLowerCase().trim() });
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+
+    return this.getProfileById(id)!;
+  }
+
+  async authenticateUser(email: string, password: string): Promise<{ profile: UserProfile | null; reason?: string }> {
+    const row = this.db
+      .prepare('SELECT * FROM profiles WHERE email = ?')
+      .get(email.toLowerCase().trim()) as ProfileRow | undefined;
+
+    if (!row) {
+      return { profile: null, reason: 'Invalid email or password.' };
+    }
+    const valid = await verifyPassword(password, row.password_hash);
+    if (!valid) {
+      return { profile: null, reason: 'Invalid email or password.' };
+    }
+    if (row.status === 'suspended') {
+      return { profile: null, reason: 'Account is suspended. Contact an administrator.' };
+    }
+
+    this.logActivity(row.id, 'auth.login', 'profile', row.id, {});
+    return { profile: this.mapProfile(row) };
+  }
+
+  getProfileById(id: string): UserProfile | null {
+    const row = this.db.prepare('SELECT * FROM profiles WHERE id = ?').get(id) as ProfileRow | undefined;
+    return row ? this.mapProfile(row) : null;
+  }
+
+  listProfiles(): UserProfile[] {
+    const rows = this.db.prepare('SELECT * FROM profiles ORDER BY created_at DESC').all() as unknown as ProfileRow[];
+    return rows.map((r) => this.mapProfile(r));
+  }
+
+  incrementSessionVersion(userId: string): number {
+    const now = new Date().toISOString();
+    this.db
+      .prepare('UPDATE profiles SET session_version = session_version + 1, updated_at = ? WHERE id = ?')
+      .run(now, userId);
+    const updated = this.getProfileById(userId);
+    this.logActivity(userId, 'auth.revoke_all_sessions', 'profile', userId, {});
+    return updated?.sessionVersion ?? 1;
+  }
+
+  updateUserStatus(actorId: string, targetUserId: string, status: UserStatus): UserProfile | null {
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        'UPDATE profiles SET status = ?, session_version = session_version + 1, updated_at = ? WHERE id = ?',
+      )
+      .run(status, now, targetUserId);
+    this.logActivity(actorId, `admin.user_${status}`, 'profile', targetUserId, {});
+    return this.getProfileById(targetUserId);
+  }
+
+  async resetPassword(userId: string, newPassword: string): Promise<void> {
+    const hash = await hashPassword(newPassword);
+    const now = new Date().toISOString();
+    this.db
+      .prepare('UPDATE profiles SET password_hash = ?, session_version = session_version + 1, updated_at = ? WHERE id = ?')
+      .run(hash, now, userId);
+    this.logActivity(userId, 'auth.password_reset', 'profile', userId, {});
+  }
+
+  // ---------------- INVITATIONS ----------------
+
+  createInvitation(
+    createdBy: string,
+    opts: { label?: string; role?: UserRole; maxUses?: number; expiresInHours?: number },
+  ): { invitation: InvitationRecord; rawToken: string } {
+    const { rawToken, tokenHash } = generateInvitationToken();
+    const id = crypto.randomUUID();
+    const now = new Date();
+    const expiresAt = new Date(now.getTime() + (opts.expiresInHours ?? 72) * 3600 * 1000).toISOString();
+    const role: UserRole = opts.role === 'admin' ? 'admin' : 'member';
+    const maxUses = Math.max(1, Math.min(100, opts.maxUses ?? 1));
+
+    this.db
+      .prepare(
+        `INSERT INTO invitations (id, token_hash, label, role, created_by, expires_at, max_uses, current_uses, revoked_at, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 0, NULL, ?)`,
+      )
+      .run(id, tokenHash, opts.label?.trim() || null, role, createdBy, expiresAt, maxUses, now.toISOString());
+
+    this.logActivity(createdBy, 'admin.invitation_create', 'invitation', id, { maxUses, role, expiresAt });
+
+    const record = this.db.prepare('SELECT * FROM invitations WHERE id = ?').get(id) as Record<string, unknown>;
+    return { invitation: this.mapInvitation(record), rawToken };
+  }
+
+  validateInvitationToken(rawToken: string): { valid: boolean; invitation?: InvitationRecord; reason?: string } {
+    const tokenHash = hashInvitationToken(rawToken);
+    const row = this.db.prepare('SELECT * FROM invitations WHERE token_hash = ?').get(tokenHash) as
+      | Record<string, unknown>
+      | undefined;
+    if (!row) {
+      return { valid: false, reason: 'Invalid invitation token.' };
+    }
+    const inv = this.mapInvitation(row);
+    if (inv.revokedAt) {
+      return { valid: false, reason: 'This invitation has been revoked.' };
+    }
+    if (Date.parse(inv.expiresAt) <= Date.now()) {
+      return { valid: false, reason: 'This invitation has expired.' };
+    }
+    if (inv.currentUses >= inv.maxUses) {
+      return { valid: false, reason: 'This invitation has reached its usage limit.' };
+    }
+    return { valid: true, invitation: inv };
+  }
+
+  async redeemInvitation(
+    rawToken: string,
+    email: string,
+    displayName: string,
+    password: string,
+  ): Promise<UserProfile> {
+    const normalizedEmail = email.toLowerCase().trim();
+    const passwordHash = await hashPassword(password);
+    const tokenHash = hashInvitationToken(rawToken);
+    const now = new Date().toISOString();
+    const userId = crypto.randomUUID();
+
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const row = this.db.prepare('SELECT * FROM invitations WHERE token_hash = ?').get(tokenHash) as
+        | Record<string, unknown>
+        | undefined;
+      if (!row) throw new Error('Invalid invitation token.');
+      const inv = this.mapInvitation(row);
+      if (inv.revokedAt) throw new Error('This invitation has been revoked.');
+      if (Date.parse(inv.expiresAt) <= Date.now()) throw new Error('This invitation has expired.');
+      if (inv.currentUses >= inv.maxUses) throw new Error('Invitation usage limit reached.');
+
+      const existing = this.db.prepare('SELECT id FROM profiles WHERE email = ?').get(normalizedEmail);
+      if (existing) throw new Error('An account with this email already exists.');
+
+      const updateRes = this.db
+        .prepare(
+          'UPDATE invitations SET current_uses = current_uses + 1 WHERE id = ? AND current_uses < max_uses AND revoked_at IS NULL',
+        )
+        .run(inv.id);
+      if (updateRes.changes === 0) throw new Error('Invitation could not be redeemed.');
+
+      this.db
+        .prepare(
+          `INSERT INTO profiles (id, email, display_name, password_hash, role, status, session_version, invited_by, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, 'active', 1, ?, ?, ?)`,
+        )
+        .run(userId, normalizedEmail, displayName.trim(), passwordHash, inv.role, inv.createdBy, now, now);
+
+      this.db
+        .prepare(
+          `INSERT INTO user_preferences (user_id, preferred_quality, autoplay_next, subtitle_language, subtitle_size, audio_language, updated_at)
+           VALUES (?, 'auto', 1, 'en', 'medium', 'en', ?)`,
+        )
+        .run(userId, now);
+
+      this.logActivity(userId, 'auth.invitation_redeemed', 'invitation', inv.id, { email: normalizedEmail });
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+
+    return this.getProfileById(userId)!;
+  }
+
+  listInvitations(): InvitationRecord[] {
+    const rows = this.db.prepare('SELECT * FROM invitations ORDER BY created_at DESC').all() as Array<
+      Record<string, unknown>
+    >;
+    return rows.map((r) => this.mapInvitation(r));
+  }
+
+  revokeInvitation(actorId: string, invitationId: string): InvitationRecord | null {
+    const now = new Date().toISOString();
+    this.db.prepare('UPDATE invitations SET revoked_at = ? WHERE id = ?').run(now, invitationId);
+    this.logActivity(actorId, 'admin.invitation_revoke', 'invitation', invitationId, {});
+    const row = this.db.prepare('SELECT * FROM invitations WHERE id = ?').get(invitationId) as
+      | Record<string, unknown>
+      | undefined;
+    return row ? this.mapInvitation(row) : null;
+  }
+
+  // ---------------- CATALOGUE & SOURCES ----------------
+
+  private getAvailability(contentType: 'movie' | 'episode', contentId: string) {
+    const sources = this.getSourcesForContent(contentType, contentId);
+    const adapters = new Map(this.listAdapters().map((a) => [a.id, a]));
+    let playable = false;
+    let downloadable = false;
+    let licenseType: LicenseType | null = null;
+    let attributionText: string | null = null;
+    const formats = new Set<MediaFormat>();
+    const qualities = new Set<string>();
+    let maxFileSizeBytes = 0;
+
+    for (const s of sources) {
+      const adapter = adapters.get(s.adapterId);
+      if (!adapter || !adapter.isEnabled || s.healthStatus === 'unavailable') continue;
+      const expired = s.rights.expiresAt ? Date.parse(s.rights.expiresAt) <= Date.now() : false;
+      if (!licenseType) {
+        licenseType = s.rights.licenseType;
+        attributionText = s.rights.attributionText;
+      }
+      if (!expired && s.rights.streamAllowed && s.rights.licenseType !== 'metadata_only') {
+        playable = true;
+        licenseType = s.rights.licenseType;
+        attributionText = s.rights.attributionText;
+        for (const a of s.assets) {
+          formats.add(a.format);
+          qualities.add(a.qualityLabel);
+          if (a.fileSizeBytes > maxFileSizeBytes) maxFileSizeBytes = a.fileSizeBytes;
+        }
+        if (s.rights.downloadAllowed && s.assets.some((a) => !a.isDrmProtected)) {
+          downloadable = true;
+        }
+      }
+    }
+
+    return {
+      playable,
+      downloadable,
+      licenseType,
+      attributionText,
+      formats: Array.from(formats),
+      qualities: Array.from(qualities),
+      maxFileSizeBytes,
+    };
+  }
+
+  listMovies(includeUnpublished = false): MovieItem[] {
+    const rows = (
+      includeUnpublished
+        ? this.db.prepare('SELECT * FROM movies ORDER BY created_at DESC').all()
+        : this.db.prepare('SELECT * FROM movies WHERE is_published = 1 ORDER BY created_at DESC').all()
+    ) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapMovie(r));
+  }
+
+  getMovieById(id: string): MovieItem | null {
+    const row = this.db.prepare('SELECT * FROM movies WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+    return row ? this.mapMovie(row) : null;
+  }
+
+  listSeries(includeUnpublished = false): SeriesItem[] {
+    const rows = (
+      includeUnpublished
+        ? this.db.prepare('SELECT * FROM series ORDER BY created_at DESC').all()
+        : this.db.prepare('SELECT * FROM series WHERE is_published = 1 ORDER BY created_at DESC').all()
+    ) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapSeries(r));
+  }
+
+  getSeriesById(id: string): SeriesItem | null {
+    const row = this.db.prepare('SELECT * FROM series WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+    return row ? this.mapSeries(row) : null;
+  }
+
+  getEpisodeById(id: string): EpisodeItem | null {
+    const row = this.db
+      .prepare(
+        `SELECT e.*, se.season_number
+         FROM episodes e
+         JOIN seasons se ON se.id = e.season_id
+         WHERE e.id = ?`,
+      )
+      .get(id) as Record<string, unknown> | undefined;
+    return row ? this.mapEpisode(row) : null;
+  }
+
+  searchCatalog(params: {
+    q?: string;
+    type?: 'all' | 'movie' | 'series';
+    genre?: string;
+    year?: number;
+    language?: string;
+    sort?: 'relevance' | 'year_desc' | 'rating_desc' | 'title_asc';
+  }): { movies: MovieItem[]; series: SeriesItem[] } {
+    const q = (params.q || '').trim().toLowerCase();
+    const type = params.type || 'all';
+    let movies = type === 'series' ? [] : this.listMovies(false);
+    let series = type === 'movie' ? [] : this.listSeries(false);
+
+    const matchesQuery = (
+      title: string,
+      overview: string,
+      cast: CastMember[],
+      year: number | null,
+      lang: string,
+      genres: string[],
+    ) => {
+      if (params.genre && !genres.some((g) => g.toLowerCase() === params.genre!.toLowerCase())) return false;
+      if (params.year && year !== params.year) return false;
+      if (params.language && lang.toLowerCase() !== params.language.toLowerCase()) return false;
+      if (!q) return true;
+      const inTitle = title.toLowerCase().includes(q);
+      const inOverview = overview.toLowerCase().includes(q);
+      const inCast = cast.some((c) => c.name.toLowerCase().includes(q) || c.character.toLowerCase().includes(q));
+      const inYear = year ? String(year) === q : false;
+      const inGenre = genres.some((g) => g.toLowerCase().includes(q));
+      return inTitle || inOverview || inCast || inYear || inGenre;
+    };
+
+    movies = movies.filter((m) =>
+      matchesQuery(m.title, m.overview, m.cast, m.releaseYear, m.language, m.genres),
+    );
+    series = series.filter((s) =>
+      matchesQuery(s.title, s.overview, s.cast, s.firstAirYear, s.language, s.genres),
+    );
+
+    const sortFn = params.sort || 'relevance';
+    if (sortFn === 'year_desc') {
+      movies.sort((a, b) => (b.releaseYear || 0) - (a.releaseYear || 0));
+      series.sort((a, b) => (b.firstAirYear || 0) - (a.firstAirYear || 0));
+    } else if (sortFn === 'rating_desc') {
+      movies.sort((a, b) => (b.rating || 0) - (a.rating || 0));
+      series.sort((a, b) => (b.rating || 0) - (a.rating || 0));
+    } else if (sortFn === 'title_asc') {
+      movies.sort((a, b) => a.title.localeCompare(b.title));
+      series.sort((a, b) => a.title.localeCompare(b.title));
+    }
+
+    return { movies, series };
+  }
+
+  getSourcesForContent(contentType: 'movie' | 'episode', contentId: string): MediaSource[] {
+    const sourceRows = this.db
+      .prepare('SELECT * FROM media_sources WHERE content_type = ? AND content_id = ? ORDER BY priority ASC')
+      .all(contentType, contentId) as Array<Record<string, unknown>>;
+
+    return sourceRows.map((sr) => {
+      const sourceId = String(sr.id);
+      const rightsRow = this.db.prepare('SELECT * FROM content_rights WHERE source_id = ?').get(sourceId) as
+        | Record<string, unknown>
+        | undefined;
+      const assetRows = this.db
+        .prepare('SELECT * FROM media_assets WHERE source_id = ? ORDER BY file_size_bytes DESC')
+        .all(sourceId) as Array<Record<string, unknown>>;
+
+      const assets: MediaAsset[] = assetRows.map((ar) => ({
+        id: String(ar.id),
+        sourceId,
+        storageKeyOrUrl: String(ar.storage_key_or_url),
+        format: ar.format as MediaFormat,
+        qualityLabel: String(ar.quality_label),
+        fileSizeBytes: Number(ar.file_size_bytes),
+        durationSeconds: Number(ar.duration_seconds),
+        isDrmProtected: Boolean(ar.is_drm_protected),
+        checksumSha256: ar.checksum_sha256 ? String(ar.checksum_sha256) : null,
+        audioTracks: JSON.parse(String(ar.audio_tracks_json || '["en"]')) as string[],
+      }));
+
+      return {
+        id: sourceId,
+        adapterId: String(sr.adapter_id),
+        contentType,
+        contentId,
+        externalRef: sr.external_ref ? String(sr.external_ref) : null,
+        priority: Number(sr.priority),
+        healthStatus: sr.health_status as MediaSource['healthStatus'],
+        lastCheckedAt: sr.last_checked_at ? String(sr.last_checked_at) : null,
+        lastError: sr.last_error ? String(sr.last_error) : null,
+        rights: rightsRow
+          ? {
+              id: String(rightsRow.id),
+              sourceId,
+              licenseType: rightsRow.license_type as LicenseType,
+              streamAllowed: Boolean(rightsRow.stream_allowed),
+              downloadAllowed: Boolean(rightsRow.download_allowed),
+              allowedRegions: JSON.parse(String(rightsRow.allowed_regions_json || '["GLOBAL"]')) as string[],
+              expiresAt: rightsRow.expires_at ? String(rightsRow.expires_at) : null,
+              attributionText: rightsRow.attribution_text ? String(rightsRow.attribution_text) : null,
+            }
+          : {
+              id: `missing-${sourceId}`,
+              sourceId,
+              licenseType: 'metadata_only',
+              streamAllowed: false,
+              downloadAllowed: false,
+              allowedRegions: ['GLOBAL'],
+              expiresAt: null,
+              attributionText: null,
+            },
+        assets,
+      };
+    });
+  }
+
+  getAssetById(assetId: string): MediaAsset | null {
+    const ar = this.db.prepare('SELECT * FROM media_assets WHERE id = ?').get(assetId) as
+      | Record<string, unknown>
+      | undefined;
+    if (!ar) return null;
+    return {
+      id: String(ar.id),
+      sourceId: String(ar.source_id),
+      storageKeyOrUrl: String(ar.storage_key_or_url),
+      format: ar.format as MediaFormat,
+      qualityLabel: String(ar.quality_label),
+      fileSizeBytes: Number(ar.file_size_bytes),
+      durationSeconds: Number(ar.duration_seconds),
+      isDrmProtected: Boolean(ar.is_drm_protected),
+      checksumSha256: ar.checksum_sha256 ? String(ar.checksum_sha256) : null,
+      audioTracks: JSON.parse(String(ar.audio_tracks_json || '["en"]')) as string[],
+    };
+  }
+
+  getSubtitlesForContent(contentType: 'movie' | 'episode', contentId: string): SubtitleTrack[] {
+    const rows = this.db
+      .prepare('SELECT * FROM subtitles WHERE content_type = ? AND content_id = ?')
+      .all(contentType, contentId) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: String(r.id),
+      contentType,
+      contentId,
+      languageCode: String(r.language_code),
+      label: String(r.label),
+      format: r.format as 'vtt' | 'srt',
+      urlOrKey: String(r.url_or_key),
+      isDefault: Boolean(r.is_default),
+    }));
+  }
+
+  // ---------------- ADMIN CONTENT CRUD ----------------
+
+  createMovie(
+    actorId: string,
+    input: {
+      title: string;
+      overview: string;
+      releaseYear?: number | null;
+      runtimeMinutes?: number | null;
+      language?: string;
+      posterUrl?: string | null;
+      backdropUrl?: string | null;
+      rating?: number | null;
+      tmdbId?: number | null;
+      genres?: string[];
+      isFeatured?: boolean;
+      isTestFixture?: boolean;
+      source?: {
+        adapterId: string;
+        licenseType: LicenseType;
+        streamAllowed: boolean;
+        downloadAllowed: boolean;
+        storageKeyOrUrl: string;
+        format: MediaFormat;
+        qualityLabel: string;
+        fileSizeBytes?: number;
+        durationSeconds?: number;
+        attributionText?: string | null;
+        expiresAt?: string | null;
+      };
+    },
+  ): MovieItem {
+    const id = crypto.randomUUID();
+    const now = new Date().toISOString();
+
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.db
+        .prepare(
+          `INSERT INTO movies (id, tmdb_id, title, original_title, overview, release_year, runtime_minutes, language, poster_url, backdrop_url, rating, cast_json, is_published, is_featured, is_test_fixture, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', 1, ?, ?, ?, ?)`,
+        )
+        .run(
+          id,
+          input.tmdbId ?? null,
+          input.title.trim(),
+          input.title.trim(),
+          input.overview.trim(),
+          input.releaseYear ?? null,
+          input.runtimeMinutes ?? null,
+          input.language || 'en',
+          input.posterUrl || null,
+          input.backdropUrl || null,
+          input.rating ?? null,
+          input.isFeatured ? 1 : 0,
+          input.isTestFixture ? 1 : 0,
+          now,
+          now,
+        );
+
+      for (const genreName of input.genres || []) {
+        const slug = genreName.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+        const gRow = this.db.prepare('SELECT id FROM genres WHERE slug = ?').get(slug) as { id: string } | undefined;
+        const genreId = gRow?.id || `genre-${slug}`;
+        if (!gRow) {
+          this.db.prepare('INSERT OR IGNORE INTO genres (id, slug, name) VALUES (?, ?, ?)').run(genreId, slug, genreName);
+        }
+        this.db
+          .prepare('INSERT OR IGNORE INTO content_genres (content_type, content_id, genre_id) VALUES (?, ?, ?)')
+          .run('movie', id, genreId);
+      }
+
+      if (input.source) {
+        const sourceId = crypto.randomUUID();
+        const assetId = crypto.randomUUID();
+        this.db
+          .prepare(
+            `INSERT INTO media_sources (id, adapter_id, content_type, content_id, external_ref, priority, health_status, last_checked_at, created_at, updated_at)
+             VALUES (?, ?, 'movie', ?, ?, 10, 'healthy', ?, ?, ?)`,
+          )
+          .run(sourceId, input.source.adapterId, id, input.source.storageKeyOrUrl, now, now, now);
+
+        this.db
+          .prepare(
+            `INSERT INTO content_rights (id, source_id, license_type, stream_allowed, download_allowed, allowed_regions_json, expires_at, attribution_text, verified_at)
+             VALUES (?, ?, ?, ?, ?, '["GLOBAL"]', ?, ?, ?)`,
+          )
+          .run(
+            crypto.randomUUID(),
+            sourceId,
+            input.source.licenseType,
+            input.source.streamAllowed ? 1 : 0,
+            input.source.downloadAllowed ? 1 : 0,
+            input.source.expiresAt ?? null,
+            input.source.attributionText ?? null,
+            now,
+          );
+
+        this.db
+          .prepare(
+            `INSERT INTO media_assets (id, source_id, storage_key_or_url, format, quality_label, file_size_bytes, duration_seconds, is_drm_protected, audio_tracks_json, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, 0, '["en"]', ?)`,
+          )
+          .run(
+            assetId,
+            sourceId,
+            input.source.storageKeyOrUrl,
+            input.source.format,
+            input.source.qualityLabel,
+            input.source.fileSizeBytes ?? 0,
+            input.source.durationSeconds ?? 0,
+            now,
+          );
+      }
+
+      this.logActivity(actorId, 'admin.movie_create', 'movie', id, { title: input.title });
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+
+    return this.getMovieById(id)!;
+  }
+
+  deleteMovie(actorId: string, movieId: string): boolean {
+    const res = this.db.prepare('DELETE FROM movies WHERE id = ?').run(movieId);
+    if (res.changes > 0) {
+      this.logActivity(actorId, 'admin.movie_delete', 'movie', movieId, {});
+      return true;
+    }
+    return false;
+  }
+
+  updateMovie(
+    actorId: string,
+    movieId: string,
+    patch: {
+      title?: string;
+      overview?: string;
+      releaseYear?: number | null;
+      runtimeMinutes?: number | null;
+      language?: string;
+      posterUrl?: string | null;
+      backdropUrl?: string | null;
+      isPublished?: boolean;
+      isFeatured?: boolean;
+    },
+  ): MovieItem | null {
+    const existing = this.getMovieById(movieId);
+    if (!existing) return null;
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `UPDATE movies
+         SET title = ?, overview = ?, release_year = ?, runtime_minutes = ?, language = ?,
+             poster_url = ?, backdrop_url = ?, is_published = ?, is_featured = ?, updated_at = ?
+         WHERE id = ?`,
+      )
+      .run(
+        patch.title?.trim() ?? existing.title,
+        patch.overview?.trim() ?? existing.overview,
+        patch.releaseYear !== undefined ? patch.releaseYear : existing.releaseYear,
+        patch.runtimeMinutes !== undefined ? patch.runtimeMinutes : existing.runtimeMinutes,
+        patch.language ?? existing.language,
+        patch.posterUrl !== undefined ? patch.posterUrl : existing.posterUrl,
+        patch.backdropUrl !== undefined ? patch.backdropUrl : existing.backdropUrl,
+        patch.isPublished !== undefined ? (patch.isPublished ? 1 : 0) : existing.isPublished ? 1 : 0,
+        patch.isFeatured !== undefined ? (patch.isFeatured ? 1 : 0) : existing.isFeatured ? 1 : 0,
+        now,
+        movieId,
+      );
+    this.logActivity(actorId, 'admin.movie_update', 'movie', movieId, { title: patch.title ?? existing.title });
+    return this.getMovieById(movieId);
+  }
+
+  createSeries(
+    actorId: string,
+    input: {
+      title: string;
+      overview: string;
+      firstAirYear?: number | null;
+      language?: string;
+      posterUrl?: string | null;
+      backdropUrl?: string | null;
+      rating?: number | null;
+      tmdbId?: number | null;
+      genres?: string[];
+      isFeatured?: boolean;
+    },
+  ): SeriesItem {
+    const id = crypto.randomUUID();
+    const now = new Date().toISOString();
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.db
+        .prepare(
+          `INSERT INTO series (id, tmdb_id, title, overview, first_air_year, language, poster_url, backdrop_url, rating, cast_json, is_published, is_featured, is_test_fixture, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', 1, ?, 0, ?, ?)`,
+        )
+        .run(
+          id,
+          input.tmdbId ?? null,
+          input.title.trim(),
+          input.overview.trim(),
+          input.firstAirYear ?? null,
+          input.language || 'en',
+          input.posterUrl || null,
+          input.backdropUrl || null,
+          input.rating ?? null,
+          input.isFeatured ? 1 : 0,
+          now,
+          now,
+        );
+
+      for (const genreName of input.genres || []) {
+        const slug = genreName.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+        const gRow = this.db.prepare('SELECT id FROM genres WHERE slug = ?').get(slug) as { id: string } | undefined;
+        const genreId = gRow?.id || `genre-${slug}`;
+        if (!gRow) {
+          this.db.prepare('INSERT OR IGNORE INTO genres (id, slug, name) VALUES (?, ?, ?)').run(genreId, slug, genreName);
+        }
+        this.db
+          .prepare('INSERT OR IGNORE INTO content_genres (content_type, content_id, genre_id) VALUES (?, ?, ?)')
+          .run('series', id, genreId);
+      }
+
+      this.logActivity(actorId, 'admin.series_create', 'series', id, { title: input.title });
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+    return this.getSeriesById(id)!;
+  }
+
+  addSeason(
+    actorId: string,
+    seriesId: string,
+    input: { seasonNumber: number; title: string; overview?: string },
+  ): SeasonItem {
+    const id = crypto.randomUUID();
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO seasons (id, series_id, season_number, title, overview, poster_url, air_date, created_at)
+         VALUES (?, ?, ?, ?, ?, NULL, NULL, ?)`,
+      )
+      .run(id, seriesId, input.seasonNumber, input.title.trim(), (input.overview || '').trim(), now);
+    this.logActivity(actorId, 'admin.season_create', 'season', id, { seriesId, seasonNumber: input.seasonNumber });
+    const ser = this.getSeriesById(seriesId)!;
+    return ser.seasons.find((s) => s.id === id)!;
+  }
+
+  addEpisode(
+    actorId: string,
+    seasonId: string,
+    input: {
+      episodeNumber: number;
+      title: string;
+      overview?: string;
+      runtimeMinutes?: number | null;
+      source?: {
+        adapterId: string;
+        licenseType: LicenseType;
+        streamAllowed: boolean;
+        downloadAllowed: boolean;
+        storageKeyOrUrl: string;
+        format: MediaFormat;
+        qualityLabel: string;
+        fileSizeBytes?: number;
+        durationSeconds?: number;
+        expiresAt?: string | null;
+      };
+    },
+  ): EpisodeItem {
+    const seasonRow = this.db.prepare('SELECT series_id FROM seasons WHERE id = ?').get(seasonId) as
+      | { series_id: string }
+      | undefined;
+    if (!seasonRow) throw new Error('Season not found.');
+
+    const id = crypto.randomUUID();
+    const now = new Date().toISOString();
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.db
+        .prepare(
+          `INSERT INTO episodes (id, series_id, season_id, episode_number, title, overview, runtime_minutes, still_url, air_date, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?)`,
+        )
+        .run(
+          id,
+          seasonRow.series_id,
+          seasonId,
+          input.episodeNumber,
+          input.title.trim(),
+          (input.overview || '').trim(),
+          input.runtimeMinutes ?? null,
+          now,
+          now,
+        );
+
+      if (input.source) {
+        const sourceId = crypto.randomUUID();
+        this.db
+          .prepare(
+            `INSERT INTO media_sources (id, adapter_id, content_type, content_id, external_ref, priority, health_status, last_checked_at, created_at, updated_at)
+             VALUES (?, ?, 'episode', ?, ?, 10, 'healthy', ?, ?, ?)`,
+          )
+          .run(sourceId, input.source.adapterId, id, input.source.storageKeyOrUrl, now, now, now);
+
+        this.db
+          .prepare(
+            `INSERT INTO content_rights (id, source_id, license_type, stream_allowed, download_allowed, allowed_regions_json, expires_at, attribution_text, verified_at)
+             VALUES (?, ?, ?, ?, ?, '["GLOBAL"]', ?, NULL, ?)`,
+          )
+          .run(
+            crypto.randomUUID(),
+            sourceId,
+            input.source.licenseType,
+            input.source.streamAllowed ? 1 : 0,
+            input.source.downloadAllowed ? 1 : 0,
+            input.source.expiresAt ?? null,
+            now,
+          );
+
+        this.db
+          .prepare(
+            `INSERT INTO media_assets (id, source_id, storage_key_or_url, format, quality_label, file_size_bytes, duration_seconds, is_drm_protected, audio_tracks_json, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, 0, '["en"]', ?)`,
+          )
+          .run(
+            crypto.randomUUID(),
+            sourceId,
+            input.source.storageKeyOrUrl,
+            input.source.format,
+            input.source.qualityLabel,
+            input.source.fileSizeBytes ?? 0,
+            input.source.durationSeconds ?? 0,
+            now,
+          );
+      }
+      this.logActivity(actorId, 'admin.episode_create', 'episode', id, { title: input.title });
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+
+    return this.getEpisodeById(id)!;
+  }
+
+  deleteSeries(actorId: string, seriesId: string): boolean {
+    const res = this.db.prepare('DELETE FROM series WHERE id = ?').run(seriesId);
+    if (res.changes > 0) {
+      this.logActivity(actorId, 'admin.series_delete', 'series', seriesId, {});
+      return true;
+    }
+    return false;
+  }
+
+  addMediaSource(
+    actorId: string,
+    input: {
+      contentType: 'movie' | 'episode';
+      contentId: string;
+      adapterId: string;
+      licenseType: LicenseType;
+      streamAllowed: boolean;
+      downloadAllowed: boolean;
+      storageKeyOrUrl: string;
+      format: MediaFormat;
+      qualityLabel: string;
+      fileSizeBytes?: number;
+      durationSeconds?: number;
+      expiresAt?: string | null;
+      attributionText?: string | null;
+    },
+  ): MediaSource {
+    const sourceId = crypto.randomUUID();
+    const now = new Date().toISOString();
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.db
+        .prepare(
+          `INSERT INTO media_sources (id, adapter_id, content_type, content_id, external_ref, priority, health_status, last_checked_at, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, 20, 'healthy', ?, ?, ?)`,
+        )
+        .run(sourceId, input.adapterId, input.contentType, input.contentId, input.storageKeyOrUrl, now, now, now);
+
+      this.db
+        .prepare(
+          `INSERT INTO content_rights (id, source_id, license_type, stream_allowed, download_allowed, allowed_regions_json, expires_at, attribution_text, verified_at)
+           VALUES (?, ?, ?, ?, ?, '["GLOBAL"]', ?, ?, ?)`,
+        )
+        .run(
+          crypto.randomUUID(),
+          sourceId,
+          input.licenseType,
+          input.streamAllowed ? 1 : 0,
+          input.downloadAllowed ? 1 : 0,
+          input.expiresAt ?? null,
+          input.attributionText ?? null,
+          now,
+        );
+
+      this.db
+        .prepare(
+          `INSERT INTO media_assets (id, source_id, storage_key_or_url, format, quality_label, file_size_bytes, duration_seconds, is_drm_protected, audio_tracks_json, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 0, '["en"]', ?)`,
+        )
+        .run(
+          crypto.randomUUID(),
+          sourceId,
+          input.storageKeyOrUrl,
+          input.format,
+          input.qualityLabel,
+          input.fileSizeBytes ?? 0,
+          input.durationSeconds ?? 0,
+          now,
+        );
+
+      this.logActivity(actorId, 'admin.source_add', input.contentType, input.contentId, { sourceId });
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+
+    return this.getSourcesForContent(input.contentType, input.contentId).find((s) => s.id === sourceId)!;
+  }
+
+  deleteMediaSource(actorId: string, sourceId: string): boolean {
+    const res = this.db.prepare('DELETE FROM media_sources WHERE id = ?').run(sourceId);
+    if (res.changes > 0) {
+      this.logActivity(actorId, 'admin.source_delete', 'media_source', sourceId, {});
+      return true;
+    }
+    return false;
+  }
+
+  addSubtitle(
+    actorId: string,
+    input: {
+      contentType: 'movie' | 'episode';
+      contentId: string;
+      languageCode: string;
+      label: string;
+      format: 'vtt' | 'srt';
+      urlOrKey: string;
+      isDefault?: boolean;
+    },
+  ): SubtitleTrack {
+    const id = crypto.randomUUID();
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO subtitles (id, content_type, content_id, language_code, label, format, url_or_key, is_default, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        input.contentType,
+        input.contentId,
+        input.languageCode,
+        input.label,
+        input.format,
+        input.urlOrKey,
+        input.isDefault ? 1 : 0,
+        now,
+      );
+    this.logActivity(actorId, 'admin.subtitle_add', input.contentType, input.contentId, {
+      languageCode: input.languageCode,
+    });
+    return this.getSubtitlesForContent(input.contentType, input.contentId).find((s) => s.id === id)!;
+  }
+
+  // ---------------- WATCH PROGRESS, WATCHLIST & FAVORITES ----------------
+
+  syncWatchProgress(event: IncomingProgressEvent) {
+    const existingRow = this.db
+      .prepare('SELECT * FROM watch_progress WHERE user_id = ? AND content_type = ? AND content_id = ?')
+      .get(event.userId, event.contentType, event.contentId) as Record<string, unknown> | undefined;
+
+    const existing = existingRow
+      ? {
+          positionSeconds: Number(existingRow.position_seconds),
+          durationSeconds: Number(existingRow.duration_seconds),
+          completed: Boolean(existingRow.completed),
+          lastPlaybackAt: String(existingRow.last_playback_at),
+        }
+      : null;
+
+    const resolution = resolveProgressConflict(event, existing);
+    const now = new Date().toISOString();
+
+    if (resolution.accepted) {
+      if (existingRow) {
+        this.db
+          .prepare(
+            `UPDATE watch_progress
+             SET position_seconds = ?, duration_seconds = ?, completed = ?, last_playback_at = ?, last_synced_at = ?
+             WHERE id = ?`,
+          )
+          .run(
+            resolution.record.positionSeconds,
+            resolution.record.durationSeconds,
+            resolution.record.completed ? 1 : 0,
+            resolution.record.lastPlaybackAt,
+            now,
+            String(existingRow.id),
+          );
+      } else {
+        this.db
+          .prepare(
+            `INSERT INTO watch_progress (id, user_id, content_type, content_id, position_seconds, duration_seconds, completed, last_playback_at, last_synced_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .run(
+            crypto.randomUUID(),
+            event.userId,
+            event.contentType,
+            event.contentId,
+            resolution.record.positionSeconds,
+            resolution.record.durationSeconds,
+            resolution.record.completed ? 1 : 0,
+            resolution.record.lastPlaybackAt,
+            now,
+          );
+      }
+    }
+
+    const finalRow = this.db
+      .prepare('SELECT * FROM watch_progress WHERE user_id = ? AND content_type = ? AND content_id = ?')
+      .get(event.userId, event.contentType, event.contentId) as Record<string, unknown>;
+
+    return {
+      accepted: resolution.accepted,
+      reason: resolution.reason,
+      progress: this.mapProgress(finalRow),
+    };
+  }
+
+  getUserWatchProgress(userId: string): WatchProgressRecord[] {
+    const rows = this.db
+      .prepare('SELECT * FROM watch_progress WHERE user_id = ? ORDER BY last_playback_at DESC')
+      .all(userId) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapProgress(r));
+  }
+
+  getWatchlist(userId: string): Array<{ contentType: 'movie' | 'series'; contentId: string; createdAt: string }> {
+    const rows = this.db
+      .prepare('SELECT content_type, content_id, created_at FROM watchlists WHERE user_id = ? ORDER BY created_at DESC')
+      .all(userId) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      contentType: r.content_type as 'movie' | 'series',
+      contentId: String(r.content_id),
+      createdAt: String(r.created_at),
+    }));
+  }
+
+  toggleWatchlist(userId: string, contentType: 'movie' | 'series', contentId: string): { saved: boolean } {
+    const existing = this.db
+      .prepare('SELECT id FROM watchlists WHERE user_id = ? AND content_type = ? AND content_id = ?')
+      .get(userId, contentType, contentId) as { id: string } | undefined;
+    if (existing) {
+      this.db.prepare('DELETE FROM watchlists WHERE id = ?').run(existing.id);
+      return { saved: false };
+    }
+    this.db
+      .prepare('INSERT INTO watchlists (id, user_id, content_type, content_id, created_at) VALUES (?, ?, ?, ?, ?)')
+      .run(crypto.randomUUID(), userId, contentType, contentId, new Date().toISOString());
+    return { saved: true };
+  }
+
+  getFavorites(userId: string): Array<{ contentType: 'movie' | 'series'; contentId: string; createdAt: string }> {
+    const rows = this.db
+      .prepare('SELECT content_type, content_id, created_at FROM favorites WHERE user_id = ? ORDER BY created_at DESC')
+      .all(userId) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      contentType: r.content_type as 'movie' | 'series',
+      contentId: String(r.content_id),
+      createdAt: String(r.created_at),
+    }));
+  }
+
+  toggleFavorite(userId: string, contentType: 'movie' | 'series', contentId: string): { favorited: boolean } {
+    const existing = this.db
+      .prepare('SELECT id FROM favorites WHERE user_id = ? AND content_type = ? AND content_id = ?')
+      .get(userId, contentType, contentId) as { id: string } | undefined;
+    if (existing) {
+      this.db.prepare('DELETE FROM favorites WHERE id = ?').run(existing.id);
+      return { favorited: false };
+    }
+    this.db
+      .prepare('INSERT INTO favorites (id, user_id, content_type, content_id, created_at) VALUES (?, ?, ?, ?, ?)')
+      .run(crypto.randomUUID(), userId, contentType, contentId, new Date().toISOString());
+    return { favorited: true };
+  }
+
+  // ---------------- DOWNLOADS & PREFERENCES ----------------
+
+  upsertDownloadRecord(input: {
+    userId: string;
+    assetId: string;
+    contentType: 'movie' | 'episode';
+    contentId: string;
+    deviceId: string;
+    platform: PlatformType;
+    status: DownloadStatus;
+    quality: string;
+    bytesDownloaded: number;
+    totalBytes: number;
+    errorMessage?: string | null;
+  }): DownloadRecord {
+    const now = new Date().toISOString();
+    const existing = this.db
+      .prepare('SELECT id FROM downloads WHERE user_id = ? AND asset_id = ? AND device_id = ?')
+      .get(input.userId, input.assetId, input.deviceId) as { id: string } | undefined;
+
+    if (existing) {
+      this.db
+        .prepare(
+          `UPDATE downloads
+           SET status = ?, quality = ?, bytes_downloaded = ?, total_bytes = ?, error_message = ?, updated_at = ?
+           WHERE id = ?`,
+        )
+        .run(
+          input.status,
+          input.quality,
+          input.bytesDownloaded,
+          input.totalBytes,
+          input.errorMessage ?? null,
+          now,
+          existing.id,
+        );
+    } else {
+      this.db
+        .prepare(
+          `INSERT INTO downloads (id, user_id, asset_id, content_type, content_id, device_id, platform, status, quality, bytes_downloaded, total_bytes, error_message, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          crypto.randomUUID(),
+          input.userId,
+          input.assetId,
+          input.contentType,
+          input.contentId,
+          input.deviceId,
+          input.platform,
+          input.status,
+          input.quality,
+          input.bytesDownloaded,
+          input.totalBytes,
+          input.errorMessage ?? null,
+          now,
+        );
+    }
+
+    return this.listDownloadsForUser(input.userId).find(
+      (d) => d.assetId === input.assetId && d.deviceId === input.deviceId,
+    )!;
+  }
+
+  listDownloadsForUser(userId: string): DownloadRecord[] {
+    const rows = this.db
+      .prepare('SELECT * FROM downloads WHERE user_id = ? AND status != ? ORDER BY updated_at DESC')
+      .all(userId, 'deleted') as Array<Record<string, unknown>>;
+
+    return rows.map((r) => {
+      const cType = r.content_type as 'movie' | 'episode';
+      const cId = String(r.content_id);
+      let title = 'Untitled';
+      let posterUrl: string | null = null;
+      if (cType === 'movie') {
+        const m = this.getMovieById(cId);
+        if (m) {
+          title = m.title;
+          posterUrl = m.posterUrl;
+        }
+      } else {
+        const ep = this.getEpisodeById(cId);
+        if (ep) {
+          const ser = this.getSeriesById(ep.seriesId);
+          title = `${ser?.title || 'Series'} · S${ep.seasonNumber}E${ep.episodeNumber} — ${ep.title}`;
+          posterUrl = ser?.posterUrl || ep.stillUrl;
+        }
+      }
+
+      return {
+        id: String(r.id),
+        userId: String(r.user_id),
+        assetId: String(r.asset_id),
+        contentType: cType,
+        contentId: cId,
+        title,
+        posterUrl,
+        deviceId: String(r.device_id),
+        platform: r.platform as PlatformType,
+        status: r.status as DownloadStatus,
+        quality: String(r.quality),
+        bytesDownloaded: Number(r.bytes_downloaded),
+        totalBytes: Number(r.total_bytes),
+        errorMessage: r.error_message ? String(r.error_message) : null,
+        updatedAt: String(r.updated_at),
+      };
+    });
+  }
+
+  deleteDownloadRecord(userId: string, downloadId: string): boolean {
+    const res = this.db.prepare('DELETE FROM downloads WHERE id = ? AND user_id = ?').run(downloadId, userId);
+    return res.changes > 0;
+  }
+
+  getUserPreferences(userId: string): UserPreferences {
+    const row = this.db.prepare('SELECT * FROM user_preferences WHERE user_id = ?').get(userId) as
+      | Record<string, unknown>
+      | undefined;
+    if (!row) {
+      return {
+        userId,
+        preferredQuality: 'auto',
+        autoplayNext: true,
+        subtitleLanguage: 'en',
+        subtitleSize: 'medium',
+        audioLanguage: 'en',
+      };
+    }
+    return {
+      userId,
+      preferredQuality: String(row.preferred_quality),
+      autoplayNext: Boolean(row.autoplay_next),
+      subtitleLanguage: String(row.subtitle_language),
+      subtitleSize: row.subtitle_size as UserPreferences['subtitleSize'],
+      audioLanguage: String(row.audio_language),
+    };
+  }
+
+  updateUserPreferences(userId: string, patch: Partial<Omit<UserPreferences, 'userId'>>): UserPreferences {
+    const current = this.getUserPreferences(userId);
+    const merged: UserPreferences = {
+      userId,
+      preferredQuality: patch.preferredQuality ?? current.preferredQuality,
+      autoplayNext: patch.autoplayNext ?? current.autoplayNext,
+      subtitleLanguage: patch.subtitleLanguage ?? current.subtitleLanguage,
+      subtitleSize: patch.subtitleSize ?? current.subtitleSize,
+      audioLanguage: patch.audioLanguage ?? current.audioLanguage,
+    };
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO user_preferences (user_id, preferred_quality, autoplay_next, subtitle_language, subtitle_size, audio_language, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(user_id) DO UPDATE SET
+           preferred_quality = excluded.preferred_quality,
+           autoplay_next = excluded.autoplay_next,
+           subtitle_language = excluded.subtitle_language,
+           subtitle_size = excluded.subtitle_size,
+           audio_language = excluded.audio_language,
+           updated_at = excluded.updated_at`,
+      )
+      .run(
+        userId,
+        merged.preferredQuality,
+        merged.autoplayNext ? 1 : 0,
+        merged.subtitleLanguage,
+        merged.subtitleSize,
+        merged.audioLanguage,
+        now,
+      );
+    return merged;
+  }
+
+  // ---------------- ADAPTERS, LOGS & ADMIN STATS ----------------
+
+  listAdapters(): SourceAdapterConfig[] {
+    const rows = this.db
+      .prepare('SELECT * FROM source_adapters ORDER BY priority ASC')
+      .all() as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: String(r.id),
+      name: String(r.name),
+      adapterType: r.adapter_type as AdapterType,
+      isEnabled: Boolean(r.is_enabled),
+      priority: Number(r.priority),
+      healthStatus: r.health_status as SourceAdapterConfig['healthStatus'],
+      lastSyncAt: r.last_sync_at ? String(r.last_sync_at) : null,
+      lastError: r.last_error ? String(r.last_error) : null,
+    }));
+  }
+
+  toggleAdapter(actorId: string, adapterId: string, isEnabled: boolean): SourceAdapterConfig | null {
+    const now = new Date().toISOString();
+    this.db
+      .prepare('UPDATE source_adapters SET is_enabled = ?, updated_at = ? WHERE id = ?')
+      .run(isEnabled ? 1 : 0, now, adapterId);
+    this.logActivity(actorId, 'admin.adapter_toggle', 'source_adapter', adapterId, { isEnabled });
+    return this.listAdapters().find((a) => a.id === adapterId) || null;
+  }
+
+  runSourceHealthCheck(actorId: string): { checkedSources: number; healthy: number; unavailable: number } {
+    const now = new Date().toISOString();
+    const sources = this.db.prepare('SELECT * FROM media_sources').all() as Array<Record<string, unknown>>;
+    let healthy = 0;
+    let unavailable = 0;
+
+    for (const s of sources) {
+      const assets = this.db
+        .prepare('SELECT id FROM media_assets WHERE source_id = ?')
+        .all(String(s.id)) as Array<{ id: string }>;
+      const status = assets.length > 0 ? 'healthy' : 'unavailable';
+      if (status === 'healthy') healthy += 1;
+      else unavailable += 1;
+      this.db
+        .prepare('UPDATE media_sources SET health_status = ?, last_checked_at = ?, updated_at = ? WHERE id = ?')
+        .run(status, now, now, String(s.id));
+    }
+
+    this.db.prepare('UPDATE source_adapters SET last_sync_at = ?, updated_at = ?').run(now, now);
+    this.logActivity(actorId, 'admin.source_health_check', 'source_adapter', null, {
+      checkedSources: sources.length,
+      healthy,
+      unavailable,
+    });
+
+    return { checkedSources: sources.length, healthy, unavailable };
+  }
+
+  getAdminStats() {
+    const totalUsers = (this.db.prepare('SELECT COUNT(*) as c FROM profiles').get() as { c: number }).c;
+    const activeUsers = (
+      this.db.prepare("SELECT COUNT(*) as c FROM profiles WHERE status = 'active'").get() as { c: number }
+    ).c;
+    const totalMovies = (this.db.prepare('SELECT COUNT(*) as c FROM movies').get() as { c: number }).c;
+    const totalSeries = (this.db.prepare('SELECT COUNT(*) as c FROM series').get() as { c: number }).c;
+    const totalEpisodes = (this.db.prepare('SELECT COUNT(*) as c FROM episodes').get() as { c: number }).c;
+    const availableSources = (
+      this.db.prepare("SELECT COUNT(*) as c FROM media_sources WHERE health_status = 'healthy'").get() as { c: number }
+    ).c;
+    const failedSources = (
+      this.db.prepare("SELECT COUNT(*) as c FROM media_sources WHERE health_status != 'healthy'").get() as { c: number }
+    ).c;
+    const totalDownloads = (
+      this.db.prepare("SELECT COUNT(*) as c FROM downloads WHERE status = 'completed'").get() as { c: number }
+    ).c;
+    const storageBytes = (
+      this.db.prepare('SELECT COALESCE(SUM(file_size_bytes), 0) as s FROM media_assets').get() as { s: number }
+    ).s;
+
+    return {
+      totalUsers,
+      activeUsers,
+      totalMovies,
+      totalSeries,
+      totalEpisodes,
+      availableSources,
+      failedSources,
+      totalDownloads,
+      storageBytes,
+    };
+  }
+
+  logActivity(
+    actorId: string | null,
+    action: string,
+    targetType: string,
+    targetId: string | null,
+    metadata: Record<string, unknown>,
+  ): void {
+    this.db
+      .prepare(
+        `INSERT INTO activity_logs (id, actor_id, action, target_type, target_id, metadata_json, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(crypto.randomUUID(), actorId, action, targetType, targetId, JSON.stringify(metadata), new Date().toISOString());
+  }
+
+  listActivityLogs(limit = 50): ActivityLogEntry[] {
+    const rows = this.db
+      .prepare(
+        `SELECT l.*, p.email as actor_email
+         FROM activity_logs l
+         LEFT JOIN profiles p ON p.id = l.actor_id
+         ORDER BY l.created_at DESC
+         LIMIT ?`,
+      )
+      .all(limit) as Array<Record<string, unknown>>;
+
+    return rows.map((r) => ({
+      id: String(r.id),
+      actorId: r.actor_id ? String(r.actor_id) : null,
+      actorEmail: r.actor_email ? String(r.actor_email) : null,
+      action: String(r.action),
+      targetType: String(r.target_type),
+      targetId: r.target_id ? String(r.target_id) : null,
+      metadata: JSON.parse(String(r.metadata_json || '{}')) as Record<string, unknown>,
+      createdAt: String(r.created_at),
+    }));
+  }
+
+  // ---------------- MAPPERS ----------------
+
+  private mapProfile(row: ProfileRow): UserProfile {
+    return {
+      id: row.id,
+      email: row.email,
+      displayName: row.display_name,
+      role: row.role,
+      status: row.status,
+      sessionVersion: row.session_version,
+      invitedBy: row.invited_by,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  private mapInvitation(row: Record<string, unknown>): InvitationRecord {
+    return {
+      id: String(row.id),
+      label: row.label ? String(row.label) : null,
+      role: row.role as UserRole,
+      createdBy: String(row.created_by),
+      expiresAt: String(row.expires_at),
+      maxUses: Number(row.max_uses),
+      currentUses: Number(row.current_uses),
+      revokedAt: row.revoked_at ? String(row.revoked_at) : null,
+      createdAt: String(row.created_at),
+    };
+  }
+
+  private getTaxonomyNames(
+    kind: 'genres' | 'categories',
+    contentType: 'movie' | 'series',
+    contentId: string,
+  ): string[] {
+    const sql =
+      kind === 'genres'
+        ? 'SELECT t.name FROM genres t JOIN content_genres j ON j.genre_id = t.id WHERE j.content_type = ? AND j.content_id = ?'
+        : 'SELECT t.name FROM categories t JOIN content_categories j ON j.category_id = t.id WHERE j.content_type = ? AND j.content_id = ?';
+    const rows = this.db.prepare(sql).all(contentType, contentId) as Array<{ name: string }>;
+    return rows.map((r) => r.name);
+  }
+
+  private mapMovie(row: Record<string, unknown>): MovieItem {
+    const id = String(row.id);
+    return {
+      id,
+      tmdbId: row.tmdb_id !== null && row.tmdb_id !== undefined ? Number(row.tmdb_id) : null,
+      title: String(row.title),
+      originalTitle: row.original_title ? String(row.original_title) : null,
+      overview: String(row.overview || ''),
+      releaseYear: row.release_year !== null && row.release_year !== undefined ? Number(row.release_year) : null,
+      runtimeMinutes:
+        row.runtime_minutes !== null && row.runtime_minutes !== undefined ? Number(row.runtime_minutes) : null,
+      language: String(row.language || 'en'),
+      posterUrl: row.poster_url ? String(row.poster_url) : null,
+      backdropUrl: row.backdrop_url ? String(row.backdrop_url) : null,
+      rating: row.rating !== null && row.rating !== undefined ? Number(row.rating) : null,
+      cast: JSON.parse(String(row.cast_json || '[]')) as CastMember[],
+      genres: this.getTaxonomyNames('genres', 'movie', id),
+      categories: this.getTaxonomyNames('categories', 'movie', id),
+      isPublished: Boolean(row.is_published),
+      isFeatured: Boolean(row.is_featured),
+      isTestFixture: Boolean(row.is_test_fixture),
+      createdAt: String(row.created_at),
+      availability: this.getAvailability('movie', id),
+    };
+  }
+
+  private mapEpisode(row: Record<string, unknown>): EpisodeItem {
+    const id = String(row.id);
+    return {
+      id,
+      seriesId: String(row.series_id),
+      seasonId: String(row.season_id),
+      seasonNumber: Number(row.season_number ?? 1),
+      episodeNumber: Number(row.episode_number),
+      title: String(row.title),
+      overview: String(row.overview || ''),
+      runtimeMinutes:
+        row.runtime_minutes !== null && row.runtime_minutes !== undefined ? Number(row.runtime_minutes) : null,
+      stillUrl: row.still_url ? String(row.still_url) : null,
+      airDate: row.air_date ? String(row.air_date) : null,
+      availability: this.getAvailability('episode', id),
+    };
+  }
+
+  private mapSeries(row: Record<string, unknown>): SeriesItem {
+    const id = String(row.id);
+    const seasonRows = this.db
+      .prepare('SELECT * FROM seasons WHERE series_id = ? ORDER BY season_number ASC')
+      .all(id) as Array<Record<string, unknown>>;
+
+    const seasons: SeasonItem[] = seasonRows.map((sr) => {
+      const seasonId = String(sr.id);
+      const epRows = this.db
+        .prepare(
+          `SELECT e.*, se.season_number
+           FROM episodes e
+           JOIN seasons se ON se.id = e.season_id
+           WHERE e.season_id = ?
+           ORDER BY e.episode_number ASC`,
+        )
+        .all(seasonId) as Array<Record<string, unknown>>;
+
+      return {
+        id: seasonId,
+        seriesId: id,
+        seasonNumber: Number(sr.season_number),
+        title: String(sr.title),
+        overview: String(sr.overview || ''),
+        posterUrl: sr.poster_url ? String(sr.poster_url) : null,
+        episodes: epRows.map((er) => this.mapEpisode(er)),
+      };
+    });
+
+    return {
+      id,
+      tmdbId: row.tmdb_id !== null && row.tmdb_id !== undefined ? Number(row.tmdb_id) : null,
+      title: String(row.title),
+      overview: String(row.overview || ''),
+      firstAirYear:
+        row.first_air_year !== null && row.first_air_year !== undefined ? Number(row.first_air_year) : null,
+      language: String(row.language || 'en'),
+      posterUrl: row.poster_url ? String(row.poster_url) : null,
+      backdropUrl: row.backdrop_url ? String(row.backdrop_url) : null,
+      rating: row.rating !== null && row.rating !== undefined ? Number(row.rating) : null,
+      cast: JSON.parse(String(row.cast_json || '[]')) as CastMember[],
+      genres: this.getTaxonomyNames('genres', 'series', id),
+      categories: this.getTaxonomyNames('categories', 'series', id),
+      isPublished: Boolean(row.is_published),
+      isFeatured: Boolean(row.is_featured),
+      isTestFixture: Boolean(row.is_test_fixture),
+      createdAt: String(row.created_at),
+      seasons,
+    };
+  }
+
+  private mapProgress(row: Record<string, unknown>): WatchProgressRecord {
+    return {
+      id: String(row.id),
+      userId: String(row.user_id),
+      contentType: row.content_type as 'movie' | 'episode',
+      contentId: String(row.content_id),
+      positionSeconds: Number(row.position_seconds),
+      durationSeconds: Number(row.duration_seconds),
+      completed: Boolean(row.completed),
+      lastPlaybackAt: String(row.last_playback_at),
+      lastSyncedAt: String(row.last_synced_at),
+    };
+  }
+}

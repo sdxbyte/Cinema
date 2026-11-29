@@ -1,0 +1,121 @@
+package com.sdxbyte.cinema
+
+import android.app.Activity
+import android.content.Intent
+import android.os.StatFs
+import androidx.activity.result.ActivityResult
+import androidx.annotation.OptIn
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.offline.Download
+import androidx.media3.exoplayer.offline.DownloadService
+import com.getcapacitor.JSArray
+import com.getcapacitor.JSObject
+import com.getcapacitor.Plugin
+import com.getcapacitor.PluginCall
+import com.getcapacitor.PluginMethod
+import com.getcapacitor.annotation.ActivityCallback
+import com.getcapacitor.annotation.CapacitorPlugin
+import java.io.File
+
+@OptIn(UnstableApi::class)
+@CapacitorPlugin(name = "CinemaMedia3")
+class CinemaMedia3Plugin : Plugin() {
+
+    @PluginMethod
+    fun playMedia(call: PluginCall) {
+        val streamUrl = call.getString("streamUrl")
+        if (streamUrl.isNullOrBlank()) {
+            call.reject("streamUrl is required")
+            return
+        }
+        val intent = Intent(context, CinemaPlayerActivity::class.java).apply {
+            putExtra(CinemaPlayerActivity.EXTRA_STREAM_URL, streamUrl)
+            putExtra(CinemaPlayerActivity.EXTRA_FORMAT, call.getString("format") ?: "mp4")
+            putExtra(CinemaPlayerActivity.EXTRA_START_SECONDS, call.getDouble("startPositionSeconds") ?: 0.0)
+        }
+        startActivityForResult(call, intent, "handlePlaybackResult")
+    }
+
+    @ActivityCallback
+    private fun handlePlaybackResult(call: PluginCall?, result: ActivityResult) {
+        if (call == null) return
+        val data = result.data
+        val ret = JSObject().apply {
+            put("lastPositionSeconds", data?.getDoubleExtra(CinemaPlayerActivity.RESULT_POSITION_SECONDS, 0.0) ?: 0.0)
+            put("completed", data?.getBooleanExtra(CinemaPlayerActivity.RESULT_COMPLETED, false) ?: false)
+        }
+        call.resolve(ret)
+    }
+
+    @PluginMethod
+    fun enqueueDownload(call: PluginCall) {
+        val assetId = call.getString("assetId")
+        val downloadUrl = call.getString("downloadUrl")
+        val title = call.getString("title") ?: "CINEMA Title"
+        if (assetId.isNullOrBlank() || downloadUrl.isNullOrBlank()) {
+            call.reject("assetId and downloadUrl are required")
+            return
+        }
+        val request = CinemaDownloadStore.buildRequest(assetId, downloadUrl, title)
+        DownloadService.sendAddDownload(context, CinemaDownloadService::class.java, request, false)
+        call.resolve(JSObject().put("queued", true))
+    }
+
+    @PluginMethod
+    fun pauseDownload(call: PluginCall) {
+        val assetId = call.getString("assetId") ?: return call.reject("assetId is required")
+        DownloadService.sendSetStopReason(context, CinemaDownloadService::class.java, assetId, 1, false)
+        call.resolve()
+    }
+
+    @PluginMethod
+    fun resumeDownload(call: PluginCall) {
+        val assetId = call.getString("assetId") ?: return call.reject("assetId is required")
+        DownloadService.sendSetStopReason(context, CinemaDownloadService::class.java, assetId, Download.STOP_REASON_NONE, false)
+        call.resolve()
+    }
+
+    @PluginMethod
+    fun removeDownload(call: PluginCall) {
+        val assetId = call.getString("assetId") ?: return call.reject("assetId is required")
+        DownloadService.sendRemoveDownload(context, CinemaDownloadService::class.java, assetId, false)
+        call.resolve()
+    }
+
+    @PluginMethod
+    fun getDownloads(call: PluginCall) {
+        val manager = CinemaDownloadStore.getDownloadManager(context)
+        val cursor = manager.downloadIndex.getDownloads()
+        val items = JSArray()
+        cursor.use {
+            while (it.moveToNext()) {
+                val dl = it.download
+                val status = when (dl.state) {
+                    Download.STATE_COMPLETED -> "completed"
+                    Download.STATE_DOWNLOADING -> "downloading"
+                    Download.STATE_FAILED -> "failed"
+                    Download.STATE_STOPPED -> "paused"
+                    else -> "queued"
+                }
+                val obj = JSObject().apply {
+                    put("assetId", dl.request.id)
+                    put("status", status)
+                    put("bytesDownloaded", dl.bytesDownloaded)
+                    put("totalBytes", dl.contentLength)
+                    put("localUri", dl.request.uri.toString())
+                }
+                items.put(obj)
+            }
+        }
+        call.resolve(JSObject().put("items", items))
+    }
+
+    @PluginMethod
+    fun getStorageInfo(call: PluginCall) {
+        val dir: File = context.getExternalFilesDir(null) ?: context.filesDir
+        val stat = StatFs(dir.absolutePath)
+        val available = stat.availableBytes
+        val used = dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+        call.resolve(JSObject().put("availableBytes", available).put("usedBytes", used))
+    }
+}

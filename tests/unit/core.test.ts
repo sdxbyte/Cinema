@@ -1,0 +1,192 @@
+import { describe, expect, it } from 'vitest';
+import {
+  generateInvitationToken,
+  hashInvitationToken,
+  hashPassword,
+  signMediaAccessToken,
+  signSessionToken,
+  verifyMediaAccessToken,
+  verifyPassword,
+  verifySessionToken,
+} from '../../packages/auth/src/crypto.ts';
+import { calculateProgressMetrics, resolveProgressConflict } from '../../packages/playback/src/sync.ts';
+import { selectAuthorizedSource } from '../../services/ingestion/src/validator.ts';
+import type { MediaSource, SourceAdapterConfig } from '../../packages/shared/src/types.ts';
+
+describe('Auth & Media Cryptography', () => {
+  it('hashes and verifies passwords with scrypt', async () => {
+    const hash = await hashPassword('StrongArchivePass!99');
+    expect(hash.startsWith('scrypt$')).toBe(true);
+    expect(await verifyPassword('StrongArchivePass!99', hash)).toBe(true);
+    expect(await verifyPassword('WrongPassword', hash)).toBe(false);
+  });
+
+  it('generates and hashes invitation tokens without storing plaintext', () => {
+    const { rawToken, tokenHash } = generateInvitationToken();
+    expect(rawToken.startsWith('cin_')).toBe(true);
+    expect(tokenHash).toBe(hashInvitationToken(rawToken));
+    expect(tokenHash).not.toBe(rawToken);
+  });
+
+  it('signs and verifies session and media access tokens', () => {
+    const session = signSessionToken({ sub: 'u1', email: 'a@b.com', role: 'admin', sv: 1 }, 60);
+    const decoded = verifySessionToken(session);
+    expect(decoded?.sub).toBe('u1');
+    expect(verifySessionToken(`${session}tampered`)).toBeNull();
+
+    const media = signMediaAccessToken('asset-1', 'u1', 'stream', 60);
+    const verifiedMedia = verifyMediaAccessToken(media.token);
+    expect(verifiedMedia?.assetId).toBe('asset-1');
+    expect(verifyMediaAccessToken(`${media.token}x`)).toBeNull();
+  });
+});
+
+describe('Playback Timestamp Sync & Conflict Resolution', () => {
+  it('rejects older offline timestamps from overwriting newer progress', () => {
+    const existing = {
+      positionSeconds: 180,
+      durationSeconds: 600,
+      completed: false,
+      lastPlaybackAt: '2026-11-28T12:00:00.000Z',
+    };
+    const olderOfflineEvent = {
+      userId: 'u1',
+      contentType: 'movie' as const,
+      contentId: 'm1',
+      positionSeconds: 45,
+      durationSeconds: 600,
+      lastPlaybackAt: '2026-11-28T11:30:00.000Z',
+    };
+    const res = resolveProgressConflict(olderOfflineEvent, existing);
+    expect(res.accepted).toBe(false);
+    expect(res.reason).toBe('stale_rejected');
+    expect(res.record.positionSeconds).toBe(180);
+  });
+
+  it('marks content completed at >= 92% progress and calculates remaining time', () => {
+    const res = resolveProgressConflict(
+      {
+        userId: 'u1',
+        contentType: 'movie',
+        contentId: 'm1',
+        positionSeconds: 93,
+        durationSeconds: 100,
+        lastPlaybackAt: '2026-11-28T12:05:00.000Z',
+      },
+      null,
+    );
+    expect(res.accepted).toBe(true);
+    expect(res.record.completed).toBe(true);
+    expect(calculateProgressMetrics(45, 100)).toEqual({ percent: 45, remainingSeconds: 55 });
+  });
+});
+
+describe('Source Adapters & Content Rights Validator', () => {
+  it('blocks metadata-only sources and falls back to healthy authorized sources', () => {
+    const adapters = new Map<string, SourceAdapterConfig>([
+      [
+        'a-meta',
+        {
+          id: 'a-meta',
+          name: 'Meta',
+          adapterType: 'metadata_only',
+          isEnabled: true,
+          priority: 1,
+          healthStatus: 'healthy',
+          lastSyncAt: null,
+          lastError: null,
+        },
+      ],
+      [
+        'a-pd',
+        {
+          id: 'a-pd',
+          name: 'PD',
+          adapterType: 'public_domain',
+          isEnabled: true,
+          priority: 2,
+          healthStatus: 'healthy',
+          lastSyncAt: null,
+          lastError: null,
+        },
+      ],
+    ]);
+
+    const sources: MediaSource[] = [
+      {
+        id: 's1',
+        adapterId: 'a-meta',
+        contentType: 'movie',
+        contentId: 'm1',
+        externalRef: null,
+        priority: 1,
+        healthStatus: 'healthy',
+        lastCheckedAt: null,
+        lastError: null,
+        rights: {
+          id: 'r1',
+          sourceId: 's1',
+          licenseType: 'metadata_only',
+          streamAllowed: false,
+          downloadAllowed: false,
+          allowedRegions: ['GLOBAL'],
+          expiresAt: null,
+          attributionText: null,
+        },
+        assets: [
+          {
+            id: 'as1',
+            sourceId: 's1',
+            storageKeyOrUrl: 'metadata://1',
+            format: 'mp4',
+            qualityLabel: '1080p',
+            fileSizeBytes: 100,
+            durationSeconds: 10,
+            isDrmProtected: false,
+            checksumSha256: null,
+            audioTracks: ['en'],
+          },
+        ],
+      },
+      {
+        id: 's2',
+        adapterId: 'a-pd',
+        contentType: 'movie',
+        contentId: 'm1',
+        externalRef: null,
+        priority: 2,
+        healthStatus: 'healthy',
+        lastCheckedAt: null,
+        lastError: null,
+        rights: {
+          id: 'r2',
+          sourceId: 's2',
+          licenseType: 'public_domain',
+          streamAllowed: true,
+          downloadAllowed: true,
+          allowedRegions: ['GLOBAL'],
+          expiresAt: null,
+          attributionText: 'CC-BY',
+        },
+        assets: [
+          {
+            id: 'as2',
+            sourceId: 's2',
+            storageKeyOrUrl: 'local://fixtures/media/sample-feature.mp4',
+            format: 'mp4',
+            qualityLabel: '1080p',
+            fileSizeBytes: 50000,
+            durationSeconds: 6,
+            isDrmProtected: false,
+            checksumSha256: null,
+            audioTracks: ['en'],
+          },
+        ],
+      },
+    ];
+
+    const selected = selectAuthorizedSource(sources, adapters, 'stream');
+    expect(selected.ok).toBe(true);
+    expect(selected.selected?.asset.id).toBe('as2');
+  });
+});
