@@ -1869,6 +1869,21 @@ export class CinemaDatabase {
 
   // ---------------- RECOMMENDATIONS ----------------
 
+  getOrCreateGuestUserId(): string {
+    const existing = this.db
+      .prepare('SELECT id FROM profiles WHERE id = ?')
+      .get('usr-guest') as { id: string } | undefined;
+    if (existing) return existing.id;
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO profiles (id, email, display_name, password_hash, role, status, session_version, created_at, updated_at)
+         VALUES (?, ?, ?, ?, 'member', 'active', 1, ?, ?)`,
+      )
+      .run('usr-guest', 'guest@cinema.local', 'Viewer', 'locked-guest-account', now, now);
+    return 'usr-guest';
+  }
+
   createRecommendation(input: {
     userId: string;
     authorName: string;

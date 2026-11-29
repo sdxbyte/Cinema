@@ -418,57 +418,96 @@ export async function startOfflineDownload(params: {
   let opfsWritable: FileSystemWritableFileStream | null = null;
 
   try {
-    const response = await fetch(params.streamUrl, { signal: controller.signal });
-    if (!response.ok || !response.body) {
-      throw new Error(`Download failed with status ${response.status}.`);
-    }
-
-    const contentLength = Number(response.headers.get('content-length') || params.totalBytes || 0);
-    if (quota.supported && quota.quotaBytes > 0 && contentLength > 0) {
-      const available = quota.quotaBytes - quota.usageBytes;
-      if (contentLength > available) {
-        throw new Error('Movie or series file exceeds available device storage.');
-      }
-    }
+    let fallbackChunks: Uint8Array[] = [];
+    let received = 0;
+    let contentLength = params.totalBytes || 0;
+    const startedAt = Date.now();
+    let lastEmitAt = 0;
 
     if (useOpfs && opfsDir) {
       const fileHandle = await opfsDir.getFileHandle(opfsFileName, { create: true });
       opfsWritable = await fileHandle.createWritable();
     }
 
-    const reader = response.body.getReader();
-    const fallbackChunks: Uint8Array[] = [];
-    let received = 0;
-    const startedAt = Date.now();
-    let lastEmitAt = 0;
+    const maxRetries = 3;
+    for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+      const headers: Record<string, string> = {};
+      if (received > 0) {
+        headers.Range = `bytes=${received}-`;
+      }
+      const response = await fetch(params.streamUrl, {
+        headers,
+        signal: controller.signal,
+      });
+      if (!response.ok || !response.body) {
+        if (attempt < maxRetries && response.status >= 500) {
+          await new Promise((r) => setTimeout(r, 500 * (attempt + 1)));
+          continue;
+        }
+        throw new Error(`Download failed with status ${response.status}.`);
+      }
 
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (value) {
+      // If server sent full 200 instead of 206 Partial Content during retry, restart cleanly
+      if (received > 0 && response.status !== 206) {
+        received = 0;
+        fallbackChunks = [];
         if (opfsWritable) {
-          await opfsWritable.write(new Uint8Array(value));
-        } else {
-          fallbackChunks.push(value);
+          await opfsWritable.seek(0);
+          await opfsWritable.truncate(0);
         }
-        received += value.byteLength;
-        const now = Date.now();
-        if (now - lastEmitAt > 150) {
-          const elapsedSec = Math.max(0.1, (now - startedAt) / 1000);
-          const speed = Math.round(received / elapsedSec);
-          const total = contentLength || received;
-          const remaining = total > received && speed > 0 ? Math.ceil((total - received) / speed) : null;
-          entry = {
-            ...entry,
-            bytesDownloaded: received,
-            totalBytes: total,
-            speedBytesPerSec: speed,
-            etaSeconds: remaining,
-            updatedAt: new Date().toISOString(),
-          };
-          params.onProgress(entry);
-          lastEmitAt = now;
+      }
+
+      if (!contentLength) {
+        const rangeHeader = response.headers.get('content-range');
+        const rangeTotal = rangeHeader ? Number.parseInt(rangeHeader.split('/')[1] || '0', 10) : 0;
+        const headerLen = Number(response.headers.get('content-length') || 0);
+        contentLength = rangeTotal || headerLen || 0;
+      }
+
+      if (quota.supported && quota.quotaBytes > 0 && contentLength > 0) {
+        const available = quota.quotaBytes - quota.usageBytes;
+        if (contentLength > available) {
+          throw new Error('Movie or series file exceeds available device storage.');
         }
+      }
+
+      const reader = response.body.getReader();
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value) {
+            if (opfsWritable) {
+              await opfsWritable.write(new Uint8Array(value));
+            } else {
+              fallbackChunks.push(value);
+            }
+            received += value.byteLength;
+            const now = Date.now();
+            if (now - lastEmitAt > 150) {
+              const elapsedSec = Math.max(0.1, (now - startedAt) / 1000);
+              const speed = Math.round(received / elapsedSec);
+              const total = contentLength || received;
+              const remaining = total > received && speed > 0 ? Math.ceil((total - received) / speed) : null;
+              entry = {
+                ...entry,
+                bytesDownloaded: received,
+                totalBytes: total,
+                speedBytesPerSec: speed,
+                etaSeconds: remaining,
+                updatedAt: new Date().toISOString(),
+              };
+              params.onProgress(entry);
+              lastEmitAt = now;
+            }
+          }
+        }
+        break; // Completed cleanly
+      } catch (streamErr) {
+        if (controller.signal.aborted || attempt >= maxRetries) {
+          throw streamErr;
+        }
+        await new Promise((r) => setTimeout(r, 600 * (attempt + 1)));
       }
     }
 

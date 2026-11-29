@@ -1,9 +1,17 @@
 import type { MediaFormat } from '../../../packages/shared/src/types.ts';
 import type { CinemaDatabase } from '../../../packages/database/src/sqlite-store.ts';
+import {
+  isSafeHttpUrl,
+  runPythonScraplingBridge,
+  scraplingFetch,
+  verifyStreamStability,
+} from './scrapling-engine.ts';
+
+export { isSafeHttpUrl };
 
 export interface ScrapedMovieCandidate {
   externalRef: string;
-  sourceSite: 'Internet Archive' | 'NASA Archive' | 'PeerTube Cinema' | 'Wikimedia Commons';
+  sourceSite: 'Internet Archive' | 'NASA Archive' | 'PeerTube Cinema' | 'Wikimedia Commons' | 'Scrapling Spider';
   title: string;
   overview: string;
   releaseYear: number | null;
@@ -52,8 +60,6 @@ export interface MultiScrapeResult {
   sourcesChecked: string[];
 }
 
-const USER_AGENT = 'CINEMA-Media-Aggregator/1.0 (+https://github.com/sdxbyte/Cinema)';
-
 function stripHtml(html: string): string {
   return html
     .replace(/<[^>]+>/g, ' ')
@@ -62,29 +68,6 @@ function stripHtml(html: string): string {
     .replace(/&#39;/g, "'")
     .replace(/\s+/g, ' ')
     .trim();
-}
-
-export function isSafeHttpUrl(rawUrl: string | null | undefined): rawUrl is string {
-  if (!rawUrl) return false;
-  try {
-    const u = new URL(rawUrl);
-    if (u.protocol !== 'https:' && u.protocol !== 'http:') return false;
-    const host = u.hostname.toLowerCase();
-    if (
-      host === 'localhost' ||
-      host === '127.0.0.1' ||
-      host === '::1' ||
-      host === '169.254.169.254' ||
-      host.startsWith('10.') ||
-      host.startsWith('192.168.') ||
-      /^172\.(1[6-9]|2\d|3[0-1])\./.test(host)
-    ) {
-      return false;
-    }
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 function toHttpsUrl(rawUrl: string): string {
@@ -114,10 +97,7 @@ async function scrapeInternetArchiveMovies(query?: string, limit = 8, page = 1):
     `https://archive.org/advancedsearch.php?q=${encodeURIComponent(qExpr)}` +
     `&fl[]=identifier,title,year,description,language&sort[]=downloads+desc&rows=${limit + 4}&page=${page}&output=json`;
 
-  const resp = await fetch(searchUrl, {
-    headers: { Accept: 'application/json', 'User-Agent': USER_AGENT },
-    signal: AbortSignal.timeout(6000),
-  });
+  const resp = await scraplingFetch(searchUrl, { accept: 'application/json', timeoutMs: 6500 });
   if (!resp.ok) return [];
 
   const data = (await resp.json()) as {
@@ -136,9 +116,9 @@ async function scrapeInternetArchiveMovies(query?: string, limit = 8, page = 1):
   const resolved = await Promise.all(
     docs.map(async (doc): Promise<ScrapedMovieCandidate | null> => {
       try {
-        const filesResp = await fetch(
+        const filesResp = await scraplingFetch(
           `https://archive.org/metadata/${encodeURIComponent(doc.identifier)}/files`,
-          { headers: { Accept: 'application/json', 'User-Agent': USER_AGENT }, signal: AbortSignal.timeout(4500) },
+          { accept: 'application/json', timeoutMs: 4500, retries: 1 },
         );
         if (!filesResp.ok) return null;
         const filesJson = (await filesResp.json()) as {
@@ -216,10 +196,7 @@ async function scrapeInternetArchiveSeries(query?: string, limit = 4, page = 1):
     `https://archive.org/advancedsearch.php?q=${encodeURIComponent(qExpr)}` +
     `&fl[]=identifier,title,year,description,language&sort[]=downloads+desc&rows=${limit + 4}&page=${page}&output=json`;
 
-  const resp = await fetch(searchUrl, {
-    headers: { Accept: 'application/json', 'User-Agent': USER_AGENT },
-    signal: AbortSignal.timeout(6000),
-  });
+  const resp = await scraplingFetch(searchUrl, { accept: 'application/json', timeoutMs: 6500 });
   if (!resp.ok) return [];
 
   const data = (await resp.json()) as {
@@ -238,9 +215,9 @@ async function scrapeInternetArchiveSeries(query?: string, limit = 4, page = 1):
   const resolved = await Promise.all(
     docs.map(async (doc): Promise<ScrapedSeriesCandidate | null> => {
       try {
-        const filesResp = await fetch(
+        const filesResp = await scraplingFetch(
           `https://archive.org/metadata/${encodeURIComponent(doc.identifier)}/files`,
-          { headers: { Accept: 'application/json', 'User-Agent': USER_AGENT }, signal: AbortSignal.timeout(4500) },
+          { accept: 'application/json', timeoutMs: 4500, retries: 1 },
         );
         if (!filesResp.ok) return null;
         const filesJson = (await filesResp.json()) as {
@@ -314,9 +291,9 @@ async function scrapeInternetArchiveSeries(query?: string, limit = 4, page = 1):
 async function scrapeNasaVideos(query?: string, limit = 5, page = 1): Promise<ScrapedMovieCandidate[]> {
   const defaultTopics = ['apollo documentary', 'earth from space', 'james webb', 'mars rover'];
   const q = query?.trim() || defaultTopics[(page - 1) % defaultTopics.length];
-  const resp = await fetch(
+  const resp = await scraplingFetch(
     `https://images-api.nasa.gov/search?q=${encodeURIComponent(q)}&media_type=video&page=${page}&page_size=${limit + 2}`,
-    { headers: { Accept: 'application/json', 'User-Agent': USER_AGENT }, signal: AbortSignal.timeout(5500) },
+    { accept: 'application/json', timeoutMs: 5500 },
   );
   if (!resp.ok) return [];
 
@@ -341,9 +318,10 @@ async function scrapeNasaVideos(query?: string, limit = 5, page = 1): Promise<Sc
       try {
         const meta = item.data?.[0];
         if (!meta?.nasa_id || !isSafeHttpUrl(item.href)) return null;
-        const assetResp = await fetch(toHttpsUrl(item.href), {
-          headers: { Accept: 'application/json', 'User-Agent': USER_AGENT },
-          signal: AbortSignal.timeout(3500),
+        const assetResp = await scraplingFetch(toHttpsUrl(item.href), {
+          accept: 'application/json',
+          timeoutMs: 3500,
+          retries: 1,
         });
         if (!assetResp.ok) return null;
         const assets = (await assetResp.json()) as string[];
@@ -395,9 +373,9 @@ async function scrapePeerTubeCinema(query?: string, limit = 5, page = 1): Promis
   const defaultQueries = ['blender open movie', 'short film', 'science fiction film', 'documentary film'];
   const q = query?.trim() || defaultQueries[(page - 1) % defaultQueries.length];
   const start = (page - 1) * limit;
-  const searchResp = await fetch(
+  const searchResp = await scraplingFetch(
     `https://sepiasearch.org/api/v1/search/videos?search=${encodeURIComponent(q)}&nsfw=false&start=${start}&count=${limit + 3}`,
-    { headers: { Accept: 'application/json', 'User-Agent': USER_AGENT }, signal: AbortSignal.timeout(5500) },
+    { accept: 'application/json', timeoutMs: 5500 },
   );
   if (!searchResp.ok) return [];
 
@@ -421,9 +399,10 @@ async function scrapePeerTubeCinema(query?: string, limit = 5, page = 1): Promis
         const host = v.account!.host!;
         const detailUrl = `https://${host}/api/v1/videos/${encodeURIComponent(v.uuid)}`;
         if (!isSafeHttpUrl(detailUrl)) return null;
-        const detailResp = await fetch(detailUrl, {
-          headers: { Accept: 'application/json', 'User-Agent': USER_AGENT },
-          signal: AbortSignal.timeout(4000),
+        const detailResp = await scraplingFetch(detailUrl, {
+          accept: 'application/json',
+          timeoutMs: 4000,
+          retries: 1,
         });
         if (!detailResp.ok) return null;
         const detail = (await detailResp.json()) as {
@@ -484,9 +463,9 @@ async function scrapeWikimediaFilms(query?: string, limit = 4, page = 1): Promis
     `&gsrsearch=${encodeURIComponent(q)}&gsrnamespace=6&gsrlimit=${limit + 2}&gsroffset=${offset}` +
     `&prop=videoinfo&viprop=url|mime|size|thumburl&iiurlwidth=640&format=json&origin=*`;
 
-  const resp = await fetch(url, {
-    headers: { Accept: 'application/json', 'User-Agent': USER_AGENT },
-    signal: AbortSignal.timeout(5500),
+  const resp = await scraplingFetch(url, {
+    accept: 'application/json',
+    timeoutMs: 5500,
   });
   if (!resp.ok) return [];
 
@@ -546,6 +525,30 @@ async function scrapeWikimediaFilms(query?: string, limit = 4, page = 1): Promis
   return out;
 }
 
+async function scrapeWithPythonScrapling(query?: string, page = 1): Promise<ScrapedMovieCandidate[]> {
+  const pyItems = await runPythonScraplingBridge(query, page);
+  return pyItems.map((item) => ({
+    externalRef: item.externalRef,
+    sourceSite: 'Scrapling Spider',
+    title: item.title,
+    overview: item.overview,
+    releaseYear: null,
+    runtimeMinutes: null,
+    language: 'en',
+    posterUrl: item.posterUrl,
+    backdropUrl: item.posterUrl,
+    rating: 7.3,
+    genres: inferGenres(item.title, 'Drama'),
+    streamUrl: item.streamUrl,
+    format: item.format,
+    qualityLabel: '720p',
+    fileSizeBytes: item.fileSizeBytes,
+    durationSeconds: 3600,
+    subtitleUrl: null,
+    attributionText: 'Scrapling Open Media Spider',
+  }));
+}
+
 export async function scrapeMultiSiteCatalog(
   query?: string,
   limitPerSource = 6,
@@ -558,34 +561,77 @@ export async function scrapeMultiSiteCatalog(
     scrapeNasaVideos(query, Math.max(3, Math.floor(limitPerSource * 0.7)), safePage),
     scrapePeerTubeCinema(query, Math.max(3, Math.floor(limitPerSource * 0.7)), safePage),
     scrapeWikimediaFilms(query, Math.max(3, Math.floor(limitPerSource * 0.6)), safePage),
+    scrapeWithPythonScrapling(query, safePage),
   ]);
 
-  const movies: ScrapedMovieCandidate[] = [];
-  const series: ScrapedSeriesCandidate[] = [];
+  const rawMovies: ScrapedMovieCandidate[] = [];
+  const rawSeries: ScrapedSeriesCandidate[] = [];
   const sourcesChecked: string[] = [];
 
   if (tasks[0].status === 'fulfilled' && tasks[0].value.length > 0) {
-    movies.push(...tasks[0].value);
+    rawMovies.push(...tasks[0].value);
     sourcesChecked.push('Internet Archive');
   }
   if (tasks[1].status === 'fulfilled' && tasks[1].value.length > 0) {
-    series.push(...tasks[1].value);
+    rawSeries.push(...tasks[1].value);
     sourcesChecked.push('Internet Archive TV');
   }
   if (tasks[2].status === 'fulfilled' && tasks[2].value.length > 0) {
-    movies.push(...tasks[2].value);
+    rawMovies.push(...tasks[2].value);
     sourcesChecked.push('NASA Archive');
   }
   if (tasks[3].status === 'fulfilled' && tasks[3].value.length > 0) {
-    movies.push(...tasks[3].value);
+    rawMovies.push(...tasks[3].value);
     sourcesChecked.push('PeerTube Cinema');
   }
   if (tasks[4].status === 'fulfilled' && tasks[4].value.length > 0) {
-    movies.push(...tasks[4].value);
+    rawMovies.push(...tasks[4].value);
     sourcesChecked.push('Wikimedia Commons');
   }
+  if (tasks[5].status === 'fulfilled' && tasks[5].value.length > 0) {
+    rawMovies.push(...tasks[5].value);
+    sourcesChecked.push('Scrapling Spider');
+  }
 
-  return { movies, series, sourcesChecked };
+  // Probe stream health & exact sizes in parallel so broken/HTML-redirect streams are dropped
+  const verifiedMovies = (
+    await Promise.all(
+      rawMovies.map(async (m) => {
+        const probe = await verifyStreamStability(m.streamUrl);
+        if (!probe.healthy) return null;
+        return {
+          ...m,
+          streamUrl: probe.finalUrl,
+          fileSizeBytes: m.fileSizeBytes > 0 ? m.fileSizeBytes : probe.contentLength,
+        };
+      }),
+    )
+  ).filter((m): m is ScrapedMovieCandidate => m !== null);
+
+  const verifiedSeries = (
+    await Promise.all(
+      rawSeries.map(async (s) => {
+        const firstEp = s.episodes[0];
+        if (!firstEp) return null;
+        const probe = await verifyStreamStability(firstEp.streamUrl);
+        if (!probe.healthy) return null;
+        return {
+          ...s,
+          episodes: s.episodes.map((ep, idx) =>
+            idx === 0
+              ? {
+                  ...ep,
+                  streamUrl: probe.finalUrl,
+                  fileSizeBytes: ep.fileSizeBytes > 0 ? ep.fileSizeBytes : probe.contentLength,
+                }
+              : ep,
+          ),
+        };
+      }),
+    )
+  ).filter((s): s is ScrapedSeriesCandidate => s !== null);
+
+  return { movies: verifiedMovies, series: verifiedSeries, sourcesChecked };
 }
 
 export async function syncScrapedCatalog(
