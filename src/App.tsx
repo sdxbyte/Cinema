@@ -1,15 +1,15 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Clapperboard, Download, Film, Home, Info, Play, Search, Tv, User } from 'lucide-react';
+import { Clapperboard, Download, Film, Home, Info, Play, RefreshCw, Search, Share2, Tv, User } from 'lucide-react';
 import { calculateProgressMetrics } from '../packages/playback/src/sync.ts';
 import { getNativeMedia3Bridge } from '../packages/playback/src/native-bridge.ts';
 import type {
   MovieItem,
+  RecommendationRecord,
   SeriesItem,
   UserPreferences,
   UserProfile,
   WatchProgressRecord,
 } from '../packages/shared/src/types.ts';
-import { AdminDashboard } from './components/AdminDashboard.tsx';
 import { AuthGate } from './components/AuthGate.tsx';
 import { DetailModal } from './components/DetailModal.tsx';
 import { DownloadsView } from './components/DownloadsView.tsx';
@@ -31,7 +31,7 @@ import {
 } from './lib/offline-downloads.ts';
 import { useOnlineStatus } from './lib/useOnlineStatus.ts';
 
-type MainTab = 'home' | 'movies' | 'series' | 'search' | 'downloads' | 'profile' | 'admin';
+type MainTab = 'home' | 'movies' | 'series' | 'search' | 'downloads' | 'profile';
 
 const DEFAULT_PREFS: UserPreferences = {
   userId: '',
@@ -51,16 +51,19 @@ function formatRemaining(seconds: number): string {
 export default function App() {
   const isOnline = useOnlineStatus();
   const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
   const [preferences, setPreferences] = useState<UserPreferences>(DEFAULT_PREFS);
   const [activeTab, setActiveTab] = useState<MainTab>('home');
   const [feed, setFeed] = useState<HomeFeedPayload | null>(null);
-  const [loadingFeed, setLoadingFeed] = useState(false);
+  const [loadingFeed, setLoadingFeed] = useState(true);
+  const [scraping, setScraping] = useState(false);
   const [bannerNotice, setBannerNotice] = useState<string | null>(null);
 
   const [selectedMovie, setSelectedMovie] = useState<MovieItem | null>(null);
   const [selectedSeries, setSelectedSeries] = useState<SeriesItem | null>(null);
   const [playerSession, setPlayerSession] = useState<PlayerSessionInput | null>(null);
   const [offlineEntries, setOfflineEntries] = useState<OfflineDownloadEntry[]>([]);
+  const [handledDeepLink, setHandledDeepLink] = useState(false);
 
   const refreshOfflineList = useCallback(async () => {
     const items = await listOfflineDownloads().catch(() => []);
@@ -70,30 +73,76 @@ export default function App() {
   const loadFeed = useCallback(async () => {
     setLoadingFeed(true);
     try {
-      const [homeData, meData] = await Promise.all([
-        cinemaApi.getHomeFeed(),
-        cinemaApi.getMe().catch(() => null),
-      ]);
+      const homeData = await cinemaApi.getHomeFeed();
       setFeed(homeData);
-      if (meData?.preferences) setPreferences(meData.preferences);
+      if (profile) {
+        const meData = await cinemaApi.getMe().catch(() => null);
+        if (meData?.preferences) setPreferences(meData.preferences);
+      }
     } catch (err) {
       setBannerNotice(err instanceof Error ? err.message : 'Unable to refresh catalogue.');
     } finally {
       setLoadingFeed(false);
     }
-  }, []);
+  }, [profile]);
 
   useEffect(() => {
     refreshOfflineList();
   }, [refreshOfflineList]);
 
   useEffect(() => {
-    if (profile) {
-      loadFeed();
-    }
-  }, [profile, loadFeed]);
+    loadFeed();
+  }, [loadFeed]);
 
-  // Flush queued offline progress when returning online
+  // Handle ?rec=<shareCode> and ?watch=movie:<id>|series:<id> deep links on load
+  useEffect(() => {
+    if (handledDeepLink || !feed) return;
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const recCode = params.get('rec');
+    const watchParam = params.get('watch');
+    if (!recCode && !watchParam) {
+      setHandledDeepLink(true);
+      return;
+    }
+
+    const openTarget = (type: 'movie' | 'series', id: string, banner?: string) => {
+      if (type === 'movie') {
+        const match = feed.movies.find((m) => m.id === id);
+        if (match) setSelectedMovie(match);
+      } else {
+        const match = feed.series.find((s) => s.id === id);
+        if (match) setSelectedSeries(match);
+      }
+      if (banner) setBannerNotice(banner);
+    };
+
+    if (recCode) {
+      setHandledDeepLink(true);
+      cinemaApi
+        .getRecommendationByCode(recCode)
+        .then(({ recommendation }) => {
+          openTarget(
+            recommendation.contentType,
+            recommendation.contentId,
+            `${recommendation.authorName} recommended "${recommendation.title}": ${recommendation.note}`,
+          );
+        })
+        .catch(() => {});
+      return;
+    }
+
+    if (watchParam && watchParam.includes(':')) {
+      const [cType, ...rest] = watchParam.split(':');
+      const cId = rest.join(':');
+      setHandledDeepLink(true);
+      if (cType === 'movie' || cType === 'series') {
+        openTarget(cType, cId);
+      }
+    }
+  }, [feed, handledDeepLink]);
+
+  // Flush queued offline progress when returning online while signed in
   useEffect(() => {
     if (profile && isOnline) {
       cinemaApi.flushOfflineProgress().then((count) => {
@@ -101,6 +150,22 @@ export default function App() {
       });
     }
   }, [profile, isOnline, loadFeed]);
+
+  const handleScrapeRefresh = async () => {
+    setScraping(true);
+    setBannerNotice(null);
+    try {
+      const summary = await cinemaApi.refreshScrapedCatalog().catch(() => null);
+      await loadFeed();
+      if (summary) {
+        setBannerNotice(
+          `Scanned ${summary.sourcesChecked.length} sites (${summary.addedMovies} new movies, ${summary.addedSeries} new series).`,
+        );
+      }
+    } finally {
+      setScraping(false);
+    }
+  };
 
   const progressMap = useMemo(() => {
     const map = new Map<string, WatchProgressRecord>();
@@ -170,7 +235,6 @@ export default function App() {
       }
     }
 
-    // If offline, automatically play local IndexedDB copy if available
     if (!isOnline) {
       const offline = await getOfflinePlayableByContent(contentType, contentId);
       if (offline) {
@@ -339,14 +403,11 @@ export default function App() {
     }
   };
 
-  if (!profile) {
-    return <AuthGate onAuthenticated={(p) => setProfile(p)} />;
-  }
-
   const featured = feed?.featured || null;
   const movies = feed?.movies || [];
   const series = feed?.series || [];
   const continueWatching = feed?.continueWatching || [];
+  const recommendations = feed?.recommendations || [];
 
   const navItems: Array<{ id: MainTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
     { id: 'home', label: 'Home', icon: Home },
@@ -354,14 +415,37 @@ export default function App() {
     { id: 'series', label: 'Series', icon: Tv },
     { id: 'search', label: 'Search', icon: Search },
     { id: 'downloads', label: 'Downloads', icon: Download },
-    { id: 'profile', label: 'Profile', icon: User },
+    ...(profile ? [{ id: 'profile' as MainTab, label: 'Profile', icon: User }] : []),
   ];
+
+  const handleOpenRecommendation = (rec: RecommendationRecord) => {
+    if (rec.contentType === 'movie') {
+      const m = movies.find((item) => item.id === rec.contentId);
+      if (m) {
+        setSelectedMovie(m);
+        return;
+      }
+      cinemaApi
+        .getMovieDetail(rec.contentId)
+        .then(({ movie }) => setSelectedMovie(movie))
+        .catch(() => {});
+    } else {
+      const s = series.find((item) => item.id === rec.contentId);
+      if (s) {
+        setSelectedSeries(s);
+        return;
+      }
+      cinemaApi
+        .getSeriesDetail(rec.contentId)
+        .then(({ series: fetched }) => setSelectedSeries(fetched))
+        .catch(() => {});
+    }
+  };
 
   return (
     <div className="min-h-screen bg-[#08090c] text-[#f4f4f6] pb-20 md:pb-12">
-      {/* 3-Zone Top Bar Contract */}
       <header className="sticky top-0 z-30 border-b border-white/[0.08] bg-[#08090c]/90 backdrop-blur-md">
-        <div className="mx-auto flex max-w-7xl items-center justify-between gap-8 px-4 sm:px-6 h-16">
+        <div className="mx-auto flex max-w-7xl items-center justify-between gap-6 px-4 sm:px-6 h-16">
           <button
             type="button"
             onClick={() => setActiveTab('home')}
@@ -389,13 +473,23 @@ export default function App() {
 
           <div className="flex items-center gap-3 shrink-0">
             <PWAInstallButton />
-            <button
-              type="button"
-              onClick={() => setActiveTab(profile.role === 'admin' && activeTab !== 'admin' ? 'admin' : 'profile')}
-              className="rounded-lg border border-white/15 bg-white/5 px-3 py-1.5 text-xs font-medium text-white hover:bg-white/10 transition-colors whitespace-nowrap shrink-0"
-            >
-              {profile.role === 'admin' ? 'Admin' : profile.displayName}
-            </button>
+            {profile ? (
+              <button
+                type="button"
+                onClick={() => setActiveTab('profile')}
+                className="rounded-lg border border-white/15 bg-white/5 px-3 py-1.5 text-xs font-medium text-white hover:bg-white/10 transition-colors whitespace-nowrap shrink-0"
+              >
+                {profile.displayName}
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setAuthModalOpen(true)}
+                className="rounded-lg border border-white/15 bg-white/5 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-white/10 transition-colors whitespace-nowrap shrink-0"
+              >
+                Sign In
+              </button>
+            )}
           </div>
         </div>
       </header>
@@ -435,7 +529,7 @@ export default function App() {
 
                 <div className="relative z-10 p-6 sm:p-10 max-w-2xl space-y-4">
                   <div className="flex items-center gap-2 text-xs text-zinc-300 tabular-nums">
-                    <span>Featured Archive</span>
+                    <span>Featured Now</span>
                     {featured.releaseYear && (
                       <>
                         <span aria-hidden="true">·</span>
@@ -536,17 +630,62 @@ export default function App() {
               </section>
             )}
 
-            {/* Trending Movies */}
+            {/* Shared Recommendations */}
+            {recommendations.length > 0 && (
+              <section className="space-y-4">
+                <div className="flex items-center gap-2">
+                  <Share2 className="h-4 w-4 text-rose-500" aria-hidden="true" />
+                  <h2 className="font-display text-xl font-semibold text-white">Shared Recommendations</h2>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                  {recommendations.map((rec) => (
+                    <button
+                      key={rec.id}
+                      type="button"
+                      onClick={() => handleOpenRecommendation(rec)}
+                      className="flex items-start gap-3 rounded-xl border border-white/[0.08] bg-[#111319] p-3.5 text-left hover:border-white/20 transition-colors"
+                    >
+                      {rec.posterUrl && (
+                        <img
+                          src={rec.posterUrl}
+                          alt={rec.title}
+                          referrerPolicy="no-referrer"
+                          className="h-16 w-12 rounded-md object-cover shrink-0"
+                        />
+                      )}
+                      <div className="min-w-0 space-y-1">
+                        <p className="text-sm font-semibold text-white truncate">{rec.title}</p>
+                        <p className="text-xs text-zinc-300 line-clamp-2">{rec.note}</p>
+                        <p className="text-[11px] text-zinc-500">Recommended by {rec.authorName}</p>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              </section>
+            )}
+
+            {/* Movies */}
             <section className="space-y-4">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-4">
                 <h2 className="font-display text-xl font-semibold text-white">Movies</h2>
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('movies')}
-                  className="text-xs font-medium text-zinc-400 hover:text-white"
-                >
-                  View all
-                </button>
+                <div className="flex items-center gap-3">
+                  <button
+                    type="button"
+                    disabled={scraping}
+                    onClick={handleScrapeRefresh}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 text-xs font-medium text-zinc-300 hover:text-white hover:bg-white/10 disabled:opacity-50"
+                  >
+                    <RefreshCw className={`h-3.5 w-3.5 ${scraping ? 'animate-spin' : ''}`} />
+                    {scraping ? 'Scanning...' : 'Scan Fresh Titles'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('movies')}
+                    className="text-xs font-medium text-zinc-400 hover:text-white"
+                  >
+                    View all
+                  </button>
+                </div>
               </div>
               {loadingFeed && movies.length === 0 ? (
                 <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-5">
@@ -560,7 +699,7 @@ export default function App() {
                     <MediaPosterCard
                       key={m.id}
                       title={m.title}
-                      subtitle={`${m.releaseYear || 'Archive'}${m.runtimeMinutes ? ` · ${m.runtimeMinutes}m` : ''}`}
+                      subtitle={`${m.releaseYear || 'Cinema'}${m.runtimeMinutes ? ` · ${m.runtimeMinutes}m` : ''}`}
                       posterUrl={m.posterUrl}
                       playable={m.availability.playable}
                       isOfflineCached={offlineContentKeys.has(`movie:${m.id}`)}
@@ -572,7 +711,7 @@ export default function App() {
               )}
             </section>
 
-            {/* Popular Series */}
+            {/* Series */}
             <section className="space-y-4">
               <div className="flex items-center justify-between">
                 <h2 className="font-display text-xl font-semibold text-white">Series</h2>
@@ -589,7 +728,7 @@ export default function App() {
                   <MediaPosterCard
                     key={s.id}
                     title={s.title}
-                    subtitle={`${s.firstAirYear || 'Archive'} · ${s.seasons.length} Season${s.seasons.length === 1 ? '' : 's'}`}
+                    subtitle={`${s.firstAirYear || 'Series'} · ${s.seasons.length} Season${s.seasons.length === 1 ? '' : 's'}`}
                     posterUrl={s.posterUrl}
                     playable={s.seasons.some((sea) => sea.episodes.some((ep) => ep.availability.playable))}
                     isTestFixture={s.isTestFixture}
@@ -603,16 +742,27 @@ export default function App() {
 
         {activeTab === 'movies' && (
           <section className="space-y-6">
-            <div className="flex items-center gap-3 border-b border-white/[0.08] pb-5">
-              <Clapperboard className="h-5 w-5 text-rose-500" aria-hidden="true" />
-              <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-white">Movies</h1>
+            <div className="flex items-center justify-between gap-3 border-b border-white/[0.08] pb-5">
+              <div className="flex items-center gap-3">
+                <Clapperboard className="h-5 w-5 text-rose-500" aria-hidden="true" />
+                <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-white">Movies</h1>
+              </div>
+              <button
+                type="button"
+                disabled={scraping}
+                onClick={handleScrapeRefresh}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-white/10 disabled:opacity-50"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${scraping ? 'animate-spin' : ''}`} />
+                {scraping ? 'Scanning...' : 'Refresh'}
+              </button>
             </div>
             <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-5">
               {movies.map((m) => (
                 <MediaPosterCard
                   key={m.id}
                   title={m.title}
-                  subtitle={`${m.releaseYear || 'Archive'}${m.genres[0] ? ` · ${m.genres[0]}` : ''}`}
+                  subtitle={`${m.releaseYear || 'Cinema'}${m.genres[0] ? ` · ${m.genres[0]}` : ''}`}
                   posterUrl={m.posterUrl}
                   playable={m.availability.playable}
                   isOfflineCached={offlineContentKeys.has(`movie:${m.id}`)}
@@ -626,16 +776,27 @@ export default function App() {
 
         {activeTab === 'series' && (
           <section className="space-y-6">
-            <div className="flex items-center gap-3 border-b border-white/[0.08] pb-5">
-              <Tv className="h-5 w-5 text-rose-500" aria-hidden="true" />
-              <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-white">Series</h1>
+            <div className="flex items-center justify-between gap-3 border-b border-white/[0.08] pb-5">
+              <div className="flex items-center gap-3">
+                <Tv className="h-5 w-5 text-rose-500" aria-hidden="true" />
+                <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-white">Series</h1>
+              </div>
+              <button
+                type="button"
+                disabled={scraping}
+                onClick={handleScrapeRefresh}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-white/10 disabled:opacity-50"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${scraping ? 'animate-spin' : ''}`} />
+                {scraping ? 'Scanning...' : 'Refresh'}
+              </button>
             </div>
             <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-5">
               {series.map((s) => (
                 <MediaPosterCard
                   key={s.id}
                   title={s.title}
-                  subtitle={`${s.firstAirYear || 'Archive'} · ${s.seasons.length} Season${s.seasons.length === 1 ? '' : 's'}`}
+                  subtitle={`${s.firstAirYear || 'Series'} · ${s.seasons.length} Season${s.seasons.length === 1 ? '' : 's'}`}
                   posterUrl={s.posterUrl}
                   playable={s.seasons.some((sea) => sea.episodes.some((ep) => ep.availability.playable))}
                   isTestFixture={s.isTestFixture}
@@ -674,7 +835,7 @@ export default function App() {
           />
         )}
 
-        {activeTab === 'profile' && (
+        {activeTab === 'profile' && profile && (
           <ProfileView
             profile={profile}
             preferences={preferences}
@@ -685,17 +846,12 @@ export default function App() {
             onUpdatePreferences={setPreferences}
             onSelectMovie={(m) => setSelectedMovie(m)}
             onSelectSeries={(s) => setSelectedSeries(s)}
-            onOpenAdmin={() => setActiveTab('admin')}
             onLogout={() => {
               setAuthToken(null);
               setProfile(null);
-              setFeed(null);
+              setActiveTab('home');
             }}
           />
-        )}
-
-        {activeTab === 'admin' && profile.role === 'admin' && (
-          <AdminDashboard onBack={() => setActiveTab('profile')} onCatalogChanged={loadFeed} />
         )}
       </main>
 
@@ -725,10 +881,20 @@ export default function App() {
 
       <OfflineIndicator onOpenDownloads={() => setActiveTab('downloads')} />
 
+      <AuthGate
+        isOpen={authModalOpen}
+        onClose={() => setAuthModalOpen(false)}
+        onAuthenticated={(p) => {
+          setProfile(p);
+          setBannerNotice(`Signed in as ${p.displayName}. Watch progress and recommendations now sync to your account.`);
+        }}
+      />
+
       {(selectedMovie || selectedSeries) && (
         <DetailModal
           movie={selectedMovie}
           series={selectedSeries}
+          isAuthenticated={Boolean(profile)}
           progressMap={progressMap}
           watchlistKeys={watchlistKeys}
           favoriteKeys={favoriteKeys}
@@ -755,6 +921,14 @@ export default function App() {
           onToggleFavorite={async (cType, cId) => {
             await cinemaApi.toggleFavorite(cType, cId);
             await loadFeed();
+          }}
+          onRequireAuth={() => {
+            setSelectedMovie(null);
+            setSelectedSeries(null);
+            setAuthModalOpen(true);
+          }}
+          onRecommendationCreated={() => {
+            loadFeed();
           }}
         />
       )}

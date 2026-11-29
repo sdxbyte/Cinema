@@ -248,3 +248,16 @@ export interface AuthorizedPlaybackPayload {
   attributionText: string | null;
   expiresAt: string;
 }
+
+export interface RecommendationRecord {
+  id: string;
+  userId: string;
+  authorName: string;
+  contentType: 'movie' | 'series';
+  contentId: string;
+  title: string;
+  posterUrl: string | null;
+  note: string;
+  shareCode: string;
+  createdAt: string;
+}

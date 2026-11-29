@@ -52,7 +52,10 @@ jobs:
           "$SDKMANAGER" "platforms;android-36" "build-tools;35.0.0" "platform-tools"
       - run: npm install --legacy-peer-deps --no-audit --no-fund
       - run: npm install --no-save --legacy-peer-deps --no-audit --no-fund @capacitor/android@^8.6.3
-      - run: npm run build
+      - name: Build Web Assets for APK
+        env:
+          VITE_CINEMA_API_URL: ${{ vars.VITE_CINEMA_API_URL || '' }}
+        run: npm run build
       - name: Copy Web Bundle into Android Assets
         run: |
           ASSETS_DIR="apps/mobile/android/app/src/main/assets"

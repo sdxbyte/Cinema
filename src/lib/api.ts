@@ -1,20 +1,16 @@
 import { Capacitor } from '@capacitor/core';
 import type {
-  ActivityLogEntry,
   AuthorizedPlaybackPayload,
   DownloadRecord,
-  EpisodeItem,
-  InvitationRecord,
-  MediaSource,
   MovieItem,
-  SeasonItem,
+  RecommendationRecord,
   SeriesItem,
-  SourceAdapterConfig,
   SubtitleTrack,
   UserPreferences,
   UserProfile,
   WatchProgressRecord,
 } from '../../packages/shared/src/types.ts';
+import { authorizeStandalonePlayback, scrapeStandaloneCatalog } from './client-scraper.ts';
 import {
   enqueueOfflineProgress,
   listQueuedOfflineProgress,
@@ -43,8 +39,10 @@ export function getDeviceId(): string {
   return `web-${Math.abs(hash).toString(16)}`;
 }
 
-const DEFAULT_REMOTE_API_URL = 'https://ais-pre-4to4jxhrsoxzapzxz3jzg5-576079603907.europe-west2.run.app';
 const SERVER_URL_STORAGE_KEY = 'cinema_server_url';
+const GUEST_PROGRESS_KEY = 'cinema_guest_progress_v1';
+const GUEST_WATCHLIST_KEY = 'cinema_guest_watchlist_v1';
+const GUEST_FAVORITES_KEY = 'cinema_guest_favorites_v1';
 
 export function isNativeApp(): boolean {
   return typeof window !== 'undefined' && Capacitor.isNativePlatform();
@@ -59,7 +57,7 @@ export function getApiBaseUrl(): string {
     // Ignore storage read errors
   }
   const envUrl = (import.meta as unknown as { env?: Record<string, string | undefined> }).env?.VITE_CINEMA_API_URL?.trim();
-  return (envUrl || DEFAULT_REMOTE_API_URL).replace(/\/$/, '');
+  return envUrl ? envUrl.replace(/\/$/, '') : '';
 }
 
 export function setApiBaseUrl(url: string): void {
@@ -72,13 +70,39 @@ export function setApiBaseUrl(url: string): void {
   }
 }
 
+export function hasConfiguredRemoteBackend(): boolean {
+  return !isNativeApp() || Boolean(getApiBaseUrl());
+}
+
 export function resolveApiUrl(pathOrUrl: string): string {
   if (!pathOrUrl.startsWith('/')) return pathOrUrl;
   const base = getApiBaseUrl();
   return base ? `${base}${pathOrUrl}` : pathOrUrl;
 }
 
+function readGuestJson<T>(key: string, fallback: T): T {
+  if (typeof window === 'undefined') return fallback;
+  try {
+    const raw = window.localStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as T) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeGuestJson<T>(key: string, value: T): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // Ignore quota errors
+  }
+}
+
 async function apiFetch<T>(url: string, init: RequestInit = {}): Promise<T> {
+  if (isNativeApp() && !getApiBaseUrl()) {
+    throw new Error('NO_REMOTE_SERVER');
+  }
   const headers = new Headers(init.headers || {});
   if (!headers.has('Content-Type') && init.body) {
     headers.set('Content-Type', 'application/json');
@@ -104,56 +128,38 @@ export interface HomeFeedPayload {
   recentlyWatched: WatchProgressRecord[];
   watchlist: Array<{ contentType: 'movie' | 'series'; contentId: string; createdAt: string }>;
   favorites: Array<{ contentType: 'movie' | 'series'; contentId: string; createdAt: string }>;
+  recommendations?: RecommendationRecord[];
 }
 
-export interface AdminOverviewPayload {
-  stats: {
-    totalUsers: number;
-    activeUsers: number;
-    totalMovies: number;
-    totalSeries: number;
-    totalEpisodes: number;
-    availableSources: number;
-    failedSources: number;
-    totalDownloads: number;
-    storageBytes: number;
+function mergeGuestStateIntoFeed(feed: HomeFeedPayload): HomeFeedPayload {
+  if (inMemoryToken) return feed;
+  const guestProg = readGuestJson<WatchProgressRecord[]>(GUEST_PROGRESS_KEY, []);
+  const guestWatchlist = readGuestJson<Array<{ contentType: 'movie' | 'series'; contentId: string; createdAt: string }>>(
+    GUEST_WATCHLIST_KEY,
+    [],
+  );
+  const guestFavorites = readGuestJson<Array<{ contentType: 'movie' | 'series'; contentId: string; createdAt: string }>>(
+    GUEST_FAVORITES_KEY,
+    [],
+  );
+  return {
+    ...feed,
+    continueWatching: guestProg.filter((p) => !p.completed && p.positionSeconds > 0).slice(0, 12),
+    recentlyWatched: guestProg.slice(0, 12),
+    watchlist: guestWatchlist,
+    favorites: guestFavorites,
   };
-  users: UserProfile[];
-  invitations: InvitationRecord[];
-  adapters: SourceAdapterConfig[];
-  logs: ActivityLogEntry[];
-  movies: MovieItem[];
-  series: SeriesItem[];
-  tmdbConfigured: boolean;
 }
 
 export const cinemaApi = {
-  getBootstrapStatus: () =>
-    apiFetch<{ adminInitialized: boolean; bootstrapSecretRequired: boolean }>('/api/auth/bootstrap-status'),
-
-  bootstrapAdmin: (body: { email: string; displayName: string; password: string; bootstrapSecret?: string }) =>
-    apiFetch<{ token: string; profile: UserProfile }>('/api/auth/bootstrap-admin', {
-      method: 'POST',
-      body: JSON.stringify(body),
-    }),
-
   login: (body: { email: string; password: string }) =>
     apiFetch<{ token: string; profile: UserProfile }>('/api/auth/login', {
       method: 'POST',
       body: JSON.stringify(body),
     }),
 
-  validateInvitation: (token: string) =>
-    apiFetch<{ valid: boolean; role?: string; expiresAt?: string; label?: string | null; reason?: string }>(
-      '/api/auth/invitations/validate',
-      {
-        method: 'POST',
-        body: JSON.stringify({ token }),
-      },
-    ),
-
-  redeemInvitation: (body: { token: string; email: string; displayName: string; password: string }) =>
-    apiFetch<{ token: string; profile: UserProfile }>('/api/auth/invitations/redeem', {
+  register: (body: { username: string; email?: string; password: string }) =>
+    apiFetch<{ token: string; profile: UserProfile }>('/api/auth/register', {
       method: 'POST',
       body: JSON.stringify(body),
     }),
@@ -172,24 +178,58 @@ export const cinemaApi = {
     try {
       const feed = await apiFetch<HomeFeedPayload>('/api/catalog/home');
       await saveCatalogCache('home_feed', feed).catch(() => {});
-      return feed;
+      return mergeGuestStateIntoFeed(feed);
     } catch (err) {
+      if (isNativeApp()) {
+        try {
+          const scraped = await scrapeStandaloneCatalog();
+          if (scraped.movies.length > 0 || scraped.series.length > 0) {
+            const feed: HomeFeedPayload = {
+              featured: scraped.movies[0] || null,
+              movies: scraped.movies,
+              series: scraped.series,
+              continueWatching: [],
+              recentlyWatched: [],
+              watchlist: [],
+              favorites: [],
+              recommendations: [],
+            };
+            await saveCatalogCache('home_feed', feed).catch(() => {});
+            return mergeGuestStateIntoFeed(feed);
+          }
+        } catch {
+          // Fall through to offline cache
+        }
+      }
       const cached = await loadCatalogCache<HomeFeedPayload>('home_feed');
-      if (cached && !navigator.onLine) {
-        return cached;
+      if (cached) {
+        return mergeGuestStateIntoFeed(cached);
       }
       throw err;
     }
   },
 
-  searchCatalog: (params: {
+  refreshScrapedCatalog: (query?: string) =>
+    apiFetch<{ ok: boolean; addedMovies: number; addedSeries: number; sourcesChecked: string[] }>('/api/catalog/scrape', {
+      method: 'POST',
+      body: JSON.stringify({ query }),
+    }),
+
+  searchCatalog: async (params: {
     q?: string;
     type?: string;
     genre?: string;
     year?: string;
     language?: string;
     sort?: string;
-  }) => {
+  }): Promise<{ movies: MovieItem[]; series: SeriesItem[] }> => {
+    if (isNativeApp() && !getApiBaseUrl()) {
+      const scraped = await scrapeStandaloneCatalog(params.q?.trim() || undefined);
+      return {
+        movies: params.type === 'series' ? [] : scraped.movies,
+        series: params.type === 'movie' ? [] : scraped.series,
+      };
+    }
     const sp = new URLSearchParams();
     if (params.q) sp.set('q', params.q);
     if (params.type) sp.set('type', params.type);
@@ -206,12 +246,27 @@ export const cinemaApi = {
   getSeriesDetail: (id: string) =>
     apiFetch<{ series: SeriesItem }>(`/api/catalog/series/${encodeURIComponent(id)}`),
 
+  getRecommendations: () => apiFetch<{ recommendations: RecommendationRecord[] }>('/api/recommendations'),
+
+  getRecommendationByCode: (shareCode: string) =>
+    apiFetch<{ recommendation: RecommendationRecord }>(`/api/recommendations/${encodeURIComponent(shareCode)}`),
+
+  createRecommendation: (body: { contentType: 'movie' | 'series'; contentId: string; note: string }) =>
+    apiFetch<{ recommendation: RecommendationRecord }>('/api/recommendations', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
   authorizePlayback: async (body: {
     contentType: 'movie' | 'episode';
     contentId: string;
     preferredQuality?: string;
     action: 'stream' | 'download';
   }) => {
+    const standalone = authorizeStandalonePlayback(body.contentType, body.contentId);
+    if (standalone && isNativeApp() && !getApiBaseUrl()) {
+      return standalone;
+    }
     const payload = await apiFetch<AuthorizedPlaybackPayload>('/api/playback/authorize', {
       method: 'POST',
       body: JSON.stringify(body),
@@ -234,6 +289,26 @@ export const cinemaApi = {
     completed?: boolean;
     lastPlaybackAt: string;
   }) => {
+    if (!inMemoryToken) {
+      const list = readGuestJson<WatchProgressRecord[]>(GUEST_PROGRESS_KEY, []);
+      const idx = list.findIndex((p) => p.contentType === body.contentType && p.contentId === body.contentId);
+      const record: WatchProgressRecord = {
+        id: idx >= 0 ? list[idx].id : `guest-${body.contentType}-${body.contentId}`,
+        userId: 'guest',
+        contentType: body.contentType,
+        contentId: body.contentId,
+        positionSeconds: body.positionSeconds,
+        durationSeconds: body.durationSeconds,
+        completed: Boolean(body.completed),
+        lastPlaybackAt: body.lastPlaybackAt,
+        lastSyncedAt: new Date().toISOString(),
+      };
+      if (idx >= 0) list[idx] = record;
+      else list.unshift(record);
+      writeGuestJson(GUEST_PROGRESS_KEY, list.slice(0, 40));
+      return { accepted: true, reason: 'Saved locally', progress: record };
+    }
+
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
       await enqueueOfflineProgress({
         contentType: body.contentType,
@@ -267,7 +342,7 @@ export const cinemaApi = {
   },
 
   flushOfflineProgress: async () => {
-    if (typeof navigator !== 'undefined' && !navigator.onLine) return 0;
+    if (!inMemoryToken || (typeof navigator !== 'undefined' && !navigator.onLine)) return 0;
     const queued = await listQueuedOfflineProgress();
     let synced = 0;
     for (const item of queued) {
@@ -292,17 +367,43 @@ export const cinemaApi = {
     return synced;
   },
 
-  toggleWatchlist: (contentType: 'movie' | 'series', contentId: string) =>
-    apiFetch<{ saved: boolean }>('/api/watchlist/toggle', {
+  toggleWatchlist: async (contentType: 'movie' | 'series', contentId: string) => {
+    if (!inMemoryToken) {
+      const list = readGuestJson<Array<{ contentType: 'movie' | 'series'; contentId: string; createdAt: string }>>(
+        GUEST_WATCHLIST_KEY,
+        [],
+      );
+      const exists = list.some((w) => w.contentType === contentType && w.contentId === contentId);
+      const next = exists
+        ? list.filter((w) => !(w.contentType === contentType && w.contentId === contentId))
+        : [{ contentType, contentId, createdAt: new Date().toISOString() }, ...list];
+      writeGuestJson(GUEST_WATCHLIST_KEY, next);
+      return { saved: !exists };
+    }
+    return apiFetch<{ saved: boolean }>('/api/watchlist/toggle', {
       method: 'POST',
       body: JSON.stringify({ contentType, contentId }),
-    }),
+    });
+  },
 
-  toggleFavorite: (contentType: 'movie' | 'series', contentId: string) =>
-    apiFetch<{ favorited: boolean }>('/api/favorites/toggle', {
+  toggleFavorite: async (contentType: 'movie' | 'series', contentId: string) => {
+    if (!inMemoryToken) {
+      const list = readGuestJson<Array<{ contentType: 'movie' | 'series'; contentId: string; createdAt: string }>>(
+        GUEST_FAVORITES_KEY,
+        [],
+      );
+      const exists = list.some((w) => w.contentType === contentType && w.contentId === contentId);
+      const next = exists
+        ? list.filter((w) => !(w.contentType === contentType && w.contentId === contentId))
+        : [{ contentType, contentId, createdAt: new Date().toISOString() }, ...list];
+      writeGuestJson(GUEST_FAVORITES_KEY, next);
+      return { favorited: !exists };
+    }
+    return apiFetch<{ favorited: boolean }>('/api/favorites/toggle', {
       method: 'POST',
       body: JSON.stringify({ contentType, contentId }),
-    }),
+    });
+  },
 
   getDownloads: () => apiFetch<{ downloads: DownloadRecord[] }>('/api/downloads'),
 
@@ -317,119 +418,17 @@ export const cinemaApi = {
     bytesDownloaded: number;
     totalBytes: number;
     errorMessage?: string | null;
-  }) =>
-    apiFetch<{ download: DownloadRecord }>('/api/downloads/records', {
+  }) => {
+    if (!inMemoryToken) return Promise.resolve({ download: null as unknown as DownloadRecord });
+    return apiFetch<{ download: DownloadRecord }>('/api/downloads/records', {
       method: 'POST',
       body: JSON.stringify(body),
-    }),
+    });
+  },
 
   updatePreferences: (patch: Partial<Omit<UserPreferences, 'userId'>>) =>
     apiFetch<{ preferences: UserPreferences }>('/api/preferences', {
       method: 'PATCH',
       body: JSON.stringify(patch),
     }),
-
-  // Admin APIs
-  getAdminOverview: () => apiFetch<AdminOverviewPayload>('/api/admin/overview'),
-
-  createInvitation: (body: { label?: string; role: 'admin' | 'member'; maxUses: number; expiresInHours: number }) =>
-    apiFetch<{ invitation: InvitationRecord; rawToken: string }>('/api/admin/invitations', {
-      method: 'POST',
-      body: JSON.stringify(body),
-    }),
-
-  revokeInvitation: (id: string) =>
-    apiFetch<{ invitation: InvitationRecord }>(`/api/admin/invitations/${encodeURIComponent(id)}/revoke`, {
-      method: 'PATCH',
-    }),
-
-  updateUserStatus: (id: string, status: 'active' | 'suspended') =>
-    apiFetch<{ user: UserProfile }>(`/api/admin/users/${encodeURIComponent(id)}/status`, {
-      method: 'PATCH',
-      body: JSON.stringify({ status }),
-    }),
-
-  createMovie: (body: Record<string, unknown>) =>
-    apiFetch<{ movie: MovieItem }>('/api/admin/movies', {
-      method: 'POST',
-      body: JSON.stringify(body),
-    }),
-
-  updateMovie: (id: string, patch: Record<string, unknown>) =>
-    apiFetch<{ movie: MovieItem }>(`/api/admin/movies/${encodeURIComponent(id)}`, {
-      method: 'PATCH',
-      body: JSON.stringify(patch),
-    }),
-
-  deleteMovie: (id: string) =>
-    apiFetch<{ ok: boolean }>(`/api/admin/movies/${encodeURIComponent(id)}`, {
-      method: 'DELETE',
-    }),
-
-  createSeries: (body: Record<string, unknown>) =>
-    apiFetch<{ series: SeriesItem }>('/api/admin/series', {
-      method: 'POST',
-      body: JSON.stringify(body),
-    }),
-
-  deleteSeries: (id: string) =>
-    apiFetch<{ ok: boolean }>(`/api/admin/series/${encodeURIComponent(id)}`, {
-      method: 'DELETE',
-    }),
-
-  addSeason: (seriesId: string, body: { seasonNumber: number; title: string; overview?: string }) =>
-    apiFetch<{ season: SeasonItem }>(`/api/admin/series/${encodeURIComponent(seriesId)}/seasons`, {
-      method: 'POST',
-      body: JSON.stringify(body),
-    }),
-
-  addEpisode: (seasonId: string, body: Record<string, unknown>) =>
-    apiFetch<{ episode: EpisodeItem }>(`/api/admin/seasons/${encodeURIComponent(seasonId)}/episodes`, {
-      method: 'POST',
-      body: JSON.stringify(body),
-    }),
-
-  getContentSources: (contentType: 'movie' | 'episode', contentId: string) =>
-    apiFetch<{ sources: MediaSource[]; subtitles: SubtitleTrack[] }>(
-      `/api/admin/sources?contentType=${encodeURIComponent(contentType)}&contentId=${encodeURIComponent(contentId)}`,
-    ),
-
-  addMediaSource: (body: Record<string, unknown>) =>
-    apiFetch<{ source: MediaSource }>('/api/admin/sources', {
-      method: 'POST',
-      body: JSON.stringify(body),
-    }),
-
-  deleteMediaSource: (id: string) =>
-    apiFetch<{ ok: boolean }>(`/api/admin/sources/${encodeURIComponent(id)}`, {
-      method: 'DELETE',
-    }),
-
-  addSubtitle: (body: Record<string, unknown>) =>
-    apiFetch<{ subtitle: SubtitleTrack }>('/api/admin/subtitles', {
-      method: 'POST',
-      body: JSON.stringify(body),
-    }),
-
-  toggleAdapter: (id: string, isEnabled: boolean) =>
-    apiFetch<{ adapter: SourceAdapterConfig }>(`/api/admin/adapters/${encodeURIComponent(id)}`, {
-      method: 'PATCH',
-      body: JSON.stringify({ isEnabled }),
-    }),
-
-  runSourceHealthCheck: () =>
-    apiFetch<{ checkedSources: number; healthy: number; unavailable: number }>(
-      '/api/admin/sources/health-check',
-      { method: 'POST' },
-    ),
-
-  searchTmdb: (q: string, type: 'movie' | 'tv' = 'movie') =>
-    apiFetch<{ configured: boolean; results: Array<Record<string, unknown>>; attribution: string; error?: string }>(
-      `/api/admin/tmdb/search?q=${encodeURIComponent(q)}&type=${type}`,
-    ),
-
-  searchFreeCatalog: (q: string, type: 'movie' | 'tv' = 'movie') =>
-    apiFetch<{ results: Array<Record<string, unknown>>; attribution: string; error?: string }>(
-      `/api/admin/free-catalog/search?q=${encodeURIComponent(q)}&type=${type}`,
-    ),
 };

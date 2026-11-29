@@ -15,6 +15,7 @@ import { isSupabaseConfigured } from '../packages/database/src/supabase-adapter.
 import type { AuthorizedPlaybackPayload, UserProfile } from '../packages/shared/src/types.ts';
 import { selectAuthorizedSource } from '../services/ingestion/src/validator.ts';
 import { searchFreePublicDomainMovies, searchFreeTvMetadata } from '../services/metadata/src/free-sources.ts';
+import { syncScrapedCatalog } from '../services/metadata/src/multi-scraper.ts';
 import { isTmdbConfigured, searchTmdbMetadata } from '../services/metadata/src/tmdb.ts';
 
 interface AuthenticatedRequest extends Request {
@@ -108,10 +109,12 @@ export function createCinemaApp(db: CinemaDatabase) {
       .map((s) => s.trim())
       .filter(Boolean);
     const appUrl = process.env.APP_URL?.trim();
+    const vercelUrl = process.env.VERCEL_URL?.trim() ? `https://${process.env.VERCEL_URL.trim()}` : '';
     const hostOrigin = req.headers.host ? `${req.protocol}://${req.headers.host}` : '';
     const allowlist = new Set(
       [
         appUrl,
+        vercelUrl,
         hostOrigin,
         'http://localhost:3000',
         'https://localhost',
@@ -121,7 +124,7 @@ export function createCinemaApp(db: CinemaDatabase) {
       ].filter(Boolean),
     );
 
-    if (origin && allowlist.has(origin)) {
+    if (origin && (allowlist.has(origin) || origin.endsWith('.vercel.app'))) {
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Vary', 'Origin');
       res.setHeader('Access-Control-Allow-Credentials', 'true');
@@ -137,6 +140,22 @@ export function createCinemaApp(db: CinemaDatabase) {
   app.use(express.json({ limit: '1mb' }));
 
   const authRateLimit = createRateLimiter(60_000, 30);
+  const scrapeRateLimit = createRateLimiter(60_000, 20);
+  let activeScrapePromise: Promise<unknown> | null = null;
+
+  const resolveOptionalUser = (req: AuthenticatedRequest): UserProfile | undefined => {
+    const authHeader = req.headers.authorization;
+    const token = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
+    if (!token) return undefined;
+    const payload = verifySessionToken(token);
+    if (!payload) return undefined;
+    const profile = db.getProfileById(payload.sub);
+    if (!profile || profile.status !== 'active' || profile.sessionVersion !== payload.sv) {
+      return undefined;
+    }
+    req.user = profile;
+    return profile;
+  };
 
   const requireAuth = (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
     const authHeader = req.headers.authorization;
@@ -223,14 +242,16 @@ export function createCinemaApp(db: CinemaDatabase) {
 
   app.post('/api/auth/login', authRateLimit, async (req, res) => {
     const schema = z.object({
-      email: z.string().trim().min(1).max(200),
+      email: z.string().trim().min(1).max(200).optional(),
+      identifier: z.string().trim().min(1).max(200).optional(),
       password: z.string().min(1).max(128),
     });
     const parsed = schema.safeParse(req.body);
-    if (!parsed.success) {
+    const loginId = parsed.success ? parsed.data.identifier || parsed.data.email || '' : '';
+    if (!parsed.success || !loginId) {
       return res.status(400).json({ error: 'Valid username/email and password are required.' });
     }
-    const { profile, reason } = await db.authenticateUser(parsed.data.email, parsed.data.password);
+    const { profile, reason } = await db.authenticateUser(loginId, parsed.data.password);
     if (!profile) {
       return res.status(401).json({ error: reason || 'Invalid credentials.' });
     }
@@ -243,11 +264,35 @@ export function createCinemaApp(db: CinemaDatabase) {
     res.json({ token, profile });
   });
 
-  // Explicitly block public self-registration
-  app.post('/api/auth/register', (_req, res) => {
-    res.status(403).json({
-      error: 'Public registration is disabled. CINEMA requires an administrator invitation.',
+  // Open member self-registration (always creates role='member', never admin)
+  app.post('/api/auth/register', authRateLimit, async (req, res) => {
+    const schema = z.object({
+      username: z.string().trim().min(2).max(60),
+      email: z.string().trim().email().max(200).optional().or(z.literal('')),
+      password: z.string().min(6).max(128),
     });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({
+        error: 'Username (min 2 chars) and password (min 6 chars) are required.',
+      });
+    }
+    try {
+      const profile = await db.registerMember(
+        parsed.data.username,
+        parsed.data.password,
+        parsed.data.email || undefined,
+      );
+      const token = signSessionToken({
+        sub: profile.id,
+        email: profile.email,
+        role: profile.role,
+        sv: profile.sessionVersion,
+      });
+      res.status(201).json({ token, profile });
+    } catch (err) {
+      res.status(409).json({ error: err instanceof Error ? err.message : 'Unable to create account.' });
+    }
   });
 
   app.post('/api/auth/invitations/validate', authRateLimit, (req, res) => {
@@ -325,16 +370,35 @@ export function createCinemaApp(db: CinemaDatabase) {
     res.json({ ok: true, token });
   });
 
-  // ---------------- CATALOGUE & DISCOVERY ----------------
-  app.get('/api/catalog/home', requireAuth, (req: AuthenticatedRequest, res) => {
-    const userId = req.user!.id;
+  // ---------------- CATALOGUE, MULTI-SITE SCRAPER & DISCOVERY ----------------
+  app.get('/api/catalog/home', async (req: AuthenticatedRequest, res) => {
+    const user = resolveOptionalUser(req);
+
+    // On live web/Vercel cold starts (non-test), populate multi-site scraped catalog if empty
+    if (!db.hasScrapedContent() && process.env.NODE_ENV !== 'test' && !process.env.VITEST) {
+      if (!activeScrapePromise) {
+        activeScrapePromise = syncScrapedCatalog(db, undefined, 4).finally(() => {
+          activeScrapePromise = null;
+        });
+      }
+      await Promise.race([
+        activeScrapePromise,
+        new Promise((resolve) => setTimeout(resolve, 4000)),
+      ]).catch(() => {});
+    }
+
     const movies = db.listMovies(false);
     const series = db.listSeries(false);
-    const progress = db.getUserWatchProgress(userId);
-    const watchlist = db.getWatchlist(userId);
-    const favorites = db.getFavorites(userId);
+    const progress = user ? db.getUserWatchProgress(user.id) : [];
+    const watchlist = user ? db.getWatchlist(user.id) : [];
+    const favorites = user ? db.getFavorites(user.id) : [];
+    const recommendations = db.listRecommendations(16);
 
-    const featured = movies.find((m) => m.isFeatured) || movies[0] || null;
+    const featured =
+      movies.find((m) => !m.isTestFixture && m.availability.playable) ||
+      movies.find((m) => m.isFeatured) ||
+      movies[0] ||
+      null;
     const continueWatching = progress
       .filter((p) => !p.completed && p.positionSeconds > 0)
       .slice(0, 12);
@@ -347,10 +411,24 @@ export function createCinemaApp(db: CinemaDatabase) {
       recentlyWatched: progress.slice(0, 12),
       watchlist,
       favorites,
+      recommendations,
     });
   });
 
-  app.get('/api/catalog/search', requireAuth, (req, res) => {
+  app.post('/api/catalog/scrape', scrapeRateLimit, async (req, res) => {
+    const q = typeof req.body?.query === 'string' ? req.body.query.trim() : undefined;
+    try {
+      const summary = await syncScrapedCatalog(db, q || undefined, 4);
+      res.json({ ok: true, ...summary });
+    } catch (err) {
+      res.status(502).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to scrape open media sources.',
+      });
+    }
+  });
+
+  app.get('/api/catalog/search', async (req, res) => {
     const q = typeof req.query.q === 'string' ? req.query.q : '';
     const type =
       req.query.type === 'movie' || req.query.type === 'series' || req.query.type === 'all'
@@ -365,6 +443,14 @@ export function createCinemaApp(db: CinemaDatabase) {
         ? req.query.sort
         : 'relevance';
 
+    // Trigger live multi-site scraping for search queries outside test mode
+    if (q.trim().length >= 2 && process.env.NODE_ENV !== 'test' && !process.env.VITEST) {
+      await Promise.race([
+        syncScrapedCatalog(db, q.trim(), 3),
+        new Promise((resolve) => setTimeout(resolve, 4000)),
+      ]).catch(() => {});
+    }
+
     const results = db.searchCatalog({
       q,
       type,
@@ -376,25 +462,70 @@ export function createCinemaApp(db: CinemaDatabase) {
     res.json(results);
   });
 
-  app.get('/api/catalog/movies/:id', requireAuth, (req, res) => {
+  app.get('/api/catalog/movies/:id', (req: AuthenticatedRequest, res) => {
+    const user = resolveOptionalUser(req);
     const movie = db.getMovieById(String(req.params.id));
-    if (!movie || (!movie.isPublished && (req as AuthenticatedRequest).user?.role !== 'admin')) {
+    if (!movie || (!movie.isPublished && user?.role !== 'admin')) {
       return res.status(404).json({ error: 'Movie not found.' });
     }
     const subtitles = db.getSubtitlesForContent('movie', movie.id);
     res.json({ movie, subtitles });
   });
 
-  app.get('/api/catalog/series/:id', requireAuth, (req, res) => {
+  app.get('/api/catalog/series/:id', (req: AuthenticatedRequest, res) => {
+    const user = resolveOptionalUser(req);
     const series = db.getSeriesById(String(req.params.id));
-    if (!series || (!series.isPublished && (req as AuthenticatedRequest).user?.role !== 'admin')) {
+    if (!series || (!series.isPublished && user?.role !== 'admin')) {
       return res.status(404).json({ error: 'Series not found.' });
     }
     res.json({ series });
   });
 
+  // ---------------- RECOMMENDATIONS ----------------
+  app.get('/api/recommendations', (_req, res) => {
+    res.json({ recommendations: db.listRecommendations(20) });
+  });
+
+  app.get('/api/recommendations/:shareCode', (req, res) => {
+    const rec = db.getRecommendationByShareCode(String(req.params.shareCode));
+    if (!rec) return res.status(404).json({ error: 'Shared recommendation not found.' });
+    res.json({ recommendation: rec });
+  });
+
+  app.post('/api/recommendations', requireAuth, (req: AuthenticatedRequest, res) => {
+    const schema = z.object({
+      contentType: z.enum(['movie', 'series']),
+      contentId: z.string().min(1),
+      note: z.string().trim().min(1).max(400),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Please include a recommendation note.' });
+    }
+    const target =
+      parsed.data.contentType === 'movie'
+        ? db.getMovieById(parsed.data.contentId)
+        : db.getSeriesById(parsed.data.contentId);
+    if (!target) {
+      return res.status(404).json({ error: 'Title not found.' });
+    }
+    const recommendation = db.createRecommendation({
+      userId: req.user!.id,
+      authorName: req.user!.displayName,
+      contentType: parsed.data.contentType,
+      contentId: parsed.data.contentId,
+      title: target.title,
+      posterUrl: target.posterUrl,
+      note: parsed.data.note,
+    });
+    res.status(201).json({ recommendation });
+  });
+
   // ---------------- PLAYBACK & DOWNLOAD AUTHORIZATION ----------------
-  app.post('/api/playback/authorize', requireAuth, (req: AuthenticatedRequest, res) => {
+  app.post('/api/playback/authorize', (req: AuthenticatedRequest, res) => {
+    const user = resolveOptionalUser(req);
+    const actorId = user?.id || 'guest';
+
     const schema = z.object({
       contentType: z.enum(['movie', 'episode']),
       contentId: z.string().min(1),
@@ -419,7 +550,7 @@ export function createCinemaApp(db: CinemaDatabase) {
     }
 
     const { source, asset } = selection.selected;
-    const { token, expiresAt } = signMediaAccessToken(asset.id, req.user!.id, action, 900);
+    const { token, expiresAt } = signMediaAccessToken(asset.id, actorId, action, 900);
     const isLocalFixture = asset.storageKeyOrUrl.startsWith('local://fixtures/media/');
     const streamUrl = isLocalFixture
       ? `/api/media-stream/${encodeURIComponent(asset.id)}?token=${encodeURIComponent(token)}`
@@ -450,10 +581,12 @@ export function createCinemaApp(db: CinemaDatabase) {
       expiresAt,
     };
 
-    db.logActivity(req.user!.id, `media.authorize_${action}`, contentType, contentId, {
-      assetId: asset.id,
-      format: asset.format,
-    });
+    if (user) {
+      db.logActivity(user.id, `media.authorize_${action}`, contentType, contentId, {
+        assetId: asset.id,
+        format: asset.format,
+      });
+    }
 
     res.json(payload);
   });
@@ -466,9 +599,11 @@ export function createCinemaApp(db: CinemaDatabase) {
     if (!payload || payload.assetId !== String(req.params.assetId)) {
       return res.status(403).json({ error: 'Invalid or expired media authorization token.' });
     }
-    const profile = db.getProfileById(payload.userId);
-    if (!profile || profile.status !== 'active') {
-      return res.status(403).json({ error: 'Account inactive.' });
+    if (payload.userId !== 'guest') {
+      const profile = db.getProfileById(payload.userId);
+      if (!profile || profile.status !== 'active') {
+        return res.status(403).json({ error: 'Account inactive.' });
+      }
     }
     const asset = db.getAssetById(payload.assetId);
     if (!asset) {
