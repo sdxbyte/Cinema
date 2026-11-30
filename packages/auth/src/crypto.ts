@@ -4,11 +4,11 @@ import type { UserRole } from '../../shared/src/types.ts';
 const EPHEMERAL_FALLBACK_SECRET = crypto.randomBytes(32).toString('hex');
 
 function getSessionSecret(): string {
-  return process.env.MEDIA_SIGNING_SECRET || process.env.ADMIN_BOOTSTRAP_SECRET || EPHEMERAL_FALLBACK_SECRET;
+  return EPHEMERAL_FALLBACK_SECRET;
 }
 
 export function getMediaSigningSecret(): string {
-  return process.env.MEDIA_SIGNING_SECRET || EPHEMERAL_FALLBACK_SECRET;
+  return EPHEMERAL_FALLBACK_SECRET;
 }
 
 export function hashPasswordSync(password: string): string {

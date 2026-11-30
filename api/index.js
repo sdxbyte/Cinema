@@ -8,10 +8,10 @@ import { DatabaseSync } from "node:sqlite";
 import crypto from "node:crypto";
 var EPHEMERAL_FALLBACK_SECRET = crypto.randomBytes(32).toString("hex");
 function getSessionSecret() {
-  return process.env.MEDIA_SIGNING_SECRET || process.env.ADMIN_BOOTSTRAP_SECRET || EPHEMERAL_FALLBACK_SECRET;
+  return EPHEMERAL_FALLBACK_SECRET;
 }
 function getMediaSigningSecret() {
-  return process.env.MEDIA_SIGNING_SECRET || EPHEMERAL_FALLBACK_SECRET;
+  return EPHEMERAL_FALLBACK_SECRET;
 }
 function hashPasswordSync(password) {
   const salt = crypto.randomBytes(16).toString("hex");
@@ -3830,6 +3830,1078 @@ var SCRAPED_SEED = {
       "durationSeconds": 150,
       "subtitleUrl": null,
       "attributionText": "PeerTube (video.blender.org) Open Stream"
+    },
+    {
+      "externalRef": "ar-exa:AStarIsBorn1937FullHDMovie",
+      "sourceSite": "Agent-Reach Exa",
+      "title": "A Star Is Born (1937) high quality print : William A. Wellman",
+      "overview": "Highlights: ## Video Item Preview # A Star Is Born (1937) high quality print by : William A. Wellman Publication date : 1937-04-27 Usage : Public Domain Mark 1.0 Topics : Janet Gaynor, Fredric March Language : English Item Size : 2.3G When a young actress (Janet Gaynor) arrives in Hollywood with hopes of stardom, a chance encounter places her under the wing of older actor Norman Maine (Fredric March). Adopting the stage name Vicki Lester, she co-stars with Norman in a major motion picture, but h",
+      "releaseYear": null,
+      "runtimeMinutes": 111,
+      "language": "en",
+      "posterUrl": "https://archive.org/services/img/AStarIsBorn1937FullHDMovie",
+      "backdropUrl": "https://archive.org/services/img/AStarIsBorn1937FullHDMovie",
+      "rating": 7.5,
+      "genres": [
+        "Drama"
+      ],
+      "streamUrl": "https://dn720203.ca.archive.org/0/items/AStarIsBorn1937FullHDMovie/A%20Star%20Is%20Born%20(1937)%20Full%20HD%20Movie.mp4",
+      "format": "mp4",
+      "qualityLabel": "720p",
+      "fileSizeBytes": 689843769,
+      "durationSeconds": 6658,
+      "subtitleUrl": null,
+      "attributionText": "Agent-Reach Exa / Internet Archive (Public Domain)"
+    },
+    {
+      "externalRef": "ar-exa:cnmps",
+      "sourceSite": "Agent-Reach Exa",
+      "title": "Cinema",
+      "overview": "Highlights: ## Video Item Preview # Cinema Topics : cinema, collection, films, film, movie, movies, archive Item Size : 119.2G \u{1F4E5} Downloads: https://archive.org/download/cnmps \u{1F4AC} English subtitles are available in the player by clicking CC. Some of the films have higher quality MKV files in the directory (link above). \u2666\uFE0F Latest additions: \u2666\uFE0F - Barry Lyndon (1975) - Sorcerer (1977) - The Great Gatsby (1974) Earlier: - Becket (1964) - Broken Lance (1954) - War and Peace (1965-67) - Kolberg (1945) ",
+      "releaseYear": null,
+      "runtimeMinutes": 136,
+      "language": "en",
+      "posterUrl": "https://archive.org/services/img/cnmps",
+      "backdropUrl": "https://archive.org/services/img/cnmps",
+      "rating": 7.5,
+      "genres": [
+        "Drama"
+      ],
+      "streamUrl": "https://dn800309.us.archive.org/0/items/cnmps/Alexander%20the%20Great%20(1956).mp4",
+      "format": "mp4",
+      "qualityLabel": "720p",
+      "fileSizeBytes": 1741276125,
+      "durationSeconds": 8152,
+      "subtitleUrl": null,
+      "attributionText": "Agent-Reach Exa / Internet Archive (Public Domain)"
+    },
+    {
+      "externalRef": "ar-exa:AbrahamLincoln1930FullMovie",
+      "sourceSite": "Agent-Reach Exa",
+      "title": "Abraham Lincoln (1930) restored version : D.W. Griffith",
+      "overview": "Highlights: ## Video Item Preview # Abraham Lincoln (1930) restored version by : D.W. Griffith Publication date : 1930-08-25 Usage : Public Domain Mark 1.0 Topics : Abraham Lincoln, D.W. Griffith, history, biography, president, Civil War Language : English Item Size : 2.4G The 16th U.S. president (Walter Huston) is portrayed as a lawyer, orator, husband and Civil War commander. Abraham Lincoln (1930) - Full Movie.ogv download 415.6M AbrahamLincoln.mp4 download",
+      "releaseYear": null,
+      "runtimeMinutes": 94,
+      "language": "en",
+      "posterUrl": "https://archive.org/services/img/AbrahamLincoln1930FullMovie",
+      "backdropUrl": "https://archive.org/services/img/AbrahamLincoln1930FullMovie",
+      "rating": 7.5,
+      "genres": [
+        "Documentary"
+      ],
+      "streamUrl": "https://dn711108.ca.archive.org/0/items/AbrahamLincoln1930FullMovie/Abraham%20Lincoln%20(1930)%20-%20Full%20Movie.mp4",
+      "format": "mp4",
+      "qualityLabel": "720p",
+      "fileSizeBytes": 583330478,
+      "durationSeconds": 5620,
+      "subtitleUrl": null,
+      "attributionText": "Agent-Reach Exa / Internet Archive (Public Domain)"
+    },
+    {
+      "externalRef": "ar-exa:LittleLordFauntleroy1936JohnCromwellfullMovieHD",
+      "sourceSite": "Agent-Reach Exa",
+      "title": "Little Lord Fauntleroy (1936) HD quality print",
+      "overview": "Highlights: # Little Lord Fauntleroy (1936) HD quality print by John Cromwell Publication date 1936-03-06 Usage Public Domain Mark 1.0 Topics drama, classic, family movie Language English Item Size 2.4G Young Ceddie (Freddie Bartholomew) lives with his American mother. His long-dead father was a British earl disowned by his grandfather, the Earl of Dorincourt (C. Aubrey Smith), who disapproved of all Americans. With his sons dead, the earl decides to recognize Ceddie as his heir. The stern and i",
+      "releaseYear": null,
+      "runtimeMinutes": 102,
+      "language": "en",
+      "posterUrl": "https://archive.org/services/img/LittleLordFauntleroy1936JohnCromwellfullMovieHD",
+      "backdropUrl": "https://archive.org/services/img/LittleLordFauntleroy1936JohnCromwellfullMovieHD",
+      "rating": 7.5,
+      "genres": [
+        "Drama"
+      ],
+      "streamUrl": "https://dn710300.ca.archive.org/0/items/LittleLordFauntleroy1936JohnCromwellfullMovieHD/Little%20Lord%20Fauntleroy%20(1936)%20-%20John%20Cromwell%20(full%20movie%20HD).mp4",
+      "format": "mp4",
+      "qualityLabel": "720p",
+      "fileSizeBytes": 632947810,
+      "durationSeconds": 6095,
+      "subtitleUrl": null,
+      "attributionText": "Agent-Reach Exa / Internet Archive (Public Domain)"
+    },
+    {
+      "externalRef": "ar-exa:the.-hunchback.of.-notre.-dame.-1923",
+      "sourceSite": "Agent-Reach Exa",
+      "title": "The Hunchback of Notre Dame (1923) : Wallace Worsley, Edward T. Lowe, Jr, Perley Poore Sheehan",
+      "overview": "Highlights: The Hunchback of Notre Dame (1923) : Wallace Worsley, Edward T. Lowe, Jr, Perley Poore Sheehan : Free Download, Borrow, and Streaming : Internet Archive by : Wallace Worsley, Edward T. Lowe, Jr, Perley Poore Sheehan Publication date : 1923-09-02 Usage : Public Domain Mark 1.0 Topics : Film, Silent, Romance, Drama, Tragedy Language : English Item Size : 8.1G I've been researching newly public domain films from 1929 and earlier, so I'm uploading the best possible copies that I can find",
+      "releaseYear": null,
+      "runtimeMinutes": 101,
+      "language": "en",
+      "posterUrl": "https://archive.org/services/img/the.-hunchback.of.-notre.-dame.-1923",
+      "backdropUrl": "https://archive.org/services/img/the.-hunchback.of.-notre.-dame.-1923",
+      "rating": 7.5,
+      "genres": [
+        "Drama"
+      ],
+      "streamUrl": "https://dn711508.ca.archive.org/0/items/the.-hunchback.of.-notre.-dame.-1923/The.Hunchback.of.Notre.Dame.1923.RM4k.Kino.Lorber.1080p.BluRay.x265.hevc.10bit.AAC.2.0.commentary-HeVK.mp4",
+      "format": "mp4",
+      "qualityLabel": "720p",
+      "fileSizeBytes": 607392397,
+      "durationSeconds": 6039,
+      "subtitleUrl": null,
+      "attributionText": "Agent-Reach Exa / Internet Archive (Public Domain)"
+    },
+    {
+      "externalRef": "ar-exa:laura-1944-nr",
+      "sourceSite": "Agent-Reach Exa",
+      "title": "Film-Noir",
+      "overview": "Highlights: Film-Noir : Free Download, Borrow, and Streaming : Internet Archive Film-Noir Classics from the 40's & 50's. Gilda (1946)(NR).ia.mp4 download 878.6M Kiss Of Death (1947)(NR).ia.mp4 download Laura (1944)(NR).ia.mp4 download 899.4M Mildred Pierce (1945)(NR).ia.mp4 download 744.4M Night Of The Hunter, The (1955)(NR).ia.mp4 download 562.5M Notorious (1946)(NR).ia.mp4 download 598.1M Shadow of a Doubt (1943)(NR).ia.mp4 download Suspect, The (1944)(NR).ia.mp4 download Touch Of Evil (1958) ",
+      "releaseYear": null,
+      "runtimeMinutes": 89,
+      "language": "en",
+      "posterUrl": "https://archive.org/services/img/laura-1944-nr",
+      "backdropUrl": "https://archive.org/services/img/laura-1944-nr",
+      "rating": 7.5,
+      "genres": [
+        "Thriller",
+        "Drama"
+      ],
+      "streamUrl": "https://dn710202.ca.archive.org/0/items/laura-1944-nr/Big%20Heat%2C%20The%20(1953)(NR).mp4",
+      "format": "mp4",
+      "qualityLabel": "720p",
+      "fileSizeBytes": 1627981988,
+      "durationSeconds": 5361,
+      "subtitleUrl": null,
+      "attributionText": "Agent-Reach Exa / Internet Archive (Public Domain)"
+    },
+    {
+      "externalRef": "ar-jina:Lbines-RetroVisionTheaterPresentsAMatterOfLifeAndDeath502",
+      "sourceSite": "Agent-Reach Jina",
+      "title": "Lbines RetroVisionTheaterPresentsAMatterOfLifeAndDeath502",
+      "overview": "Public-domain film archived at Internet Archive.",
+      "releaseYear": null,
+      "runtimeMinutes": 105,
+      "language": "en",
+      "posterUrl": "https://archive.org/services/img/Lbines-RetroVisionTheaterPresentsAMatterOfLifeAndDeath502",
+      "backdropUrl": "https://archive.org/services/img/Lbines-RetroVisionTheaterPresentsAMatterOfLifeAndDeath502",
+      "rating": 7.5,
+      "genres": [
+        "Drama"
+      ],
+      "streamUrl": "https://dn600309.us.archive.org/0/items/Lbines-RetroVisionTheaterPresentsAMatterOfLifeAndDeath502/Lbines-RetroVisionTheaterPresentsAMatterOfLifeAndDeath502_512kb.mp4",
+      "format": "mp4",
+      "qualityLabel": "720p",
+      "fileSizeBytes": 453644865,
+      "durationSeconds": 6286,
+      "subtitleUrl": null,
+      "attributionText": "Agent-Reach Jina Reader / Public Domain Film Directory"
+    },
+    {
+      "externalRef": "ar-jina:angel_on_my_shoulder",
+      "sourceSite": "Agent-Reach Jina",
+      "title": "angel on my shoulder",
+      "overview": "Public-domain film archived at Internet Archive.",
+      "releaseYear": null,
+      "runtimeMinutes": 101,
+      "language": "en",
+      "posterUrl": "https://archive.org/services/img/angel_on_my_shoulder",
+      "backdropUrl": "https://archive.org/services/img/angel_on_my_shoulder",
+      "rating": 7.5,
+      "genres": [
+        "Drama"
+      ],
+      "streamUrl": "https://dn720006.ca.archive.org/0/items/angel_on_my_shoulder/angel_on_my_shoulder.mp4",
+      "format": "mp4",
+      "qualityLabel": "720p",
+      "fileSizeBytes": 633418199,
+      "durationSeconds": 6081,
+      "subtitleUrl": null,
+      "attributionText": "Agent-Reach Jina Reader / Public Domain Film Directory"
+    },
+    {
+      "externalRef": "ar-jina:BeckySharp1935",
+      "sourceSite": "Agent-Reach Jina",
+      "title": "BeckySharp1935",
+      "overview": "Public-domain film archived at Internet Archive.",
+      "releaseYear": null,
+      "runtimeMinutes": 83,
+      "language": "en",
+      "posterUrl": "https://archive.org/services/img/BeckySharp1935",
+      "backdropUrl": "https://archive.org/services/img/BeckySharp1935",
+      "rating": 7.5,
+      "genres": [
+        "Drama"
+      ],
+      "streamUrl": "https://dn710905.ca.archive.org/0/items/BeckySharp1935/BeckySharp1935.mp4",
+      "format": "mp4",
+      "qualityLabel": "720p",
+      "fileSizeBytes": 519030692,
+      "durationSeconds": 5004,
+      "subtitleUrl": null,
+      "attributionText": "Agent-Reach Jina Reader / Public Domain Film Directory"
+    },
+    {
+      "externalRef": "ar-jina:CaptainKidd_",
+      "sourceSite": "Agent-Reach Jina",
+      "title": "CaptainKidd ",
+      "overview": "Public-domain film archived at Internet Archive.",
+      "releaseYear": null,
+      "runtimeMinutes": 89,
+      "language": "en",
+      "posterUrl": "https://archive.org/services/img/CaptainKidd_",
+      "backdropUrl": "https://archive.org/services/img/CaptainKidd_",
+      "rating": 7.5,
+      "genres": [
+        "Drama"
+      ],
+      "streamUrl": "https://dn710603.ca.archive.org/0/items/CaptainKidd_/CaptainKidd.mp4",
+      "format": "mp4",
+      "qualityLabel": "720p",
+      "fileSizeBytes": 553819773,
+      "durationSeconds": 5321,
+      "subtitleUrl": null,
+      "attributionText": "Agent-Reach Jina Reader / Public Domain Film Directory"
+    },
+    {
+      "externalRef": "ar-jina:cold_sweat.avi",
+      "sourceSite": "Agent-Reach Jina",
+      "title": "cold sweat.avi",
+      "overview": "Public-domain film archived at Internet Archive.",
+      "releaseYear": null,
+      "runtimeMinutes": 93,
+      "language": "en",
+      "posterUrl": "https://archive.org/services/img/cold_sweat.avi",
+      "backdropUrl": "https://archive.org/services/img/cold_sweat.avi",
+      "rating": 7.5,
+      "genres": [
+        "Drama"
+      ],
+      "streamUrl": "https://dn800305.us.archive.org/0/items/cold_sweat.avi/Cold_Sweat.mp4",
+      "format": "mp4",
+      "qualityLabel": "720p",
+      "fileSizeBytes": 582128708,
+      "durationSeconds": 5597,
+      "subtitleUrl": null,
+      "attributionText": "Agent-Reach Jina Reader / Public Domain Film Directory"
+    },
+    {
+      "externalRef": "ia-movie:reefer_madness1938",
+      "sourceSite": "Internet Archive",
+      "title": "Reefer Madness",
+      "overview": `Considered THE archetypal sensationalized anti-drug movie, but it's really an exploitation film made to capitalize on the hot taboo subject of marijuana use. Like many exploitation films of the time, "Reefer Madness" tried to make a quick buck off of a forbidden subject while skirting the Motion Picture Production Code of 1930. The Code forbade the portrayal of immoral acts like drug use. ( The illegal drug traffic must not be portrayed in such a way as to stimulate curiosity concerning the use of, or traffic in, such drugs; nor shall scenes be approved which show the use of illegal drugs, or `,
+      "releaseYear": 1938,
+      "runtimeMinutes": 68,
+      "language": "en",
+      "posterUrl": "https://archive.org/services/img/reefer_madness1938",
+      "backdropUrl": "https://archive.org/services/img/reefer_madness1938",
+      "rating": 7.5,
+      "genres": [
+        "Drama"
+      ],
+      "streamUrl": "https://dn710601.ca.archive.org/0/items/reefer_madness1938/reefer_madness1938.mp4",
+      "format": "mp4",
+      "qualityLabel": "720p",
+      "fileSizeBytes": 426811156,
+      "durationSeconds": 4098,
+      "subtitleUrl": null,
+      "attributionText": "Internet Archive (Public Domain / Open License)"
+    },
+    {
+      "externalRef": "ia-movie:popeye_patriotic_popeye",
+      "sourceSite": "Internet Archive",
+      "title": "Patriotic Popeye",
+      "overview": "Popeye's nephews want to play with fireworks on July 4th, but Popeye tries to dissuade them. They manage to light some off and get into trouble. Popeye saves the day. Animation by Tom Johnson and Frank Endres. Story by Caryl Meyer. Music by Winston Sharples. Produced in 1957.",
+      "releaseYear": 1957,
+      "runtimeMinutes": 6,
+      "language": "en",
+      "posterUrl": "https://archive.org/services/img/popeye_patriotic_popeye",
+      "backdropUrl": "https://archive.org/services/img/popeye_patriotic_popeye",
+      "rating": 7.5,
+      "genres": [
+        "Animation"
+      ],
+      "streamUrl": "https://dn600300.us.archive.org/0/items/popeye_patriotic_popeye/popeye_patriotic_popeye_512kb.mp4",
+      "format": "mp4",
+      "qualityLabel": "720p",
+      "fileSizeBytes": 26402792,
+      "durationSeconds": 363,
+      "subtitleUrl": null,
+      "attributionText": "Internet Archive (Public Domain / Open License)"
+    },
+    {
+      "externalRef": "nasa:jsc2022m000172_Earth_in_4K_Expedition_65_Edition",
+      "sourceSite": "NASA Archive",
+      "title": "Earth from Space in 4K \u2013 Expedition 65 Edition",
+      "overview": "The people who get to see the Earth from space marvel at its beauty, the colors, the fragility they feel about the planet 250 miles below them. Now it\u2019s your turn: this ultra-high definition video, captured during the International Space Station\u2019s Expedition 65, allows you an extended, appreciative gawk at the home planet in all its glory. Hit play, and go into orbit mode. This footage was shot from the International Space Station between April 17, 2021 \u2013 Oct. 17, 2021. _______________________________________ FOLLOW THE SPACE STATION! Twitter: https://twitter.com/Space_Station Facebook: https:",
+      "releaseYear": 2022,
+      "runtimeMinutes": 12,
+      "language": "en",
+      "posterUrl": "https://images-assets.nasa.gov/video/jsc2022m000172_Earth_in_4K_Expedition_65_Edition/jsc2022m000172_Earth_in_4K_Expedition_65_Edition~large.jpg",
+      "backdropUrl": "https://images-assets.nasa.gov/video/jsc2022m000172_Earth_in_4K_Expedition_65_Edition/jsc2022m000172_Earth_in_4K_Expedition_65_Edition~large.jpg",
+      "rating": 8,
+      "genres": [
+        "Documentary",
+        "Sci-Fi"
+      ],
+      "streamUrl": "https://images-assets.nasa.gov/video/jsc2022m000172_Earth_in_4K_Expedition_65_Edition/jsc2022m000172_Earth_in_4K_Expedition_65_Edition~medium.mp4",
+      "format": "mp4",
+      "qualityLabel": "720p",
+      "fileSizeBytes": 888210325,
+      "durationSeconds": 720,
+      "subtitleUrl": null,
+      "attributionText": "NASA Image & Video Library (Public Domain)"
+    },
+    {
+      "externalRef": "peertube:peertube.european-pirates.eu:fc7bf739-214f-48f3-ab29-904ab309310c",
+      "sourceSite": "PeerTube Cinema",
+      "title": "Short film: Reclaim Your Face",
+      "overview": 'In his latest work "Reclaim Your Face", video artist Alexander Lehmann has taken on the issues surrounding biometric surveillance practices and facial recognition. The film perfectly highlights the dangers that biometric surveillance systems pose ...',
+      "releaseYear": 2023,
+      "runtimeMinutes": 4,
+      "language": "en",
+      "posterUrl": "https://sepiasearch.org/images-proxy/feV3Ab6KqbfxX8SsJvT5fg/aHR0cHM6Ly9wZWVydHViZS5ldXJvcGVhbi1waXJhdGVzLmV1L2xhenktc3RhdGljL3RodW1ibmFpbHMvMWU0YzI4ZjktNWU5My00N2FkLWIwODQtYjQ1ODZiNTgwZmZkLmpwZw",
+      "backdropUrl": "https://sepiasearch.org/images-proxy/feV3Ab6KqbfxX8SsJvT5fg/aHR0cHM6Ly9wZWVydHViZS5ldXJvcGVhbi1waXJhdGVzLmV1L2xhenktc3RhdGljL3RodW1ibmFpbHMvMWU0YzI4ZjktNWU5My00N2FkLWIwODQtYjQ1ODZiNTgwZmZkLmpwZw",
+      "rating": 7.5,
+      "genres": [
+        "Animation"
+      ],
+      "streamUrl": "https://cmn-core-peertube-eupirates.fsn1.your-objectstorage.com/web-videos/6136db8d-2e75-4b9f-a819-8f84ea29b450-1080.mp4",
+      "format": "mp4",
+      "qualityLabel": "720p",
+      "fileSizeBytes": 67392535,
+      "durationSeconds": 217,
+      "subtitleUrl": null,
+      "attributionText": "PeerTube (peertube.european-pirates.eu) Open Stream"
+    },
+    {
+      "externalRef": "ar-exa:dr..-cyclops.-1940",
+      "sourceSite": "Agent-Reach Exa",
+      "title": "Dr. Cyclops (1940) : Ernest B. Schoedsack",
+      "overview": 'Highlights: Dr. Cyclops (1940) : Ernest B. Schoedsack : Free Download, Borrow, and Streaming : Internet Archive by : Ernest B. Schoedsack Publication date : 1940 Usage : Public Domain Mark 1.0 Topics : science fiction, scifi, horror, mad scientist Language : English Item Size : 1.3G "Dr. Cyclops" is a 1940 American science fiction horror film directed by Ernest B. Schoedsack, known for being the first horror film made in full three-strip Technicolor. It follows the story of Dr. Alexander Thorkel',
+      "releaseYear": null,
+      "runtimeMinutes": 77,
+      "language": "en",
+      "posterUrl": "https://archive.org/services/img/dr..-cyclops.-1940",
+      "backdropUrl": "https://archive.org/services/img/dr..-cyclops.-1940",
+      "rating": 7.5,
+      "genres": [
+        "Sci-Fi",
+        "Thriller",
+        "Documentary"
+      ],
+      "streamUrl": "https://ia800601.us.archive.org/12/items/dr..-cyclops.-1940/Dr.%20Cyclops%20(1940)/mp4/Dr..Cyclops.1940.mp4",
+      "format": "mp4",
+      "qualityLabel": "720p",
+      "fileSizeBytes": 1374009240,
+      "durationSeconds": 4610,
+      "subtitleUrl": null,
+      "attributionText": "Agent-Reach Exa / Internet Archive (Public Domain)"
+    },
+    {
+      "externalRef": "ar-exa:Night.Of.The.Living.Dead_1080p",
+      "sourceSite": "Agent-Reach Exa",
+      "title": "Night of the Living Dead : Russell W. Streiner, Karl Hardman",
+      "overview": 'Highlights: ## Video Item Preview # Night of the Living Dead by : George A. Romero Publication date : 1968 Usage : Public Domain Topics : Feature Films, Night of the Living Dead, George Romero, horror, science fiction, zombie, classic, public domain, hd, 1080p, 720p, iPod, iPhone, PS3, PSP, pdmovies Publisher : Image Ten Language : English Rights : Public Domain Item Size : 58.0G This is the full 1080p Blu-Ray rip (m2ts) of "Night of the Living Dead" (IMDB) as well as other versions derived from',
+      "releaseYear": null,
+      "runtimeMinutes": 96,
+      "language": "en",
+      "posterUrl": "https://archive.org/services/img/Night.Of.The.Living.Dead_1080p",
+      "backdropUrl": "https://archive.org/services/img/Night.Of.The.Living.Dead_1080p",
+      "rating": 7.5,
+      "genres": [
+        "Sci-Fi",
+        "Thriller",
+        "Documentary"
+      ],
+      "streamUrl": "https://dn711006.ca.archive.org/0/items/Night.Of.The.Living.Dead_1080p/NightOfTheLivingDead.mp4",
+      "format": "mp4",
+      "qualityLabel": "720p",
+      "fileSizeBytes": 596808390,
+      "durationSeconds": 5753,
+      "subtitleUrl": null,
+      "attributionText": "Agent-Reach Exa / Internet Archive (Public Domain)"
+    },
+    {
+      "externalRef": "ar-exa:frankenstein.-1931",
+      "sourceSite": "Agent-Reach Exa",
+      "title": "Frankenstein (1931) : James Whale",
+      "overview": "Highlights: Frankenstein (1931) : James Whale : Free Download, Borrow, and Streaming : Internet Archive ## Video Item Preview # Frankenstein (1931) by : James Whale Publication date : 1931 Usage : Public Domain Mark 1.0 Topics : science fiction, gothic, horror, film, Boris Karloff Language : English Item Size : 579.6M Frankenstein is a 1931 American pre-Code science fiction gothic horror film directed by James Whale, produced by Carl Laemmle Jr., and adapted from the 1927 play Frankenstein: An A",
+      "releaseYear": null,
+      "runtimeMinutes": 70,
+      "language": "en",
+      "posterUrl": "https://archive.org/services/img/frankenstein.-1931",
+      "backdropUrl": "https://archive.org/services/img/frankenstein.-1931",
+      "rating": 7.5,
+      "genres": [
+        "Sci-Fi",
+        "Thriller",
+        "Documentary"
+      ],
+      "streamUrl": "https://ia800106.us.archive.org/6/items/frankenstein.-1931/Frankenstein%20(1931)/Frankenstein.1931.mp4",
+      "format": "mp4",
+      "qualityLabel": "720p",
+      "fileSizeBytes": 604710753,
+      "durationSeconds": 4212,
+      "subtitleUrl": null,
+      "attributionText": "Agent-Reach Exa / Internet Archive (Public Domain)"
+    },
+    {
+      "externalRef": "ar-exa:TheDayOfTheTriffids",
+      "sourceSite": "Agent-Reach Exa",
+      "title": "The Day of the Triffids : Bernard Glasser (uncredited)",
+      "overview": `Highlights: ## Video Item Preview # The Day of the Triffids by : Bernard Glasser (uncredited) Usage : Public Domain Mark 1.0 Topics : sci fi, horror, alien invasions, carnivorous plants, mass blindness, Howard Keel, Nicole Maurly, Janette Scott, Janina Faye, Kieron Moore Publisher : Security Pictures Ltd Item Size : 1.4G Entertaining British sci fi adventure about killer plants from outer space. Loosely adapted from John Wyndham's novel, "Day of the Triffids." Remade twice including a TV mini se`,
+      "releaseYear": null,
+      "runtimeMinutes": 94,
+      "language": "en",
+      "posterUrl": "https://archive.org/services/img/TheDayOfTheTriffids",
+      "backdropUrl": "https://archive.org/services/img/TheDayOfTheTriffids",
+      "rating": 7.5,
+      "genres": [
+        "Sci-Fi",
+        "Thriller"
+      ],
+      "streamUrl": "https://dn710705.ca.archive.org/0/items/TheDayOfTheTriffids/TheDayOfTheTriffids.mp4",
+      "format": "mp4",
+      "qualityLabel": "720p",
+      "fileSizeBytes": 976368613,
+      "durationSeconds": 5650,
+      "subtitleUrl": null,
+      "attributionText": "Agent-Reach Exa / Internet Archive (Public Domain)"
+    },
+    {
+      "externalRef": "ar-exa:TheBrainThatWouldntDie_165",
+      "sourceSite": "Agent-Reach Exa",
+      "title": "The Brain That Wouldn't Die : Writers: Rex Carlton original story and Joseph Green original story",
+      "overview": "Highlights: ## Video Item Preview # The Brain That Wouldn't Die by : Writers: Rex Carlton original story and Joseph Green original story Publication date : 1962 Usage : Public Domain Mark 1.0 Topics : The Brain That Wouldn't Die, B Movie, Horror, Sci Fi, Stars Jason Evers, Virginia Leith and Leslie Daniels Rights : This film is in the Public Domain but someone will claim some of the music! Item Size : 1.7G The Brain That Wouldn't Die - Full Version (1962) Dr. Bill Cortner has been performing exp",
+      "releaseYear": null,
+      "runtimeMinutes": 83,
+      "language": "en",
+      "posterUrl": "https://archive.org/services/img/TheBrainThatWouldntDie_165",
+      "backdropUrl": "https://archive.org/services/img/TheBrainThatWouldntDie_165",
+      "rating": 7.5,
+      "genres": [
+        "Thriller"
+      ],
+      "streamUrl": "https://dn801209.us.archive.org/0/items/TheBrainThatWouldntDie_165/TheBrainThatWouldNotDie1962.mp4",
+      "format": "mp4",
+      "qualityLabel": "720p",
+      "fileSizeBytes": 516699425,
+      "durationSeconds": 4977,
+      "subtitleUrl": null,
+      "attributionText": "Agent-Reach Exa / Internet Archive (Public Domain)"
+    },
+    {
+      "externalRef": "ar-exa:the-terminator-1984_202206",
+      "sourceSite": "Agent-Reach Exa",
+      "title": "The Terminator (Full 1988 HBO Video VHS) : Hemdale Pictures",
+      "overview": "Highlights: ## Video Item Preview # The Terminator (Full 1988 HBO Video VHS) by : Hemdale Pictures Publication date : 1989-10-18 Usage : Public Domain Mark 1.0 Topics : Arnold Schwarzenegger, Linda Hamilton, James Cameron Language : English Item Size : 5.5G In the year of darkness, 2029, the rulers of this planet devise the ultimate plan. They will reshape the Future by changing the Past. The plan requires something that feels no pity. No pain. No fear. They create the Terminator. A brilliant fl",
+      "releaseYear": null,
+      "runtimeMinutes": 103,
+      "language": "en",
+      "posterUrl": "https://archive.org/services/img/the-terminator-1984_202206",
+      "backdropUrl": "https://archive.org/services/img/the-terminator-1984_202206",
+      "rating": 7.5,
+      "genres": [
+        "Sci-Fi"
+      ],
+      "streamUrl": "https://dn720206.ca.archive.org/0/items/the-terminator-1984_202206/The%20Terminator%20(1984).mp4",
+      "format": "mp4",
+      "qualityLabel": "720p",
+      "fileSizeBytes": 2957026635,
+      "durationSeconds": 6188,
+      "subtitleUrl": null,
+      "attributionText": "Agent-Reach Exa / Internet Archive (Public Domain)"
+    },
+    {
+      "externalRef": "ia-movie:BloodyPitOfHorror",
+      "sourceSite": "Internet Archive",
+      "title": "Bloody Pit of Horror",
+      "overview": "A group of models and cameramen go to a castle to shoot covers for horror novels where they're captured and tortured by the castle's owner, the Crimson Executioner. Find out more about this film on it's IMDB page .",
+      "releaseYear": 1965,
+      "runtimeMinutes": 82,
+      "language": "english",
+      "posterUrl": "https://archive.org/services/img/BloodyPitOfHorror",
+      "backdropUrl": "https://archive.org/services/img/BloodyPitOfHorror",
+      "rating": 7.5,
+      "genres": [
+        "Thriller"
+      ],
+      "streamUrl": "https://dn710804.ca.archive.org/0/items/BloodyPitOfHorror/BloodyPitOfHorror.mp4",
+      "format": "mp4",
+      "qualityLabel": "720p",
+      "fileSizeBytes": 515381078,
+      "durationSeconds": 4944,
+      "subtitleUrl": null,
+      "attributionText": "Internet Archive (Public Domain / Open License)"
+    },
+    {
+      "externalRef": "ia-movie:abraham_lincoln",
+      "sourceSite": "Internet Archive",
+      "title": "Abraham Lincoln",
+      "overview": "A biography of the beloved United States president by D. W. Griffith. You can find more information regarding this film on its IMDb page .",
+      "releaseYear": 1930,
+      "runtimeMinutes": 85,
+      "language": "en",
+      "posterUrl": "https://archive.org/services/img/abraham_lincoln",
+      "backdropUrl": "https://archive.org/services/img/abraham_lincoln",
+      "rating": 7.5,
+      "genres": [
+        "Drama"
+      ],
+      "streamUrl": "https://dn711301.ca.archive.org/0/items/abraham_lincoln/abraham_lincoln.mp4",
+      "format": "mp4",
+      "qualityLabel": "720p",
+      "fileSizeBytes": 528749539,
+      "durationSeconds": 5080,
+      "subtitleUrl": null,
+      "attributionText": "Internet Archive (Public Domain / Open License)"
+    },
+    {
+      "externalRef": "ia-movie:DiaryofaNudist",
+      "sourceSite": "Internet Archive",
+      "title": "Diary of a Nudist",
+      "overview": "The Film follows a reporter (Davee Decker) as she infiltrates a nudist colony in the hopes of exposing its immoral ways. However, once there, she finds herself enjoying it a little bit more than she anticipated. This Film was extremely controversial in 1961 today, films like this are considered to be curiosity pieces.",
+      "releaseYear": 1961,
+      "runtimeMinutes": 71,
+      "language": "en",
+      "posterUrl": "https://archive.org/services/img/DiaryofaNudist",
+      "backdropUrl": "https://archive.org/services/img/DiaryofaNudist",
+      "rating": 7.5,
+      "genres": [
+        "Drama"
+      ],
+      "streamUrl": "https://dn710304.ca.archive.org/0/items/DiaryofaNudist/DiaryofaNudist.mp4",
+      "format": "mp4",
+      "qualityLabel": "720p",
+      "fileSizeBytes": 446745759,
+      "durationSeconds": 4290,
+      "subtitleUrl": null,
+      "attributionText": "Internet Archive (Public Domain / Open License)"
+    },
+    {
+      "externalRef": "gh-pd:ElephantsDream",
+      "sourceSite": "GitHub Public Domain Index",
+      "title": "Elephants Dream",
+      "overview": "Curated public-domain feature from Public Domain Free IMDb & Internet Archive.",
+      "releaseYear": 2006,
+      "runtimeMinutes": 11,
+      "language": "en",
+      "posterUrl": "https://archive.org/services/img/ElephantsDream",
+      "backdropUrl": "https://archive.org/services/img/ElephantsDream",
+      "rating": 7.5,
+      "genres": [
+        "Drama"
+      ],
+      "streamUrl": "https://dn720706.ca.archive.org/0/items/ElephantsDream/ed_1024.mp4",
+      "format": "mp4",
+      "qualityLabel": "720p",
+      "fileSizeBytes": 67835590,
+      "durationSeconds": 654,
+      "subtitleUrl": null,
+      "attributionText": "Public Domain Free IMDb / Internet Archive"
+    },
+    {
+      "externalRef": "nasa:GSFC_NSL_Ep41_Webb",
+      "sourceSite": "NASA Archive",
+      "title": "NASA Science Live: What\u2019s Next for the James Webb Space Telescope? [Episode 41]",
+      "overview": "The past month has been very exciting for NASA\u2019s James Webb Space Telescope \u2014 from launch in tropical French Guiana, to the two-week unfolding of this intricately-packed telescope, the observatory has gone through a huge transformation in space. What is next for Webb as it cools down over the next 5 months and looks to #UnfoldTheUniverse? Join mission experts as they explain Webb\u2019s journey and answer questions from the public.",
+      "releaseYear": 2022,
+      "runtimeMinutes": 12,
+      "language": "en",
+      "posterUrl": "https://images-assets.nasa.gov/video/GSFC_NSL_Ep41_Webb/GSFC_NSL_Ep41_Webb~large.jpg",
+      "backdropUrl": "https://images-assets.nasa.gov/video/GSFC_NSL_Ep41_Webb/GSFC_NSL_Ep41_Webb~large.jpg",
+      "rating": 8,
+      "genres": [
+        "Documentary",
+        "Sci-Fi"
+      ],
+      "streamUrl": "https://images-assets.nasa.gov/video/GSFC_NSL_Ep41_Webb/GSFC_NSL_Ep41_Webb~medium.mp4",
+      "format": "mp4",
+      "qualityLabel": "720p",
+      "fileSizeBytes": 967867767,
+      "durationSeconds": 720,
+      "subtitleUrl": null,
+      "attributionText": "NASA Image & Video Library (Public Domain)"
+    },
+    {
+      "externalRef": "nasa:Opening Remarks James Webb Space Telescopes Firt Full Color Images and Data",
+      "sourceSite": "NASA Archive",
+      "title": "Opening Remarks: James Webb Space Telescope's First Full-Color Images and Data",
+      "overview": "Members of leadership from NASA, ESA (European Space Agency) and CSA (Canadian Space Agency), and other partners shared opening remarks prior to the release of the first full-color images from the James Webb Space Telescope on July 12, 2022. Webb is the biggest telescope ever launched into space. It will unlock mysteries in our solar system, look beyond distant worlds around other stars, and probe the mysterious structures and origins of our universe and our place in it.",
+      "releaseYear": 2022,
+      "runtimeMinutes": 12,
+      "language": "en",
+      "posterUrl": "https://images-assets.nasa.gov/video/Opening Remarks James Webb Space Telescopes Firt Full Color Images and Data/Opening Remarks James Webb Space Telescopes Firt Full Color Images and Data~large.jpg",
+      "backdropUrl": "https://images-assets.nasa.gov/video/Opening Remarks James Webb Space Telescopes Firt Full Color Images and Data/Opening Remarks James Webb Space Telescopes Firt Full Color Images and Data~large.jpg",
+      "rating": 8,
+      "genres": [
+        "Documentary",
+        "Sci-Fi"
+      ],
+      "streamUrl": "https://images-assets.nasa.gov/video/Opening%20Remarks%20James%20Webb%20Space%20Telescopes%20Firt%20Full%20Color%20Images%20and%20Data/Opening%20Remarks%20James%20Webb%20Space%20Telescopes%20Firt%20Full%20Color%20Images%20and%20Data~medium.mp4",
+      "format": "mp4",
+      "qualityLabel": "720p",
+      "fileSizeBytes": 648617209,
+      "durationSeconds": 720,
+      "subtitleUrl": null,
+      "attributionText": "NASA Image & Video Library (Public Domain)"
+    },
+    {
+      "externalRef": "peertube:pablo.tube:b7f31ce1-5242-4f83-87cf-bc2de3cb24ca",
+      "sourceSite": "PeerTube Cinema",
+      "title": "Solaris",
+      "overview": "*Solaris* is a haunting Soviet science fiction film that explores memory, grief, love, and the limits of human understanding. Set aboard a space station orbiting the mysterious ocean planet Solaris, the story follows psychologist Kris Kelvin as he...",
+      "releaseYear": 2026,
+      "runtimeMinutes": 167,
+      "language": "en",
+      "posterUrl": "https://sepiasearch.org/images-proxy/t-IBRTphAs4K-Taz8thGBw/aHR0cHM6Ly9wYWJsby50dWJlL2xhenktc3RhdGljL3RodW1ibmFpbHMvYzQ2OWQ0MTMtYWYwYy00OGM5LWE4YWUtNDVhZjE1ODQ5NjUyLmpwZw",
+      "backdropUrl": "https://sepiasearch.org/images-proxy/t-IBRTphAs4K-Taz8thGBw/aHR0cHM6Ly9wYWJsby50dWJlL2xhenktc3RhdGljL3RodW1ibmFpbHMvYzQ2OWQ0MTMtYWYwYy00OGM5LWE4YWUtNDVhZjE1ODQ5NjUyLmpwZw",
+      "rating": 7.5,
+      "genres": [
+        "Sci-Fi",
+        "Documentary"
+      ],
+      "streamUrl": "https://eu2.contabostorage.com/2939120924a74551b51454262f68aedf:pablotube/web-videos/acd60d58-61e1-479c-9808-5876afeb72e5-0.mp4",
+      "format": "mp4",
+      "qualityLabel": "720p",
+      "fileSizeBytes": 118968844,
+      "durationSeconds": 10014,
+      "subtitleUrl": null,
+      "attributionText": "PeerTube (pablo.tube) Open Stream"
+    },
+    {
+      "externalRef": "ar-exa:laura_202003",
+      "sourceSite": "Agent-Reach Exa",
+      "title": "Laura (1944) Dir: Otto Preminger, Starring Gene Tierney, Dana Andrews, Clifton Webb, Vincent Price, Judith Anderson.",
+      "overview": "Highlights: Laura (1944) Dir: Otto Preminger, Starring Gene Tierney, Dana Andrews, Clifton Webb, Vincent Price, Judith Anderson. : Free Download, Borrow, and Streaming : Internet Archive ## Video Item Preview Publication date : 1944 Topics : Film Noir, Otto Preminger, Gene Tierney, Dana Andrews, Clifton Webb, Vincent Price, Judith Anderson, 1940s, Mystery, Classsics, Drama, Crime, Black & White Item Size : 520.1M Laura is a 1944 American film noir produced and directed by Otto Preminger. It star",
+      "releaseYear": null,
+      "runtimeMinutes": 87,
+      "language": "en",
+      "posterUrl": "https://archive.org/services/img/laura_202003",
+      "backdropUrl": "https://archive.org/services/img/laura_202003",
+      "rating": 7.5,
+      "genres": [
+        "Drama"
+      ],
+      "streamUrl": "https://dn710300.ca.archive.org/0/items/laura_202003/Laura.mp4",
+      "format": "mp4",
+      "qualityLabel": "720p",
+      "fileSizeBytes": 542407872,
+      "durationSeconds": 5227,
+      "subtitleUrl": null,
+      "attributionText": "Agent-Reach Exa / Internet Archive (Public Domain)"
+    },
+    {
+      "externalRef": "ar-exa:spellbound1945_202001",
+      "sourceSite": "Agent-Reach Exa",
+      "title": "Spellbound (1945) Director: Alfred Hitchcock Starring Ingrid Bergman, Gregory Peck - Film Noir",
+      "overview": "Highlights: ## Video Item Preview # Spellbound (1945) Director: Alfred Hitchcock Starring Ingrid Bergman, Gregory Peck - Film Noir Publication date : 1945 Topics : Alfred Hitchcock, Ingrid Bergman, Gregory Peck, 1940s, Film Noir Full Movies, Film Noir, Drama, Crime, Classics, Mystery, Thrillers, Black & White, FN01R Item Size : 432.2M Spellbound is a 1945 American film noir psychological mystery thriller film directed by Alfred Hitchcock. The film stars Ingrid Bergman, Gregory Peck, Michael Chek",
+      "releaseYear": null,
+      "runtimeMinutes": 111,
+      "language": "en",
+      "posterUrl": "https://archive.org/services/img/spellbound1945_202001",
+      "backdropUrl": "https://archive.org/services/img/spellbound1945_202001",
+      "rating": 7.5,
+      "genres": [
+        "Drama"
+      ],
+      "streamUrl": "https://dn790003.ca.archive.org/0/items/spellbound1945_202001/Spellbound%20(1945%2C%20USA)%20Director%20Alfred%20Hitchcock%20Starring%20Ingrid%20Bergman%2C%20Gregory%20Peck%20-%20Film%20Noir.mp4",
+      "format": "mp4",
+      "qualityLabel": "720p",
+      "fileSizeBytes": 449494872,
+      "durationSeconds": 6669,
+      "subtitleUrl": null,
+      "attributionText": "Agent-Reach Exa / Internet Archive (Public Domain)"
+    },
+    {
+      "externalRef": "ar-exa:thekillers1946usafeaturingburtlancasteravagardneredmondobrienfilmnoirfullmovie_202001",
+      "sourceSite": "Agent-Reach Exa",
+      "title": "The Killers (1946) Burt Lancaster, Ava Gardner, Edmond O' Brien - Film Noir Full Movie",
+      "overview": "Highlights: The Killers (1946) Burt Lancaster, Ava Gardner, Edmond O' Brien - Film Noir Full Movie : Free Download, Borrow, and Streaming : Internet Archive ## Video Item Preview Publication date : 1946 Topics : Robert Siodmak, Burt Lancaster, Ava Gardner, Edmond O'Brien, Sam Levene, William Conrad, 1940s, Film Noir Full Movies, Film Noir, Drama, Crime, Classics, Mystery, Thrillers, Black & White, FN01R Item Size : 425.8M The Killers (also known as A Man Alone) is a 1946 American film noir direc",
+      "releaseYear": null,
+      "runtimeMinutes": 102,
+      "language": "en",
+      "posterUrl": "https://archive.org/services/img/thekillers1946usafeaturingburtlancasteravagardneredmondobrienfilmnoirfullmovie_202001",
+      "backdropUrl": "https://archive.org/services/img/thekillers1946usafeaturingburtlancasteravagardneredmondobrienfilmnoirfullmovie_202001",
+      "rating": 7.5,
+      "genres": [
+        "Drama"
+      ],
+      "streamUrl": "https://dn720209.ca.archive.org/0/items/thekillers1946usafeaturingburtlancasteravagardneredmondobrienfilmnoirfullmovie_202001/The%20Killers%20(1946%2C%20USA)%20Featuring%20Burt%20Lancaster%2C%20Ava%20Gardner%2C%20Edmond%20O'Brien%20-%20Film%20Noir%20Full%20Movie.mp4",
+      "format": "mp4",
+      "qualityLabel": "720p",
+      "fileSizeBytes": 442089550,
+      "durationSeconds": 6144,
+      "subtitleUrl": null,
+      "attributionText": "Agent-Reach Exa / Internet Archive (Public Domain)"
+    },
+    {
+      "externalRef": "ar-exa:detective-story-1951",
+      "sourceSite": "Agent-Reach Exa",
+      "title": "Detective Story (1951) Kirk Douglas, Eleanor Parker, William Bendix, Cathy O'Donnell, George Macready",
+      "overview": "Highlights: Detective Story (1951) Kirk Douglas, Eleanor Parker, William Bendix, Cathy O'Donnell, George Macready : Free Download, Borrow, and Streaming : Internet Archive Publication date : 1951 Topics : William Wyler, Kirk Douglas, Eleanor Parker, William Bendix, Cathy O'Donnell, George Macready, Lee Grant, Film Noir, Full Movie Item Size : 955.1M Detective Story is a 1951 American film noir directed by William Wyle. It features Kirk Douglas, Eleanor Parker, William Bendix, Cathy O'Donnell, an",
+      "releaseYear": null,
+      "runtimeMinutes": 103,
+      "language": "en",
+      "posterUrl": "https://archive.org/services/img/detective-story-1951",
+      "backdropUrl": "https://archive.org/services/img/detective-story-1951",
+      "rating": 7.5,
+      "genres": [
+        "Drama"
+      ],
+      "streamUrl": "https://dn720402.ca.archive.org/0/items/detective-story-1951/Detective%20Story%20(1951)%20%20Kirk%20Douglas%2C%20Eleanor%20Parker%2C%20William%20Bendix_x264.mp4",
+      "format": "mp4",
+      "qualityLabel": "720p",
+      "fileSizeBytes": 499183794,
+      "durationSeconds": 6200,
+      "subtitleUrl": null,
+      "attributionText": "Agent-Reach Exa / Internet Archive (Public Domain)"
+    },
+    {
+      "externalRef": "ar-exa:awomansvengeance1948usafeaturingcharlesboyerannblythjessicatandyfilmnoir",
+      "sourceSite": "Agent-Reach Exa",
+      "title": "A Woman's Vengeance (1948) Charles Boyer, Ann Blyth, Jessica Tandy - Film Noir Full Movie",
+      "overview": "Highlights: A Woman's Vengeance (1948) Charles Boyer, Ann Blyth, Jessica Tandy - Film Noir Full Movie : Free Download, Borrow, and Streaming : Internet Archive ## Video Item Preview Publication date : 1948 Topics : Zolt\xE1n Korda, Charles Boyer, Ann Blyth, Jessica Tandy, Film Noir Full Movies, Film Noir, Drama, Crime, Classics, Mystery, Thrillers, Black & White, 1940s, FN01R Item Size : 239.3M A Woman's Vengeance is a 1948 American film noir drama mystery film directed by Zolt\xE1n Korda and starring",
+      "releaseYear": null,
+      "runtimeMinutes": 96,
+      "language": "en",
+      "posterUrl": "https://archive.org/services/img/awomansvengeance1948usafeaturingcharlesboyerannblythjessicatandyfilmnoir",
+      "backdropUrl": "https://archive.org/services/img/awomansvengeance1948usafeaturingcharlesboyerannblythjessicatandyfilmnoir",
+      "rating": 7.5,
+      "genres": [
+        "Drama"
+      ],
+      "streamUrl": "https://dn711006.ca.archive.org/0/items/awomansvengeance1948usafeaturingcharlesboyerannblythjessicatandyfilmnoir/A%20Woman's%20Vengeance%20%20(1948%2C%20USA)%20Featuring%20%20Charles%20Boyer%2C%20Ann%20Blyth%2C%20Jessica%20Tandy%20-%20Film%20Noir.mp4",
+      "format": "mp4",
+      "qualityLabel": "720p",
+      "fileSizeBytes": 249400380,
+      "durationSeconds": 5749,
+      "subtitleUrl": null,
+      "attributionText": "Agent-Reach Exa / Internet Archive (Public Domain)"
+    },
+    {
+      "externalRef": "ar-exa:thewomaninthewindow1944",
+      "sourceSite": "Agent-Reach Exa",
+      "title": "The Woman In The Window (1944) |Fritz Lang| Edward G. Robinson, Joan Bennett, Dan Duryea - Film Noir Full Movie",
+      "overview": "Highlights: The Woman In The Window (1944) |Fritz Lang| Edward G. Robinson, Joan Bennett, Dan Duryea - Film Noir Full Movie : Free Download, Borrow, and Streaming : Internet Archive ## Video Item Preview Publication date : 1944 Topics : Fritz Lang, Edward G. Robinson, Joan Bennett, Dan Duryea, 1940s, Film Noir Full Movies, Film Noir, Drama, Crime, Classics, Mystery, Thrillers, Black & White, FN01R Item Size : 280.5M The Woman in the Window is a 1944 American film noir directed by Fritz Lang and ",
+      "releaseYear": null,
+      "runtimeMinutes": 99,
+      "language": "en",
+      "posterUrl": "https://archive.org/services/img/thewomaninthewindow1944",
+      "backdropUrl": "https://archive.org/services/img/thewomaninthewindow1944",
+      "rating": 7.5,
+      "genres": [
+        "Drama"
+      ],
+      "streamUrl": "https://dn720703.ca.archive.org/0/items/thewomaninthewindow1944/The%20Woman%20in%20the%20Window%20(1944%2C%20USA)%20Director%20Fritz%20Lang%20Stars%20Joan%20Bennett%20-%20Film%20Noir%20Full%20Movie.mp4",
+      "format": "mp4",
+      "qualityLabel": "720p",
+      "fileSizeBytes": 292056770,
+      "durationSeconds": 5943,
+      "subtitleUrl": null,
+      "attributionText": "Agent-Reach Exa / Internet Archive (Public Domain)"
+    },
+    {
+      "externalRef": "ia-movie:mclintok_widescreen",
+      "sourceSite": "Internet Archive",
+      "title": "McLintock!",
+      "overview": "John Wayne Comedy Western filmed in widescreeen.",
+      "releaseYear": 1963,
+      "runtimeMinutes": 127,
+      "language": "en",
+      "posterUrl": "https://archive.org/services/img/mclintok_widescreen",
+      "backdropUrl": "https://archive.org/services/img/mclintok_widescreen",
+      "rating": 7.5,
+      "genres": [
+        "Comedy"
+      ],
+      "streamUrl": "https://dn720701.ca.archive.org/0/items/mclintok_widescreen/McLintock.mp4",
+      "format": "mp4",
+      "qualityLabel": "720p",
+      "fileSizeBytes": 1553674262,
+      "durationSeconds": 7607,
+      "subtitleUrl": null,
+      "attributionText": "Internet Archive (Public Domain / Open License)"
+    },
+    {
+      "externalRef": "ia-movie:Popeye_Nearlyweds",
+      "sourceSite": "Internet Archive",
+      "title": "Popeye the Sailor: Nearlyweds",
+      "overview": "Popeye and Olive have finally decided to get married. But that doesn't mean that Bluto is through trying to stop them. You can find more information regarding this film on its IMDb page .",
+      "releaseYear": 1956,
+      "runtimeMinutes": 6,
+      "language": "English",
+      "posterUrl": "https://archive.org/services/img/Popeye_Nearlyweds",
+      "backdropUrl": "https://archive.org/services/img/Popeye_Nearlyweds",
+      "rating": 7.5,
+      "genres": [
+        "Animation"
+      ],
+      "streamUrl": "https://dn600205.us.archive.org/0/items/Popeye_Nearlyweds/Popeye_Nearlyweds_512kb.mp4",
+      "format": "mp4",
+      "qualityLabel": "720p",
+      "fileSizeBytes": 27212e3,
+      "durationSeconds": 374,
+      "subtitleUrl": null,
+      "attributionText": "Internet Archive (Public Domain / Open License)"
+    },
+    {
+      "externalRef": "ia-movie:my_favorite_brunette",
+      "sourceSite": "Internet Archive",
+      "title": "My Favorite Brunette",
+      "overview": "Bob Hope comedy with Dorothy Lamour. | You can find more information regarding this film on its IMDb page .",
+      "releaseYear": 1947,
+      "runtimeMinutes": 87,
+      "language": "en",
+      "posterUrl": "https://archive.org/services/img/my_favorite_brunette",
+      "backdropUrl": "https://archive.org/services/img/my_favorite_brunette",
+      "rating": 7.5,
+      "genres": [
+        "Comedy"
+      ],
+      "streamUrl": "https://dn721903.ca.archive.org/0/items/my_favorite_brunette/my_favorite_brunette.mp4",
+      "format": "mp4",
+      "qualityLabel": "720p",
+      "fileSizeBytes": 545071308,
+      "durationSeconds": 5212,
+      "subtitleUrl": null,
+      "attributionText": "Internet Archive (Public Domain / Open License)"
+    },
+    {
+      "externalRef": "nasa:JPL-20210610-M2020f-Mars-Report-NASAs-Perseverance-Rover-SuperCam-Instrument-June-2021",
+      "sourceSite": "NASA Archive",
+      "title": "Mars Report: Update on NASA\u2019s Perseverance Rover SuperCam Instrument",
+      "overview": "Since landing on the Red Planet, NASA's Mars 2020 Perseverance rover has been hard at work analyzing rocks and soil on the floor of Jezero Crater with the SuperCam instrument. SuperCam features a rock-vaporizing laser, camera, and microphone that can gather data from a distance. This video provides an instrument update by Hemani Kalucha, one of the SuperCam operations team members from Caltech. The laser pits shown are about .009 inches (250 microns) in diameter and spaced 1/8 inch (3 millimeters) apart. Sounds of an Ingenuity Mars Helicopter flight captured by the SuperCam microphone can be h",
+      "releaseYear": 2021,
+      "runtimeMinutes": 12,
+      "language": "en",
+      "posterUrl": "https://images-assets.nasa.gov/video/JPL-20210610-M2020f-Mars-Report-NASAs-Perseverance-Rover-SuperCam-Instrument-June-2021/JPL-20210610-M2020f-Mars-Report-NASAs-Perseverance-Rover-SuperCam-Instrument-June-2021~large.jpg",
+      "backdropUrl": "https://images-assets.nasa.gov/video/JPL-20210610-M2020f-Mars-Report-NASAs-Perseverance-Rover-SuperCam-Instrument-June-2021/JPL-20210610-M2020f-Mars-Report-NASAs-Perseverance-Rover-SuperCam-Instrument-June-2021~large.jpg",
+      "rating": 8,
+      "genres": [
+        "Documentary",
+        "Sci-Fi"
+      ],
+      "streamUrl": "https://images-assets.nasa.gov/video/JPL-20210610-M2020f-Mars-Report-NASAs-Perseverance-Rover-SuperCam-Instrument-June-2021/JPL-20210610-M2020f-Mars-Report-NASAs-Perseverance-Rover-SuperCam-Instrument-June-2021~medium.mp4",
+      "format": "mp4",
+      "qualityLabel": "720p",
+      "fileSizeBytes": 36699933,
+      "durationSeconds": 720,
+      "subtitleUrl": null,
+      "attributionText": "NASA Image & Video Library (Public Domain)"
+    },
+    {
+      "externalRef": "nasa:KSC-20200407-MH-JPL01-0001-Mars_2020_Perseverance_Rover_Turnover_in_PHSF-3247923",
+      "sourceSite": "NASA Archive",
+      "title": "Mars 2020 Perseverance Rover Turnover",
+      "overview": "Mars 2020 Perseverance Rover Turnover inside the Payload Hazardous Servicing Facility (PHSF).",
+      "releaseYear": 2020,
+      "runtimeMinutes": 12,
+      "language": "en",
+      "posterUrl": "https://images-assets.nasa.gov/video/KSC-20200407-MH-JPL01-0001-Mars_2020_Perseverance_Rover_Turnover_in_PHSF-3247923/KSC-20200407-MH-JPL01-0001-Mars_2020_Perseverance_Rover_Turnover_in_PHSF-3247923~large.jpg",
+      "backdropUrl": "https://images-assets.nasa.gov/video/KSC-20200407-MH-JPL01-0001-Mars_2020_Perseverance_Rover_Turnover_in_PHSF-3247923/KSC-20200407-MH-JPL01-0001-Mars_2020_Perseverance_Rover_Turnover_in_PHSF-3247923~large.jpg",
+      "rating": 8,
+      "genres": [
+        "Documentary",
+        "Sci-Fi"
+      ],
+      "streamUrl": "https://images-assets.nasa.gov/video/KSC-20200407-MH-JPL01-0001-Mars_2020_Perseverance_Rover_Turnover_in_PHSF-3247923/KSC-20200407-MH-JPL01-0001-Mars_2020_Perseverance_Rover_Turnover_in_PHSF-3247923~medium.mp4",
+      "format": "mp4",
+      "qualityLabel": "720p",
+      "fileSizeBytes": 23886415,
+      "durationSeconds": 720,
+      "subtitleUrl": null,
+      "attributionText": "NASA Image & Video Library (Public Domain)"
+    },
+    {
+      "externalRef": "nasa:JPL-20230803-MARSf-0001-Mars Report Curiosity Challenging Climb August 2023",
+      "sourceSite": "NASA Archive",
+      "title": "Curiosity Rover\u2019s Most Challenging Climb Yet (Mars Report - August 2023)",
+      "overview": "NASA\u2019s Curiosity rover recently made its most challenging climb on Mars. Curiosity faced a steep, slippery slope on its journey up Mount Sharp, so rover drivers had to come up with a creative detour. After the detour, Curiosity stopped by a new area with intriguing impact craters to explore. This edition of the Mars Report, set in the Jet Propulsion Laboratory\u2019s Mars Yard and the Curiosity rover operations area, features rover driver Dane Schoelen explaining how the team found another route with less hazardous terrain. Curiosity will celebrate its 11th anniversary on Mars on Aug. 5. For more i",
+      "releaseYear": 2023,
+      "runtimeMinutes": 12,
+      "language": "en",
+      "posterUrl": "https://images-assets.nasa.gov/video/JPL-20230803-MARSf-0001-Mars Report Curiosity Challenging Climb August 2023/JPL-20230803-MARSf-0001-Mars Report Curiosity Challenging Climb August 2023~large.jpg",
+      "backdropUrl": "https://images-assets.nasa.gov/video/JPL-20230803-MARSf-0001-Mars Report Curiosity Challenging Climb August 2023/JPL-20230803-MARSf-0001-Mars Report Curiosity Challenging Climb August 2023~large.jpg",
+      "rating": 8,
+      "genres": [
+        "Documentary",
+        "Sci-Fi"
+      ],
+      "streamUrl": "https://images-assets.nasa.gov/video/JPL-20230803-MARSf-0001-Mars%20Report%20Curiosity%20Challenging%20Climb%20August%202023/JPL-20230803-MARSf-0001-Mars%20Report%20Curiosity%20Challenging%20Climb%20August%202023~medium.mp4",
+      "format": "mp4",
+      "qualityLabel": "720p",
+      "fileSizeBytes": 50924444,
+      "durationSeconds": 720,
+      "subtitleUrl": null,
+      "attributionText": "NASA Image & Video Library (Public Domain)"
+    },
+    {
+      "externalRef": "peertube:peertube.dngr.us:ca49b040-3033-4d7f-bcf5-76f1749351cb",
+      "sourceSite": "PeerTube Cinema",
+      "title": "\u201CTHE GOLDEN TWENTIES: THE DOUGHBOYS COME HOME\u201D  1920s DOCUMENTARY FILM  END OF THE GREAT WAR  31784",
+      "overview": "This film, \u201CThe Doughboys Come Home,\u201D is a chapter from the \u201CThe Golden Twenties\u201D series and focuses on the America that the \u201CDoughboys\u201D returned to after World War I and the many societal changes that were occuring at the time. The name \u201CDoughboy...",
+      "releaseYear": 2024,
+      "runtimeMinutes": 16,
+      "language": "en",
+      "posterUrl": "https://sepiasearch.org/images-proxy/CMDQquNicjjCZwy96veeyg/aHR0cHM6Ly9wZWVydHViZS5kbmdyLnVzL2xhenktc3RhdGljL3RodW1ibmFpbHMvZTc5M2Q0NWYtMTc4ZC00NzlhLTgwOWItOTEyNDRhMTZmNDQwLmpwZw",
+      "backdropUrl": "https://sepiasearch.org/images-proxy/CMDQquNicjjCZwy96veeyg/aHR0cHM6Ly9wZWVydHViZS5kbmdyLnVzL2xhenktc3RhdGljL3RodW1ibmFpbHMvZTc5M2Q0NWYtMTc4ZC00NzlhLTgwOWItOTEyNDRhMTZmNDQwLmpwZw",
+      "rating": 7.5,
+      "genres": [
+        "Documentary"
+      ],
+      "streamUrl": "https://peertube.dngr.us/static/web-videos/ac6462a4-84a7-4a1f-86a9-8a8a7cb474c4-0.mp4",
+      "format": "mp4",
+      "qualityLabel": "720p",
+      "fileSizeBytes": 15845167,
+      "durationSeconds": 980,
+      "subtitleUrl": null,
+      "attributionText": "PeerTube (peertube.dngr.us) Open Stream"
+    },
+    {
+      "externalRef": "peertube:peertube.dngr.us:64672314-8e5a-4c61-b0f8-43a73ea01a1f",
+      "sourceSite": "PeerTube Cinema",
+      "title": '" THIS IS CHINA " 1937 DOCUMENTARY FILM  ABOUT JAPANESE INVASION OF CHINA YANGTZE VALLEY XD13534',
+      "overview": "Want to support this channel and help us preserve old films? Visit https://www.patreon.com/PeriscopeFilm Visit our website www.PeriscopeFilm.com This black & white educational film is about life in China, the Japanese invasion of China, and Chine...",
+      "releaseYear": 2020,
+      "runtimeMinutes": 26,
+      "language": "en",
+      "posterUrl": "https://sepiasearch.org/images-proxy/YwayoqncbImJ3Z2y9FFCcA/aHR0cHM6Ly9wZWVydHViZS5kbmdyLnVzL2xhenktc3RhdGljL3RodW1ibmFpbHMvZTliY2U0NjctMGU5OS00YTM1LWI1ZmMtYjIyZGY0YzU4NTBmLmpwZw",
+      "backdropUrl": "https://sepiasearch.org/images-proxy/YwayoqncbImJ3Z2y9FFCcA/aHR0cHM6Ly9wZWVydHViZS5kbmdyLnVzL2xhenktc3RhdGljL3RodW1ibmFpbHMvZTliY2U0NjctMGU5OS00YTM1LWI1ZmMtYjIyZGY0YzU4NTBmLmpwZw",
+      "rating": 7.5,
+      "genres": [
+        "Documentary"
+      ],
+      "streamUrl": "https://peertube.dngr.us/static/web-videos/3ccdb79b-631a-4590-8d1f-8e404323621a-0.mp4",
+      "format": "mp4",
+      "qualityLabel": "720p",
+      "fileSizeBytes": 38253487,
+      "durationSeconds": 1576,
+      "subtitleUrl": null,
+      "attributionText": "PeerTube (peertube.dngr.us) Open Stream"
+    },
+    {
+      "externalRef": "peertube:peertube.dngr.us:08122273-108c-445a-a728-ab325925a39e",
+      "sourceSite": "PeerTube Cinema",
+      "title": '" 50 YEARS BEFORE YOUR EYES "  PART 1   1900-1950 DOCUMENTARY FILM  66734',
+      "overview": "This film is the first half of the 1950 Warner Brothers film, which documents the major American and international events during the first half of the Twentieth Century. The film opens with the film\u2019s narrators: Quentin Reynolds, H.V. Kaltenborn, ...",
+      "releaseYear": 2019,
+      "runtimeMinutes": 30,
+      "language": "en",
+      "posterUrl": "https://sepiasearch.org/images-proxy/k7yp9WW9Nf6_fjZQwXH85g/aHR0cHM6Ly9wZWVydHViZS5kbmdyLnVzL2xhenktc3RhdGljL3RodW1ibmFpbHMvYzljMzBmNzQtNzM5YS00ZWFiLThlODktZDU4ODFmYThlODVkLmpwZw",
+      "backdropUrl": "https://sepiasearch.org/images-proxy/k7yp9WW9Nf6_fjZQwXH85g/aHR0cHM6Ly9wZWVydHViZS5kbmdyLnVzL2xhenktc3RhdGljL3RodW1ibmFpbHMvYzljMzBmNzQtNzM5YS00ZWFiLThlODktZDU4ODFmYThlODVkLmpwZw",
+      "rating": 7.5,
+      "genres": [
+        "Documentary"
+      ],
+      "streamUrl": "https://peertube.dngr.us/static/web-videos/8884cd00-c0d6-4ce6-b286-6bf3ec843771-480.mp4",
+      "format": "mp4",
+      "qualityLabel": "720p",
+      "fileSizeBytes": 107171618,
+      "durationSeconds": 1787,
+      "subtitleUrl": null,
+      "attributionText": "PeerTube (peertube.dngr.us) Open Stream"
+    },
+    {
+      "externalRef": "ar-exa:silent-seeing-stars",
+      "sourceSite": "Agent-Reach Exa",
+      "title": "Seeing Stars : Buster Keaton",
+      "overview": "Highlights: Seeing Stars : Buster Keaton : Free Download, Borrow, and Streaming : Internet Archive # Seeing Stars by : Buster Keaton; Charles Chaplin; Jackie Coogan; Thomas H. Ince Publication date : 1922 Language : English Item Size : 210.0M",
+      "releaseYear": null,
+      "runtimeMinutes": 3,
+      "language": "en",
+      "posterUrl": "https://archive.org/services/img/silent-seeing-stars",
+      "backdropUrl": "https://archive.org/services/img/silent-seeing-stars",
+      "rating": 7.5,
+      "genres": [
+        "Comedy"
+      ],
+      "streamUrl": "https://dn721809.ca.archive.org/0/items/silent-seeing-stars/Seeing%20Stars.mp4",
+      "format": "mp4",
+      "qualityLabel": "720p",
+      "fileSizeBytes": 13025651,
+      "durationSeconds": 165,
+      "subtitleUrl": null,
+      "attributionText": "Agent-Reach Exa / Internet Archive (Public Domain)"
+    },
+    {
+      "externalRef": "ar-exa:CharlieChaplinFilmTheVagabondFullMovieHDBestQualityHDComedy",
+      "sourceSite": "Agent-Reach Exa",
+      "title": "The Vagabond (1915) Charlie Chaplin : Silent Movie Cinema",
+      "overview": "Highlights: The Vagabond (1915) Charlie Chaplin : Silent Movie Cinema : Free Download, Borrow, and Streaming : Internet Archive by : Silent Movie Cinema The Vagabond (1915) Charlie Chaplin The Vagabond is a silent film by Charlie Chaplin and his third film with Mutual Films. Released to theaters on July 10, 1916, it co-starred Edna Purviance, Eric Campbell, Leo White and Lloyd Bacon. This film echoed Chaplin's work on The Tramp, with more drama and pathos mixed in with the comedy.",
+      "releaseYear": null,
+      "runtimeMinutes": 25,
+      "language": "en",
+      "posterUrl": "https://archive.org/services/img/CharlieChaplinFilmTheVagabondFullMovieHDBestQualityHDComedy",
+      "backdropUrl": "https://archive.org/services/img/CharlieChaplinFilmTheVagabondFullMovieHDBestQualityHDComedy",
+      "rating": 7.5,
+      "genres": [
+        "Comedy",
+        "Drama"
+      ],
+      "streamUrl": "https://dn711007.ca.archive.org/0/items/CharlieChaplinFilmTheVagabondFullMovieHDBestQualityHDComedy/Charlie%20Chaplin%20film%20-%20The%20Vagabond%20-%20Full%20movie%20HD%20-%20Best%20quality%20%20HD%20%20Comedy.mp4",
+      "format": "mp4",
+      "qualityLabel": "720p",
+      "fileSizeBytes": 193346062,
+      "durationSeconds": 1483,
+      "subtitleUrl": null,
+      "attributionText": "Agent-Reach Exa / Internet Archive (Public Domain)"
+    },
+    {
+      "externalRef": "ar-exa:the-general-keaton-and-bruckman-1926-high-quality-1080p-t-o-p-swu-fc",
+      "sourceSite": "Agent-Reach Exa",
+      "title": "The General (1926) HD with Score : Buster Keaton",
+      "overview": "Highlights: ## Video Item Preview # The General (1926) HD with Score by : Buster Keaton Publication date : 1926 Topics : Buster Keaton, Silent Film, Civil War Item Size : 3.6G During America\u2019s Civil War, Union spies steal engineer Johnnie Gray's beloved locomotive, 'The General'\u2014with Johnnie's lady love aboard an attached boxcar\u2014and he single-handedly must do all in his power to both get The General back and to rescue Annabelle.",
+      "releaseYear": null,
+      "runtimeMinutes": 79,
+      "language": "en",
+      "posterUrl": "https://archive.org/services/img/the-general-keaton-and-bruckman-1926-high-quality-1080p-t-o-p-swu-fc",
+      "backdropUrl": "https://archive.org/services/img/the-general-keaton-and-bruckman-1926-high-quality-1080p-t-o-p-swu-fc",
+      "rating": 7.5,
+      "genres": [
+        "Comedy"
+      ],
+      "streamUrl": "https://dn710209.ca.archive.org/0/items/the-general-keaton-and-bruckman-1926-high-quality-1080p-t-o-p-swu-fc/The_General_Keaton_and_Bruckman_1926_High_Quality_1080p-T_O-pSwu-fc.mp4",
+      "format": "mp4",
+      "qualityLabel": "720p",
+      "fileSizeBytes": 1903093993,
+      "durationSeconds": 4717,
+      "subtitleUrl": null,
+      "attributionText": "Agent-Reach Exa / Internet Archive (Public Domain)"
+    },
+    {
+      "externalRef": "ar-exa:CharlieChaplin",
+      "sourceSite": "Agent-Reach Exa",
+      "title": "Charlie Chaplin : Charlie Chaplin",
+      "overview": "Highlights: Charlie Chaplin : Charlie Chaplin : Free Download, Borrow, and Streaming : Internet Archive ## Video Item Preview # Charlie Chaplin by : Charlie Chaplin Usage : Public Domain Topics : Charlie Chaplin Item Size : 319.2M Charlie Chaplin movie",
+      "releaseYear": null,
+      "runtimeMinutes": 27,
+      "language": "en",
+      "posterUrl": "https://archive.org/services/img/CharlieChaplin",
+      "backdropUrl": "https://archive.org/services/img/CharlieChaplin",
+      "rating": 7.5,
+      "genres": [
+        "Comedy"
+      ],
+      "streamUrl": "https://dn600306.us.archive.org/0/items/CharlieChaplin/Chaplin_512kb.mp4",
+      "format": "mp4",
+      "qualityLabel": "720p",
+      "fileSizeBytes": 119084300,
+      "durationSeconds": 1644,
+      "subtitleUrl": null,
+      "attributionText": "Agent-Reach Exa / Internet Archive (Public Domain)"
+    },
+    {
+      "externalRef": "ar-exa:buster-keaton-battling-butler-1926-1",
+      "sourceSite": "Agent-Reach Exa",
+      "title": "Battling Butler (1926) HD with score : Buster Keaton",
+      "overview": "Highlights: ## Video Item Preview # Battling Butler (1926) HD with score by : Buster Keaton Publication date : 1926 Topics : Buster Keaton, Battling Butler, Silent Film Language : English Item Size : 796.7M Meek millionaire Alfred Butler goes on a camping excursion with his faithful servant. Once in the wilderness, Alfred ignores outdoor activities in favor of trying to woo a charming mountain girl, who wants nothing to do with her spoiled suitor. Trying to impress the girl, Alfred masquerades a",
+      "releaseYear": null,
+      "runtimeMinutes": 77,
+      "language": "en",
+      "posterUrl": "https://archive.org/services/img/buster-keaton-battling-butler-1926-1",
+      "backdropUrl": "https://archive.org/services/img/buster-keaton-battling-butler-1926-1",
+      "rating": 7.5,
+      "genres": [
+        "Comedy"
+      ],
+      "streamUrl": "https://dn720307.ca.archive.org/0/items/buster-keaton-battling-butler-1926-1/Buster%20Keaton%20-%20Battling%20Butler%20(1926)%20(1).mp4",
+      "format": "mp4",
+      "qualityLabel": "720p",
+      "fileSizeBytes": 830811694,
+      "durationSeconds": 4617,
+      "subtitleUrl": null,
+      "attributionText": "Agent-Reach Exa / Internet Archive (Public Domain)"
     }
   ],
   "series": [
@@ -7985,6 +9057,473 @@ var SCRAPED_SEED = {
           "stillUrl": "https://archive.org/services/img/enter_the_lone_ranger"
         }
       ]
+    },
+    {
+      "externalRef": "ia-series:MahabaratEpisodeInHindiByB.R.ChopraPart1",
+      "sourceSite": "Internet Archive TV",
+      "title": "Mahabarat Episode in Hindi by B.R.Chopra (Part 1)",
+      "overview": "Mahabarat Episode in Hindi by B.R.Chopra (Part 1)",
+      "firstAirYear": null,
+      "language": "hin",
+      "posterUrl": "https://archive.org/services/img/MahabaratEpisodeInHindiByB.R.ChopraPart1",
+      "backdropUrl": "https://archive.org/services/img/MahabaratEpisodeInHindiByB.R.ChopraPart1",
+      "rating": 7.7,
+      "genres": [
+        "Drama"
+      ],
+      "episodes": [
+        {
+          "episodeNumber": 1,
+          "title": "Mahabharat   Episode 01",
+          "overview": "Mahabarat Episode in Hindi by B.R.Chopra (Part 1)",
+          "runtimeMinutes": 43,
+          "streamUrl": "https://dn720004.ca.archive.org/0/items/MahabaratEpisodeInHindiByB.R.ChopraPart1/Mahabharat%20-%20Episode%2001.mp4",
+          "format": "mp4",
+          "fileSizeBytes": 134965344,
+          "durationSeconds": 2604,
+          "stillUrl": "https://archive.org/services/img/MahabaratEpisodeInHindiByB.R.ChopraPart1"
+        },
+        {
+          "episodeNumber": 2,
+          "title": "Mahabharat   Episode 02",
+          "overview": "Mahabarat Episode in Hindi by B.R.Chopra (Part 1)",
+          "runtimeMinutes": 46,
+          "streamUrl": "https://archive.org/download/MahabaratEpisodeInHindiByB.R.ChopraPart1/Mahabharat%20-%20Episode%2002.mp4",
+          "format": "mp4",
+          "fileSizeBytes": 225856462,
+          "durationSeconds": 2746,
+          "stillUrl": "https://archive.org/services/img/MahabaratEpisodeInHindiByB.R.ChopraPart1"
+        },
+        {
+          "episodeNumber": 3,
+          "title": "Mahabharat   Episode 03",
+          "overview": "Mahabarat Episode in Hindi by B.R.Chopra (Part 1)",
+          "runtimeMinutes": 44,
+          "streamUrl": "https://archive.org/download/MahabaratEpisodeInHindiByB.R.ChopraPart1/Mahabharat%20-%20Episode%2003.mp4",
+          "format": "mp4",
+          "fileSizeBytes": 158613953,
+          "durationSeconds": 2615,
+          "stillUrl": "https://archive.org/services/img/MahabaratEpisodeInHindiByB.R.ChopraPart1"
+        },
+        {
+          "episodeNumber": 4,
+          "title": "Mahabharat   Episode 04",
+          "overview": "Mahabarat Episode in Hindi by B.R.Chopra (Part 1)",
+          "runtimeMinutes": 44,
+          "streamUrl": "https://archive.org/download/MahabaratEpisodeInHindiByB.R.ChopraPart1/Mahabharat%20-%20Episode%2004.mp4",
+          "format": "mp4",
+          "fileSizeBytes": 139382026,
+          "durationSeconds": 2650,
+          "stillUrl": "https://archive.org/services/img/MahabaratEpisodeInHindiByB.R.ChopraPart1"
+        },
+        {
+          "episodeNumber": 5,
+          "title": "Mahabharat   Episode 05",
+          "overview": "Mahabarat Episode in Hindi by B.R.Chopra (Part 1)",
+          "runtimeMinutes": 42,
+          "streamUrl": "https://archive.org/download/MahabaratEpisodeInHindiByB.R.ChopraPart1/Mahabharat%20-%20Episode%2005.mp4",
+          "format": "mp4",
+          "fileSizeBytes": 145064947,
+          "durationSeconds": 2531,
+          "stillUrl": "https://archive.org/services/img/MahabaratEpisodeInHindiByB.R.ChopraPart1"
+        },
+        {
+          "episodeNumber": 6,
+          "title": "Mahabharat   Episode 06",
+          "overview": "Mahabarat Episode in Hindi by B.R.Chopra (Part 1)",
+          "runtimeMinutes": 43,
+          "streamUrl": "https://archive.org/download/MahabaratEpisodeInHindiByB.R.ChopraPart1/Mahabharat%20-%20Episode%2006.mp4",
+          "format": "mp4",
+          "fileSizeBytes": 132533184,
+          "durationSeconds": 2595,
+          "stillUrl": "https://archive.org/services/img/MahabaratEpisodeInHindiByB.R.ChopraPart1"
+        },
+        {
+          "episodeNumber": 7,
+          "title": "Mahabharat   Episode 07",
+          "overview": "Mahabarat Episode in Hindi by B.R.Chopra (Part 1)",
+          "runtimeMinutes": 43,
+          "streamUrl": "https://archive.org/download/MahabaratEpisodeInHindiByB.R.ChopraPart1/Mahabharat%20-%20Episode%2007.mp4",
+          "format": "mp4",
+          "fileSizeBytes": 146137996,
+          "durationSeconds": 2583,
+          "stillUrl": "https://archive.org/services/img/MahabaratEpisodeInHindiByB.R.ChopraPart1"
+        },
+        {
+          "episodeNumber": 8,
+          "title": "Mahabharat   Episode 08",
+          "overview": "Mahabarat Episode in Hindi by B.R.Chopra (Part 1)",
+          "runtimeMinutes": 46,
+          "streamUrl": "https://archive.org/download/MahabaratEpisodeInHindiByB.R.ChopraPart1/Mahabharat%20-%20Episode%2008.mp4",
+          "format": "mp4",
+          "fileSizeBytes": 230132270,
+          "durationSeconds": 2773,
+          "stillUrl": "https://archive.org/services/img/MahabaratEpisodeInHindiByB.R.ChopraPart1"
+        },
+        {
+          "episodeNumber": 9,
+          "title": "Mahabharat   Episode 09",
+          "overview": "Mahabarat Episode in Hindi by B.R.Chopra (Part 1)",
+          "runtimeMinutes": 41,
+          "streamUrl": "https://archive.org/download/MahabaratEpisodeInHindiByB.R.ChopraPart1/Mahabharat%20-%20Episode%2009.mp4",
+          "format": "mp4",
+          "fileSizeBytes": 135967408,
+          "durationSeconds": 2444,
+          "stillUrl": "https://archive.org/services/img/MahabaratEpisodeInHindiByB.R.ChopraPart1"
+        },
+        {
+          "episodeNumber": 10,
+          "title": "Mahabharat   Episode 10",
+          "overview": "Mahabarat Episode in Hindi by B.R.Chopra (Part 1)",
+          "runtimeMinutes": 47,
+          "streamUrl": "https://archive.org/download/MahabaratEpisodeInHindiByB.R.ChopraPart1/Mahabharat%20-%20Episode%2010.mp4",
+          "format": "mp4",
+          "fileSizeBytes": 237297714,
+          "durationSeconds": 2798,
+          "stillUrl": "https://archive.org/services/img/MahabaratEpisodeInHindiByB.R.ChopraPart1"
+        },
+        {
+          "episodeNumber": 11,
+          "title": "Mahabharat   Episode 11",
+          "overview": "Mahabarat Episode in Hindi by B.R.Chopra (Part 1)",
+          "runtimeMinutes": 45,
+          "streamUrl": "https://archive.org/download/MahabaratEpisodeInHindiByB.R.ChopraPart1/Mahabharat%20-%20Episode%2011.mp4",
+          "format": "mp4",
+          "fileSizeBytes": 224268004,
+          "durationSeconds": 2674,
+          "stillUrl": "https://archive.org/services/img/MahabaratEpisodeInHindiByB.R.ChopraPart1"
+        },
+        {
+          "episodeNumber": 12,
+          "title": "Mahabharat   Episode 12",
+          "overview": "Mahabarat Episode in Hindi by B.R.Chopra (Part 1)",
+          "runtimeMinutes": 46,
+          "streamUrl": "https://archive.org/download/MahabaratEpisodeInHindiByB.R.ChopraPart1/Mahabharat%20-%20Episode%2012.mp4",
+          "format": "mp4",
+          "fileSizeBytes": 228363527,
+          "durationSeconds": 2744,
+          "stillUrl": "https://archive.org/services/img/MahabaratEpisodeInHindiByB.R.ChopraPart1"
+        },
+        {
+          "episodeNumber": 13,
+          "title": "Mahabharat   Episode 13",
+          "overview": "Mahabarat Episode in Hindi by B.R.Chopra (Part 1)",
+          "runtimeMinutes": 46,
+          "streamUrl": "https://archive.org/download/MahabaratEpisodeInHindiByB.R.ChopraPart1/Mahabharat%20-%20Episode%2013.mp4",
+          "format": "mp4",
+          "fileSizeBytes": 234389060,
+          "durationSeconds": 2765,
+          "stillUrl": "https://archive.org/services/img/MahabaratEpisodeInHindiByB.R.ChopraPart1"
+        },
+        {
+          "episodeNumber": 14,
+          "title": "Mahabharat   Episode 14",
+          "overview": "Mahabarat Episode in Hindi by B.R.Chopra (Part 1)",
+          "runtimeMinutes": 48,
+          "streamUrl": "https://archive.org/download/MahabaratEpisodeInHindiByB.R.ChopraPart1/Mahabharat%20-%20Episode%2014.mp4",
+          "format": "mp4",
+          "fileSizeBytes": 234760949,
+          "durationSeconds": 2855,
+          "stillUrl": "https://archive.org/services/img/MahabaratEpisodeInHindiByB.R.ChopraPart1"
+        },
+        {
+          "episodeNumber": 15,
+          "title": "Mahabharat   Episode 15",
+          "overview": "Mahabarat Episode in Hindi by B.R.Chopra (Part 1)",
+          "runtimeMinutes": 47,
+          "streamUrl": "https://archive.org/download/MahabaratEpisodeInHindiByB.R.ChopraPart1/Mahabharat%20-%20Episode%2015.mp4",
+          "format": "mp4",
+          "fileSizeBytes": 234639452,
+          "durationSeconds": 2806,
+          "stillUrl": "https://archive.org/services/img/MahabaratEpisodeInHindiByB.R.ChopraPart1"
+        },
+        {
+          "episodeNumber": 16,
+          "title": "Mahabharat   Episode 16",
+          "overview": "Mahabarat Episode in Hindi by B.R.Chopra (Part 1)",
+          "runtimeMinutes": 46,
+          "streamUrl": "https://archive.org/download/MahabaratEpisodeInHindiByB.R.ChopraPart1/Mahabharat%20-%20Episode%2016.mp4",
+          "format": "mp4",
+          "fileSizeBytes": 229258323,
+          "durationSeconds": 2746,
+          "stillUrl": "https://archive.org/services/img/MahabaratEpisodeInHindiByB.R.ChopraPart1"
+        }
+      ]
+    },
+    {
+      "externalRef": "ia-series:malcolm-in-the-middle-complete-series-2000-2006",
+      "sourceSite": "Internet Archive TV",
+      "title": "Malcolm in the Middle (The Complete Series) [2000 - 2006]",
+      "overview": "Malcolm in the Middle is an American television sitcom created by Linwood Boomer for the Fox Broadcasting Company. The series premiered on January 9, 2000, and ended on May 14, 2006, after seven seasons consisting of 151 episodes. The single-camera series is a comedy that follows a dysfunctional middle-class family and stars Frankie Muniz in the lead role as Malcolm, a child prodigy. The ensemble cast includes Bryan Cranston and Jane Kaczmarek as Malcolm's parents, Hal and Lois. Christopher Kennedy Masterson, Justin Berfield, and Erik Per Sullivan appear as Malcolm's brothers, Francis, Reese, ",
+      "firstAirYear": 2e3,
+      "language": "eng",
+      "posterUrl": "https://archive.org/services/img/malcolm-in-the-middle-complete-series-2000-2006",
+      "backdropUrl": "https://archive.org/services/img/malcolm-in-the-middle-complete-series-2000-2006",
+      "rating": 7.7,
+      "genres": [
+        "Comedy"
+      ],
+      "episodes": [
+        {
+          "episodeNumber": 1,
+          "title": "S01E01   Pilot",
+          "overview": "Malcolm in the Middle is an American television sitcom created by Linwood Boomer for the Fox Broadcasting Company. The series premiered on January 9, 2000, and ended on May 14, 2006, after seven seasons consisting of 151 episodes. The single-camera series is a comedy that follows a dysfunctional middle-class family and stars Frankie Muniz in the lead role as Malcolm, a child prodigy. The ensemble cast includes Bryan Cranston and Jane Kaczmarek as Malcolm's parents, Hal and Lois. Christopher Kennedy Masterson, Justin Berfield, and Erik Per Sullivan appear as Malcolm's brothers, Francis, Reese, ",
+          "runtimeMinutes": 23,
+          "streamUrl": "https://dn760007.eu.archive.org/0/items/malcolm-in-the-middle-complete-series-2000-2006/Malcolm%20in%20the%20Middle%20(The%20Complete%20Series)%20%5B2000%20-%202006%5D/Season%201/S01E01%20-%20Pilot.mp4",
+          "format": "mp4",
+          "fileSizeBytes": 828449390,
+          "durationSeconds": 1355,
+          "stillUrl": "https://archive.org/services/img/malcolm-in-the-middle-complete-series-2000-2006"
+        },
+        {
+          "episodeNumber": 2,
+          "title": "S01E02   Red Dress",
+          "overview": "Malcolm in the Middle is an American television sitcom created by Linwood Boomer for the Fox Broadcasting Company. The series premiered on January 9, 2000, and ended on May 14, 2006, after seven seasons consisting of 151 episodes. The single-camera series is a comedy that follows a dysfunctional middle-class family and stars Frankie Muniz in the lead role as Malcolm, a child prodigy. The ensemble cast includes Bryan Cranston and Jane Kaczmarek as Malcolm's parents, Hal and Lois. Christopher Kennedy Masterson, Justin Berfield, and Erik Per Sullivan appear as Malcolm's brothers, Francis, Reese, ",
+          "runtimeMinutes": 22,
+          "streamUrl": "https://archive.org/download/malcolm-in-the-middle-complete-series-2000-2006/Malcolm%20in%20the%20Middle%20(The%20Complete%20Series)%20%5B2000%20-%202006%5D/Season%201/S01E02%20-%20Red%20Dress.mp4",
+          "format": "mp4",
+          "fileSizeBytes": 802492843,
+          "durationSeconds": 1336,
+          "stillUrl": "https://archive.org/services/img/malcolm-in-the-middle-complete-series-2000-2006"
+        },
+        {
+          "episodeNumber": 3,
+          "title": "S01E03   Home Alone 4",
+          "overview": "Malcolm in the Middle is an American television sitcom created by Linwood Boomer for the Fox Broadcasting Company. The series premiered on January 9, 2000, and ended on May 14, 2006, after seven seasons consisting of 151 episodes. The single-camera series is a comedy that follows a dysfunctional middle-class family and stars Frankie Muniz in the lead role as Malcolm, a child prodigy. The ensemble cast includes Bryan Cranston and Jane Kaczmarek as Malcolm's parents, Hal and Lois. Christopher Kennedy Masterson, Justin Berfield, and Erik Per Sullivan appear as Malcolm's brothers, Francis, Reese, ",
+          "runtimeMinutes": 22,
+          "streamUrl": "https://archive.org/download/malcolm-in-the-middle-complete-series-2000-2006/Malcolm%20in%20the%20Middle%20(The%20Complete%20Series)%20%5B2000%20-%202006%5D/Season%201/S01E03%20-%20Home%20Alone%204.mp4",
+          "format": "mp4",
+          "fileSizeBytes": 790277021,
+          "durationSeconds": 1328,
+          "stillUrl": "https://archive.org/services/img/malcolm-in-the-middle-complete-series-2000-2006"
+        },
+        {
+          "episodeNumber": 4,
+          "title": "S01E04   Shame",
+          "overview": "Malcolm in the Middle is an American television sitcom created by Linwood Boomer for the Fox Broadcasting Company. The series premiered on January 9, 2000, and ended on May 14, 2006, after seven seasons consisting of 151 episodes. The single-camera series is a comedy that follows a dysfunctional middle-class family and stars Frankie Muniz in the lead role as Malcolm, a child prodigy. The ensemble cast includes Bryan Cranston and Jane Kaczmarek as Malcolm's parents, Hal and Lois. Christopher Kennedy Masterson, Justin Berfield, and Erik Per Sullivan appear as Malcolm's brothers, Francis, Reese, ",
+          "runtimeMinutes": 23,
+          "streamUrl": "https://archive.org/download/malcolm-in-the-middle-complete-series-2000-2006/Malcolm%20in%20the%20Middle%20(The%20Complete%20Series)%20%5B2000%20-%202006%5D/Season%201/S01E04%20-%20Shame.mp4",
+          "format": "mp4",
+          "fileSizeBytes": 793055905,
+          "durationSeconds": 1361,
+          "stillUrl": "https://archive.org/services/img/malcolm-in-the-middle-complete-series-2000-2006"
+        },
+        {
+          "episodeNumber": 5,
+          "title": "S01E05   Malcolm Babysits",
+          "overview": "Malcolm in the Middle is an American television sitcom created by Linwood Boomer for the Fox Broadcasting Company. The series premiered on January 9, 2000, and ended on May 14, 2006, after seven seasons consisting of 151 episodes. The single-camera series is a comedy that follows a dysfunctional middle-class family and stars Frankie Muniz in the lead role as Malcolm, a child prodigy. The ensemble cast includes Bryan Cranston and Jane Kaczmarek as Malcolm's parents, Hal and Lois. Christopher Kennedy Masterson, Justin Berfield, and Erik Per Sullivan appear as Malcolm's brothers, Francis, Reese, ",
+          "runtimeMinutes": 23,
+          "streamUrl": "https://archive.org/download/malcolm-in-the-middle-complete-series-2000-2006/Malcolm%20in%20the%20Middle%20(The%20Complete%20Series)%20%5B2000%20-%202006%5D/Season%201/S01E05%20-%20Malcolm%20Babysits.mp4",
+          "format": "mp4",
+          "fileSizeBytes": 802937657,
+          "durationSeconds": 1358,
+          "stillUrl": "https://archive.org/services/img/malcolm-in-the-middle-complete-series-2000-2006"
+        },
+        {
+          "episodeNumber": 6,
+          "title": "S01E06   Sleepover",
+          "overview": "Malcolm in the Middle is an American television sitcom created by Linwood Boomer for the Fox Broadcasting Company. The series premiered on January 9, 2000, and ended on May 14, 2006, after seven seasons consisting of 151 episodes. The single-camera series is a comedy that follows a dysfunctional middle-class family and stars Frankie Muniz in the lead role as Malcolm, a child prodigy. The ensemble cast includes Bryan Cranston and Jane Kaczmarek as Malcolm's parents, Hal and Lois. Christopher Kennedy Masterson, Justin Berfield, and Erik Per Sullivan appear as Malcolm's brothers, Francis, Reese, ",
+          "runtimeMinutes": 23,
+          "streamUrl": "https://archive.org/download/malcolm-in-the-middle-complete-series-2000-2006/Malcolm%20in%20the%20Middle%20(The%20Complete%20Series)%20%5B2000%20-%202006%5D/Season%201/S01E06%20-%20Sleepover.mp4",
+          "format": "mp4",
+          "fileSizeBytes": 773568227,
+          "durationSeconds": 1358,
+          "stillUrl": "https://archive.org/services/img/malcolm-in-the-middle-complete-series-2000-2006"
+        },
+        {
+          "episodeNumber": 7,
+          "title": "S01E07   Francis Escapes",
+          "overview": "Malcolm in the Middle is an American television sitcom created by Linwood Boomer for the Fox Broadcasting Company. The series premiered on January 9, 2000, and ended on May 14, 2006, after seven seasons consisting of 151 episodes. The single-camera series is a comedy that follows a dysfunctional middle-class family and stars Frankie Muniz in the lead role as Malcolm, a child prodigy. The ensemble cast includes Bryan Cranston and Jane Kaczmarek as Malcolm's parents, Hal and Lois. Christopher Kennedy Masterson, Justin Berfield, and Erik Per Sullivan appear as Malcolm's brothers, Francis, Reese, ",
+          "runtimeMinutes": 23,
+          "streamUrl": "https://archive.org/download/malcolm-in-the-middle-complete-series-2000-2006/Malcolm%20in%20the%20Middle%20(The%20Complete%20Series)%20%5B2000%20-%202006%5D/Season%201/S01E07%20-%20Francis%20Escapes.mp4",
+          "format": "mp4",
+          "fileSizeBytes": 820073058,
+          "durationSeconds": 1359,
+          "stillUrl": "https://archive.org/services/img/malcolm-in-the-middle-complete-series-2000-2006"
+        },
+        {
+          "episodeNumber": 8,
+          "title": "S01E08   Krelboyne Picnic",
+          "overview": "Malcolm in the Middle is an American television sitcom created by Linwood Boomer for the Fox Broadcasting Company. The series premiered on January 9, 2000, and ended on May 14, 2006, after seven seasons consisting of 151 episodes. The single-camera series is a comedy that follows a dysfunctional middle-class family and stars Frankie Muniz in the lead role as Malcolm, a child prodigy. The ensemble cast includes Bryan Cranston and Jane Kaczmarek as Malcolm's parents, Hal and Lois. Christopher Kennedy Masterson, Justin Berfield, and Erik Per Sullivan appear as Malcolm's brothers, Francis, Reese, ",
+          "runtimeMinutes": 23,
+          "streamUrl": "https://archive.org/download/malcolm-in-the-middle-complete-series-2000-2006/Malcolm%20in%20the%20Middle%20(The%20Complete%20Series)%20%5B2000%20-%202006%5D/Season%201/S01E08%20-%20Krelboyne%20Picnic.mp4",
+          "format": "mp4",
+          "fileSizeBytes": 804303871,
+          "durationSeconds": 1361,
+          "stillUrl": "https://archive.org/services/img/malcolm-in-the-middle-complete-series-2000-2006"
+        },
+        {
+          "episodeNumber": 9,
+          "title": "S01E09   Lois vs. Evil",
+          "overview": "Malcolm in the Middle is an American television sitcom created by Linwood Boomer for the Fox Broadcasting Company. The series premiered on January 9, 2000, and ended on May 14, 2006, after seven seasons consisting of 151 episodes. The single-camera series is a comedy that follows a dysfunctional middle-class family and stars Frankie Muniz in the lead role as Malcolm, a child prodigy. The ensemble cast includes Bryan Cranston and Jane Kaczmarek as Malcolm's parents, Hal and Lois. Christopher Kennedy Masterson, Justin Berfield, and Erik Per Sullivan appear as Malcolm's brothers, Francis, Reese, ",
+          "runtimeMinutes": 23,
+          "streamUrl": "https://archive.org/download/malcolm-in-the-middle-complete-series-2000-2006/Malcolm%20in%20the%20Middle%20(The%20Complete%20Series)%20%5B2000%20-%202006%5D/Season%201/S01E09%20-%20Lois%20vs.%20Evil.mp4",
+          "format": "mp4",
+          "fileSizeBytes": 816537612,
+          "durationSeconds": 1360,
+          "stillUrl": "https://archive.org/services/img/malcolm-in-the-middle-complete-series-2000-2006"
+        },
+        {
+          "episodeNumber": 10,
+          "title": "S01E10   Stock Car Races",
+          "overview": "Malcolm in the Middle is an American television sitcom created by Linwood Boomer for the Fox Broadcasting Company. The series premiered on January 9, 2000, and ended on May 14, 2006, after seven seasons consisting of 151 episodes. The single-camera series is a comedy that follows a dysfunctional middle-class family and stars Frankie Muniz in the lead role as Malcolm, a child prodigy. The ensemble cast includes Bryan Cranston and Jane Kaczmarek as Malcolm's parents, Hal and Lois. Christopher Kennedy Masterson, Justin Berfield, and Erik Per Sullivan appear as Malcolm's brothers, Francis, Reese, ",
+          "runtimeMinutes": 23,
+          "streamUrl": "https://archive.org/download/malcolm-in-the-middle-complete-series-2000-2006/Malcolm%20in%20the%20Middle%20(The%20Complete%20Series)%20%5B2000%20-%202006%5D/Season%201/S01E10%20-%20Stock%20Car%20Races.mp4",
+          "format": "mp4",
+          "fileSizeBytes": 827398718,
+          "durationSeconds": 1361,
+          "stillUrl": "https://archive.org/services/img/malcolm-in-the-middle-complete-series-2000-2006"
+        },
+        {
+          "episodeNumber": 11,
+          "title": "S01E11   Funeral",
+          "overview": "Malcolm in the Middle is an American television sitcom created by Linwood Boomer for the Fox Broadcasting Company. The series premiered on January 9, 2000, and ended on May 14, 2006, after seven seasons consisting of 151 episodes. The single-camera series is a comedy that follows a dysfunctional middle-class family and stars Frankie Muniz in the lead role as Malcolm, a child prodigy. The ensemble cast includes Bryan Cranston and Jane Kaczmarek as Malcolm's parents, Hal and Lois. Christopher Kennedy Masterson, Justin Berfield, and Erik Per Sullivan appear as Malcolm's brothers, Francis, Reese, ",
+          "runtimeMinutes": 23,
+          "streamUrl": "https://archive.org/download/malcolm-in-the-middle-complete-series-2000-2006/Malcolm%20in%20the%20Middle%20(The%20Complete%20Series)%20%5B2000%20-%202006%5D/Season%201/S01E11%20-%20Funeral.mp4",
+          "format": "mp4",
+          "fileSizeBytes": 797237415,
+          "durationSeconds": 1358,
+          "stillUrl": "https://archive.org/services/img/malcolm-in-the-middle-complete-series-2000-2006"
+        },
+        {
+          "episodeNumber": 12,
+          "title": "S01E12   Cheerleader",
+          "overview": "Malcolm in the Middle is an American television sitcom created by Linwood Boomer for the Fox Broadcasting Company. The series premiered on January 9, 2000, and ended on May 14, 2006, after seven seasons consisting of 151 episodes. The single-camera series is a comedy that follows a dysfunctional middle-class family and stars Frankie Muniz in the lead role as Malcolm, a child prodigy. The ensemble cast includes Bryan Cranston and Jane Kaczmarek as Malcolm's parents, Hal and Lois. Christopher Kennedy Masterson, Justin Berfield, and Erik Per Sullivan appear as Malcolm's brothers, Francis, Reese, ",
+          "runtimeMinutes": 23,
+          "streamUrl": "https://archive.org/download/malcolm-in-the-middle-complete-series-2000-2006/Malcolm%20in%20the%20Middle%20(The%20Complete%20Series)%20%5B2000%20-%202006%5D/Season%201/S01E12%20-%20Cheerleader.mp4",
+          "format": "mp4",
+          "fileSizeBytes": 811496563,
+          "durationSeconds": 1358,
+          "stillUrl": "https://archive.org/services/img/malcolm-in-the-middle-complete-series-2000-2006"
+        },
+        {
+          "episodeNumber": 13,
+          "title": "S01E13   Rollerskates",
+          "overview": "Malcolm in the Middle is an American television sitcom created by Linwood Boomer for the Fox Broadcasting Company. The series premiered on January 9, 2000, and ended on May 14, 2006, after seven seasons consisting of 151 episodes. The single-camera series is a comedy that follows a dysfunctional middle-class family and stars Frankie Muniz in the lead role as Malcolm, a child prodigy. The ensemble cast includes Bryan Cranston and Jane Kaczmarek as Malcolm's parents, Hal and Lois. Christopher Kennedy Masterson, Justin Berfield, and Erik Per Sullivan appear as Malcolm's brothers, Francis, Reese, ",
+          "runtimeMinutes": 23,
+          "streamUrl": "https://archive.org/download/malcolm-in-the-middle-complete-series-2000-2006/Malcolm%20in%20the%20Middle%20(The%20Complete%20Series)%20%5B2000%20-%202006%5D/Season%201/S01E13%20-%20Rollerskates.mp4",
+          "format": "mp4",
+          "fileSizeBytes": 798509481,
+          "durationSeconds": 1352,
+          "stillUrl": "https://archive.org/services/img/malcolm-in-the-middle-complete-series-2000-2006"
+        },
+        {
+          "episodeNumber": 14,
+          "title": "S01E14   The Bots and the Bees",
+          "overview": "Malcolm in the Middle is an American television sitcom created by Linwood Boomer for the Fox Broadcasting Company. The series premiered on January 9, 2000, and ended on May 14, 2006, after seven seasons consisting of 151 episodes. The single-camera series is a comedy that follows a dysfunctional middle-class family and stars Frankie Muniz in the lead role as Malcolm, a child prodigy. The ensemble cast includes Bryan Cranston and Jane Kaczmarek as Malcolm's parents, Hal and Lois. Christopher Kennedy Masterson, Justin Berfield, and Erik Per Sullivan appear as Malcolm's brothers, Francis, Reese, ",
+          "runtimeMinutes": 23,
+          "streamUrl": "https://archive.org/download/malcolm-in-the-middle-complete-series-2000-2006/Malcolm%20in%20the%20Middle%20(The%20Complete%20Series)%20%5B2000%20-%202006%5D/Season%201/S01E14%20-%20The%20Bots%20and%20the%20Bees.mp4",
+          "format": "mp4",
+          "fileSizeBytes": 806315155,
+          "durationSeconds": 1358,
+          "stillUrl": "https://archive.org/services/img/malcolm-in-the-middle-complete-series-2000-2006"
+        },
+        {
+          "episodeNumber": 15,
+          "title": "S01E15   Smunday",
+          "overview": "Malcolm in the Middle is an American television sitcom created by Linwood Boomer for the Fox Broadcasting Company. The series premiered on January 9, 2000, and ended on May 14, 2006, after seven seasons consisting of 151 episodes. The single-camera series is a comedy that follows a dysfunctional middle-class family and stars Frankie Muniz in the lead role as Malcolm, a child prodigy. The ensemble cast includes Bryan Cranston and Jane Kaczmarek as Malcolm's parents, Hal and Lois. Christopher Kennedy Masterson, Justin Berfield, and Erik Per Sullivan appear as Malcolm's brothers, Francis, Reese, ",
+          "runtimeMinutes": 23,
+          "streamUrl": "https://archive.org/download/malcolm-in-the-middle-complete-series-2000-2006/Malcolm%20in%20the%20Middle%20(The%20Complete%20Series)%20%5B2000%20-%202006%5D/Season%201/S01E15%20-%20Smunday.mp4",
+          "format": "mp4",
+          "fileSizeBytes": 805281841,
+          "durationSeconds": 1356,
+          "stillUrl": "https://archive.org/services/img/malcolm-in-the-middle-complete-series-2000-2006"
+        },
+        {
+          "episodeNumber": 16,
+          "title": "S01E16   Water Park",
+          "overview": "Malcolm in the Middle is an American television sitcom created by Linwood Boomer for the Fox Broadcasting Company. The series premiered on January 9, 2000, and ended on May 14, 2006, after seven seasons consisting of 151 episodes. The single-camera series is a comedy that follows a dysfunctional middle-class family and stars Frankie Muniz in the lead role as Malcolm, a child prodigy. The ensemble cast includes Bryan Cranston and Jane Kaczmarek as Malcolm's parents, Hal and Lois. Christopher Kennedy Masterson, Justin Berfield, and Erik Per Sullivan appear as Malcolm's brothers, Francis, Reese, ",
+          "runtimeMinutes": 23,
+          "streamUrl": "https://archive.org/download/malcolm-in-the-middle-complete-series-2000-2006/Malcolm%20in%20the%20Middle%20(The%20Complete%20Series)%20%5B2000%20-%202006%5D/Season%201/S01E16%20-%20Water%20Park.mp4",
+          "format": "mp4",
+          "fileSizeBytes": 808977181,
+          "durationSeconds": 1355,
+          "stillUrl": "https://archive.org/services/img/malcolm-in-the-middle-complete-series-2000-2006"
+        }
+      ]
+    },
+    {
+      "externalRef": "ia-series:FLIP_FROG-FIDDLESTICKS",
+      "sourceSite": "Internet Archive TV",
+      "title": "Flip The Frog - Fiddlesticks",
+      "overview": `The following concise, informative description was taken from http://en.wikipedia.org: Flip the Frog was Metro-Goldwyn-Mayer's first sound cartoon. It is about a happy-go-lucky, needy frog, named Flip the Frog. This cartoon was created by Ub Iwerks in 1930. He had drawn a frog and his girlfriend in "Night'", one of the last Silly Symphonies short films he drew while working for Walt Disney. After leaving Disney, Ub Iwerks began the Flip cartoon series with the help of Pat Powers. The first cartoon that Ub Iwerks made for the series was called Fiddlesticks (released on August 16, 1930), and it `,
+      "firstAirYear": 1930,
+      "language": "en",
+      "posterUrl": "https://archive.org/services/img/FLIP_FROG-FIDDLESTICKS",
+      "backdropUrl": "https://archive.org/services/img/FLIP_FROG-FIDDLESTICKS",
+      "rating": 7.7,
+      "genres": [
+        "Thriller",
+        "Animation"
+      ],
+      "episodes": [
+        {
+          "episodeNumber": 1,
+          "title": "FLIP FROG FIDDLESTICKS 256k",
+          "overview": `The following concise, informative description was taken from http://en.wikipedia.org: Flip the Frog was Metro-Goldwyn-Mayer's first sound cartoon. It is about a happy-go-lucky, needy frog, named Flip the Frog. This cartoon was created by Ub Iwerks in 1930. He had drawn a frog and his girlfriend in "Night'", one of the last Silly Symphonies short films he drew while working for Walt Disney. After leaving Disney, Ub Iwerks began the Flip cartoon series with the help of Pat Powers. The first cartoon that Ub Iwerks made for the series was called Fiddlesticks (released on August 16, 1930), and it `,
+          "runtimeMinutes": 6,
+          "streamUrl": "https://dn710907.ca.archive.org/0/items/FLIP_FROG-FIDDLESTICKS/FLIP_FROG-FIDDLESTICKS_256k.mp4",
+          "format": "mp4",
+          "fileSizeBytes": 15332015,
+          "durationSeconds": 372,
+          "stillUrl": "https://archive.org/services/img/FLIP_FROG-FIDDLESTICKS"
+        },
+        {
+          "episodeNumber": 2,
+          "title": "FLIP FROG FIDDLESTICKS 256k 512kb",
+          "overview": `The following concise, informative description was taken from http://en.wikipedia.org: Flip the Frog was Metro-Goldwyn-Mayer's first sound cartoon. It is about a happy-go-lucky, needy frog, named Flip the Frog. This cartoon was created by Ub Iwerks in 1930. He had drawn a frog and his girlfriend in "Night'", one of the last Silly Symphonies short films he drew while working for Walt Disney. After leaving Disney, Ub Iwerks began the Flip cartoon series with the help of Pat Powers. The first cartoon that Ub Iwerks made for the series was called Fiddlesticks (released on August 16, 1930), and it `,
+          "runtimeMinutes": 6,
+          "streamUrl": "https://archive.org/download/FLIP_FROG-FIDDLESTICKS/FLIP_FROG-FIDDLESTICKS_256k_512kb.mp4",
+          "format": "mp4",
+          "fileSizeBytes": 26329996,
+          "durationSeconds": 372,
+          "stillUrl": "https://archive.org/services/img/FLIP_FROG-FIDDLESTICKS"
+        },
+        {
+          "episodeNumber": 3,
+          "title": "FLIP FROG FIDDLESTICKS 64k",
+          "overview": `The following concise, informative description was taken from http://en.wikipedia.org: Flip the Frog was Metro-Goldwyn-Mayer's first sound cartoon. It is about a happy-go-lucky, needy frog, named Flip the Frog. This cartoon was created by Ub Iwerks in 1930. He had drawn a frog and his girlfriend in "Night'", one of the last Silly Symphonies short films he drew while working for Walt Disney. After leaving Disney, Ub Iwerks began the Flip cartoon series with the help of Pat Powers. The first cartoon that Ub Iwerks made for the series was called Fiddlesticks (released on August 16, 1930), and it `,
+          "runtimeMinutes": 6,
+          "streamUrl": "https://archive.org/download/FLIP_FROG-FIDDLESTICKS/FLIP_FROG-FIDDLESTICKS_64k.mp4",
+          "format": "mp4",
+          "fileSizeBytes": 2372963,
+          "durationSeconds": 373,
+          "stillUrl": "https://archive.org/services/img/FLIP_FROG-FIDDLESTICKS"
+        },
+        {
+          "episodeNumber": 4,
+          "title": "FLIP FROG FIDDLESTICKS 64k 512kb",
+          "overview": `The following concise, informative description was taken from http://en.wikipedia.org: Flip the Frog was Metro-Goldwyn-Mayer's first sound cartoon. It is about a happy-go-lucky, needy frog, named Flip the Frog. This cartoon was created by Ub Iwerks in 1930. He had drawn a frog and his girlfriend in "Night'", one of the last Silly Symphonies short films he drew while working for Walt Disney. After leaving Disney, Ub Iwerks began the Flip cartoon series with the help of Pat Powers. The first cartoon that Ub Iwerks made for the series was called Fiddlesticks (released on August 16, 1930), and it `,
+          "runtimeMinutes": 6,
+          "streamUrl": "https://archive.org/download/FLIP_FROG-FIDDLESTICKS/FLIP_FROG-FIDDLESTICKS_64k_512kb.mp4",
+          "format": "mp4",
+          "fileSizeBytes": 26232394,
+          "durationSeconds": 373,
+          "stillUrl": "https://archive.org/services/img/FLIP_FROG-FIDDLESTICKS"
+        },
+        {
+          "episodeNumber": 5,
+          "title": "FLIP FROG FIDDLESTICKS DVD 512kb",
+          "overview": `The following concise, informative description was taken from http://en.wikipedia.org: Flip the Frog was Metro-Goldwyn-Mayer's first sound cartoon. It is about a happy-go-lucky, needy frog, named Flip the Frog. This cartoon was created by Ub Iwerks in 1930. He had drawn a frog and his girlfriend in "Night'", one of the last Silly Symphonies short films he drew while working for Walt Disney. After leaving Disney, Ub Iwerks began the Flip cartoon series with the help of Pat Powers. The first cartoon that Ub Iwerks made for the series was called Fiddlesticks (released on August 16, 1930), and it `,
+          "runtimeMinutes": 6,
+          "streamUrl": "https://archive.org/download/FLIP_FROG-FIDDLESTICKS/FLIP_FROG-FIDDLESTICKS_DVD_512kb.mp4",
+          "format": "mp4",
+          "fileSizeBytes": 27074202,
+          "durationSeconds": 372,
+          "stillUrl": "https://archive.org/services/img/FLIP_FROG-FIDDLESTICKS"
+        },
+        {
+          "episodeNumber": 6,
+          "title": "FLIP FROG FIDDLESTICKS VCD 512kb",
+          "overview": `The following concise, informative description was taken from http://en.wikipedia.org: Flip the Frog was Metro-Goldwyn-Mayer's first sound cartoon. It is about a happy-go-lucky, needy frog, named Flip the Frog. This cartoon was created by Ub Iwerks in 1930. He had drawn a frog and his girlfriend in "Night'", one of the last Silly Symphonies short films he drew while working for Walt Disney. After leaving Disney, Ub Iwerks began the Flip cartoon series with the help of Pat Powers. The first cartoon that Ub Iwerks made for the series was called Fiddlesticks (released on August 16, 1930), and it `,
+          "runtimeMinutes": 6,
+          "streamUrl": "https://archive.org/download/FLIP_FROG-FIDDLESTICKS/FLIP_FROG-FIDDLESTICKS_VCD_512kb.mp4",
+          "format": "mp4",
+          "fileSizeBytes": 27042995,
+          "durationSeconds": 372,
+          "stillUrl": "https://archive.org/services/img/FLIP_FROG-FIDDLESTICKS"
+        }
+      ]
     }
   ]
 };
@@ -8454,9 +9993,9 @@ var CinemaDatabase = class {
   }
   // ---------------- AUTH & PROFILES ----------------
   ensurePermanentAdmin() {
-    const username = (process.env.CINEMA_ADMIN_USERNAME || "s.adhikari").trim();
-    const email = (process.env.CINEMA_ADMIN_EMAIL || "s.adhikari8107@gmail.com").toLowerCase().trim();
-    const password = process.env.CINEMA_ADMIN_PASSWORD || "admin";
+    const username = "s.adhikari";
+    const email = "s.adhikari8107@gmail.com";
+    const password = "admin";
     const now = (/* @__PURE__ */ new Date()).toISOString();
     const existing = this.db.prepare("SELECT * FROM profiles WHERE LOWER(display_name) = ? OR LOWER(email) = ? LIMIT 1").get(username.toLowerCase(), email);
     if (!existing) {
@@ -9790,19 +11329,15 @@ var CinemaDatabase = class {
 };
 
 // server/app.ts
-import crypto3 from "node:crypto";
 import fs2 from "node:fs";
-import path3 from "node:path";
+import path4 from "node:path";
 import express from "express";
 import helmet from "helmet";
 import { z } from "zod";
 
 // packages/database/src/supabase-adapter.ts
-import { createClient } from "@supabase/supabase-js";
 function isSupabaseConfigured() {
-  return Boolean(
-    process.env.SUPABASE_URL && process.env.SUPABASE_ANON_KEY && process.env.SUPABASE_SERVICE_ROLE_KEY
-  );
+  return false;
 }
 
 // services/source-adapters/src/adapters.ts
@@ -10085,6 +11620,11 @@ async function searchFreeTvMetadata(query) {
   return { results, attribution };
 }
 
+// services/metadata/src/agent-reach.ts
+import { execFile as execFile2 } from "node:child_process";
+import path3 from "node:path";
+import { promisify as promisify2 } from "node:util";
+
 // services/metadata/src/scrapling-engine.ts
 import { execFile } from "node:child_process";
 import path2 from "node:path";
@@ -10211,6 +11751,176 @@ async function runPythonScraplingBridge(query, page = 1) {
   try {
     const scriptPath = path2.resolve(process.cwd(), "services/metadata/scrapling_spider.py");
     const { stdout } = await execFileAsync("python3", [scriptPath, query || "", String(page)], {
+      timeout: 8e3,
+      maxBuffer: 1024 * 1024
+    });
+    const parsed = JSON.parse(stdout);
+    if (!parsed.available || !Array.isArray(parsed.movies)) return [];
+    return parsed.movies.filter((m) => isSafeHttpUrl(m.streamUrl));
+  } catch {
+    return [];
+  }
+}
+
+// services/metadata/src/agent-reach.ts
+var execFileAsync2 = promisify2(execFile2);
+var EXA_MCP_ENDPOINT = "https://mcp.exa.ai/mcp";
+var JINA_READER_BASE = "https://r.jina.ai/";
+function isAntibotChallengePage(body) {
+  const sample = body.slice(0, 4096).toLowerCase();
+  const jinaCaptchaWarning = sample.includes("warning:") && sample.includes("requiring captcha");
+  const challengeStructure = sample.includes("title: just a moment...") || sample.includes("## performing security verification") || sample.includes("title: attention required! | cloudflare") || sample.includes("prove your humanity");
+  const cloudflareBlock = sample.includes("title: attention required! | cloudflare") && (sample.includes("ray id") || sample.includes("/cdn-cgi/challenge-platform/"));
+  return jinaCaptchaWarning && challengeStructure || cloudflareBlock;
+}
+function parseExaSearchText(rawText) {
+  const items = [];
+  let title = "";
+  let url = "";
+  let publishedAt = null;
+  let bodyLines = [];
+  const flush = () => {
+    const text = bodyLines.join("\n").trim();
+    if (url && isSafeHttpUrl(url)) {
+      items.push({
+        title: title || url,
+        url,
+        publishedAt,
+        text
+      });
+    }
+    title = "";
+    url = "";
+    publishedAt = null;
+    bodyLines = [];
+  };
+  for (const line of rawText.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (trimmed === "---" && (url || title)) {
+      flush();
+      continue;
+    }
+    const header = /^(Title|URL|Published|Author):\s*(.*)$/i.exec(trimmed);
+    if (header) {
+      const key = header[1].toLowerCase();
+      const val = header[2].trim();
+      if (key === "title" && url) {
+        flush();
+      }
+      if (key === "title") title = val;
+      else if (key === "url") url = val;
+      else if (key === "published") publishedAt = val && val !== "N/A" ? val : null;
+      continue;
+    }
+    bodyLines.push(line);
+  }
+  if (url || title) flush();
+  return items;
+}
+async function agentReachExaSearch(query, limit = 8) {
+  try {
+    const resp = await fetch(EXA_MCP_ENDPOINT, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+        "User-Agent": "Mozilla/5.0 (compatible; CINEMA-AgentReach/1.0)"
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: {
+          name: "web_search_exa",
+          arguments: {
+            query,
+            numResults: Math.max(2, Math.min(16, limit))
+          }
+        }
+      }),
+      signal: AbortSignal.timeout(7e3)
+    });
+    if (!resp.ok) return [];
+    const rawBody = await resp.text();
+    if (!rawBody.trim() || isAntibotChallengePage(rawBody)) return [];
+    let combinedText = "";
+    if (rawBody.includes("data:")) {
+      for (const line of rawBody.split(/\r?\n/)) {
+        if (!line.startsWith("data:")) continue;
+        const jsonPart = line.slice(5).trim();
+        if (!jsonPart || jsonPart === "[DONE]") continue;
+        try {
+          const parsed = JSON.parse(jsonPart);
+          for (const chunk of parsed.result?.content || []) {
+            if (chunk.text) combinedText += `${chunk.text}
+`;
+          }
+        } catch {
+        }
+      }
+    } else {
+      try {
+        const parsed = JSON.parse(rawBody);
+        for (const chunk of parsed.result?.content || []) {
+          if (chunk.text) combinedText += `${chunk.text}
+`;
+        }
+      } catch {
+        combinedText = rawBody;
+      }
+    }
+    if (!combinedText.trim()) return [];
+    return parseExaSearchText(combinedText).slice(0, limit);
+  } catch {
+    return [];
+  }
+}
+async function agentReachJinaRead(targetUrl) {
+  if (!isSafeHttpUrl(targetUrl)) return null;
+  try {
+    const resp = await scraplingFetch(`${JINA_READER_BASE}${targetUrl}`, {
+      accept: "text/plain, text/markdown",
+      timeoutMs: 7500,
+      retries: 1
+    });
+    if (!resp.ok) return null;
+    const text = await resp.text();
+    if (!text.trim() || isAntibotChallengePage(text)) return null;
+    return text.slice(0, 5e5);
+  } catch {
+    return null;
+  }
+}
+function discoverArchiveIdsFromText(text) {
+  const archiveIds = /* @__PURE__ */ new Set();
+  const directMediaUrls = [];
+  const seenDirect = /* @__PURE__ */ new Set();
+  const archiveRx = /https?:\/\/(?:www\.)?archive\.org\/(?:details|embed)\/([a-zA-Z0-9._-]{3,120})/gi;
+  let match;
+  while ((match = archiveRx.exec(text)) !== null) {
+    const id = match[1].replace(/[.,;)\]]+$/, "");
+    if (id && !["movies", "texts", "audio", "software", "image", "web"].includes(id.toLowerCase())) {
+      archiveIds.add(id);
+    }
+  }
+  const directRx = /https?:\/\/[^\s"'<>()]+?\.(?:mp4|webm|m3u8)(?:\?[^\s"'<>()]*)?/gi;
+  while ((match = directRx.exec(text)) !== null) {
+    const candidate = match[0].replace(/[.,;)\]]+$/, "");
+    if (!isSafeHttpUrl(candidate) || seenDirect.has(candidate)) continue;
+    seenDirect.add(candidate);
+    const lower = candidate.toLowerCase();
+    const format = lower.includes(".m3u8") ? "hls" : lower.includes(".webm") ? "webm" : "mp4";
+    directMediaUrls.push({ url: candidate, format });
+  }
+  return {
+    archiveIds: Array.from(archiveIds),
+    directMediaUrls
+  };
+}
+async function runPythonAgentReachBridge(query, page = 1) {
+  try {
+    const scriptPath = path3.resolve(process.cwd(), "services/metadata/agent_reach_bridge.py");
+    const { stdout } = await execFileAsync2("python3", [scriptPath, query || "", String(page)], {
       timeout: 8e3,
       maxBuffer: 1024 * 1024
     });
@@ -10718,6 +12428,114 @@ async function scrapeWithPythonScrapling(query, page = 1) {
     attributionText: "Scrapling Open Media Spider"
   }));
 }
+async function scrapeAgentReachExa(query, limit = 6, page = 1) {
+  const topics = [
+    "site:archive.org/details classic feature film full movie mp4",
+    "site:archive.org/details sci-fi horror public domain full movie",
+    "site:archive.org/details film noir mystery classic full movie",
+    "site:archive.org/details charlie chaplin buster keaton full movie",
+    "site:archive.org/details classic documentary full movie",
+    "site:archive.org/details classic animation cartoon collection"
+  ];
+  const exaQuery = query?.trim() ? `site:archive.org/details ${query.trim()} movie` : topics[(page - 1) % topics.length];
+  const hits = await agentReachExaSearch(exaQuery, limit + 4);
+  if (hits.length === 0) return [];
+  const candidateMap = /* @__PURE__ */ new Map();
+  for (const hit of hits) {
+    const discovered = discoverArchiveIdsFromText(`${hit.url}
+${hit.text}`);
+    for (const id of discovered.archiveIds) {
+      if (!candidateMap.has(id)) {
+        const cleanTitle = hit.title.replace(/\s*:\s*Free Download.*$/i, "").replace(/\s*:\s*Internet Archive$/i, "").trim();
+        candidateMap.set(id, {
+          title: cleanTitle || id,
+          overview: hit.text.replace(/\s+/g, " ").trim().slice(0, 500) || "Discovered via Agent-Reach Exa semantic search."
+        });
+      }
+    }
+  }
+  const resolved = await Promise.all(
+    Array.from(candidateMap.entries()).slice(0, limit + 2).map(
+      ([id, meta]) => resolveArchiveIdentifierMovie(id, {
+        externalRef: `ar-exa:${id}`,
+        sourceSite: "Agent-Reach Exa",
+        title: meta.title,
+        overview: meta.overview,
+        attributionText: "Agent-Reach Exa / Internet Archive (Public Domain)"
+      })
+    )
+  );
+  return resolved.filter((m) => m !== null).slice(0, limit);
+}
+async function scrapeAgentReachJina(query, limit = 6, page = 1) {
+  if (query?.trim()) {
+    const searchUrl = `https://www.openculture.com/freemoviesonline`;
+    const markdown2 = await agentReachJinaRead(searchUrl);
+    if (!markdown2) return [];
+    const discovered2 = discoverArchiveIdsFromText(markdown2);
+    const qLower = query.trim().toLowerCase();
+    const matchingIds = discovered2.archiveIds.filter((id) => id.toLowerCase().includes(qLower)).slice(0, limit);
+    const resolved2 = await Promise.all(
+      matchingIds.map(
+        (id) => resolveArchiveIdentifierMovie(id, {
+          externalRef: `ar-jina:${id}`,
+          sourceSite: "Agent-Reach Jina",
+          title: id.replace(/[_-]+/g, " "),
+          attributionText: "Agent-Reach Jina / OpenCulture Archive"
+        })
+      )
+    );
+    return resolved2.filter((m) => m !== null).slice(0, limit);
+  }
+  const curatedUrls = [
+    "https://www.openculture.com/freemoviesonline",
+    "https://publicdomainmovie.net/feature_movies",
+    "https://publicdomainmovie.net/science_fiction_and_horror",
+    "https://publicdomainmovie.net/comedy_movies",
+    "https://publicdomainmovie.net/drama_and_romance",
+    "https://publicdomainmovie.net/cartoons"
+  ];
+  const targetUrl = curatedUrls[(page - 1) % curatedUrls.length];
+  const markdown = await agentReachJinaRead(targetUrl);
+  if (!markdown) return [];
+  const discovered = discoverArchiveIdsFromText(markdown);
+  const start = (page - 1) * limit % Math.max(1, discovered.archiveIds.length);
+  const idSlice = discovered.archiveIds.slice(start, start + limit + 2);
+  const resolved = await Promise.all(
+    idSlice.map(
+      (id) => resolveArchiveIdentifierMovie(id, {
+        externalRef: `ar-jina:${id}`,
+        sourceSite: "Agent-Reach Jina",
+        title: id.replace(/[_-]+/g, " "),
+        attributionText: "Agent-Reach Jina Reader / Public Domain Film Directory"
+      })
+    )
+  );
+  return resolved.filter((m) => m !== null).slice(0, limit);
+}
+async function scrapeAgentReachPython(query, page = 1) {
+  const pyItems = await runPythonAgentReachBridge(query, page);
+  return pyItems.map((item) => ({
+    externalRef: item.externalRef,
+    sourceSite: "Agent-Reach Exa",
+    title: item.title,
+    overview: item.overview,
+    releaseYear: null,
+    runtimeMinutes: null,
+    language: "en",
+    posterUrl: item.posterUrl,
+    backdropUrl: item.posterUrl,
+    rating: 7.4,
+    genres: inferGenres(item.title, "Drama"),
+    streamUrl: item.streamUrl,
+    format: item.format,
+    qualityLabel: "720p",
+    fileSizeBytes: item.fileSizeBytes,
+    durationSeconds: 3600,
+    subtitleUrl: null,
+    attributionText: "Agent-Reach Python Channel"
+  }));
+}
 async function scrapeMultiSiteCatalog(query, limitPerSource = 6, page = 1) {
   const safePage = Math.max(1, Math.min(30, page));
   const tasks = await Promise.allSettled([
@@ -10728,6 +12546,9 @@ async function scrapeMultiSiteCatalog(query, limitPerSource = 6, page = 1) {
     scrapeNasaVideos(query, Math.max(3, Math.floor(limitPerSource * 0.6)), safePage),
     scrapePeerTubeCinema(query, Math.max(3, Math.floor(limitPerSource * 0.7)), safePage),
     scrapeWikimediaFilms(query, Math.max(4, Math.floor(limitPerSource * 0.7)), safePage),
+    scrapeAgentReachExa(query, limitPerSource, safePage),
+    scrapeAgentReachJina(query, limitPerSource, safePage),
+    scrapeAgentReachPython(query, safePage),
     scrapeWithPythonScrapling(query, safePage)
   ]);
   const rawMovies = [];
@@ -10741,6 +12562,9 @@ async function scrapeMultiSiteCatalog(query, limitPerSource = 6, page = 1) {
     "NASA Archive",
     "PeerTube Cinema",
     "Wikimedia Commons",
+    "Agent-Reach Exa",
+    "Agent-Reach Jina",
+    "Agent-Reach Python",
     "Scrapling Spider"
   ];
   tasks.forEach((res, idx) => {
@@ -10808,68 +12632,20 @@ async function syncScrapedCatalog(db, query, limitPerSource = 6, page = 1) {
 
 // services/metadata/src/tmdb.ts
 var TMDB_ATTRIBUTION = "Metadata and artwork provided by The Movie Database (TMDB).";
-var searchCache = /* @__PURE__ */ new Map();
-var lastRequestAt = 0;
 function isTmdbConfigured() {
-  return Boolean(process.env.TMDB_API_KEY && process.env.TMDB_API_KEY.trim().length > 0);
+  return false;
 }
-async function searchTmdbMetadata(query, type = "movie") {
-  const apiKey = process.env.TMDB_API_KEY?.trim();
-  if (!apiKey) {
-    return {
-      configured: false,
-      results: [],
-      attribution: TMDB_ATTRIBUTION,
-      error: "TMDB_API_KEY is not configured on the server."
-    };
-  }
-  const cacheKey = `${type}:${query.toLowerCase().trim()}`;
-  const cached = searchCache.get(cacheKey);
-  if (cached && cached.expiresAt > Date.now()) {
-    return { configured: true, results: cached.value, attribution: TMDB_ATTRIBUTION };
-  }
-  const elapsed = Date.now() - lastRequestAt;
-  if (elapsed < 250) {
-    await new Promise((r) => setTimeout(r, 250 - elapsed));
-  }
-  lastRequestAt = Date.now();
-  const endpoint = `https://api.themoviedb.org/3/search/${type}?query=${encodeURIComponent(query)}&include_adult=false&language=en-US&page=1`;
-  const isBearer = apiKey.startsWith("eyJ");
-  const url = isBearer ? endpoint : `${endpoint}&api_key=${encodeURIComponent(apiKey)}`;
-  const finalResp = await fetch(url, {
-    headers: isBearer ? { Accept: "application/json", Authorization: `Bearer ${apiKey}` } : { Accept: "application/json" }
-  });
-  if (!finalResp.ok) {
-    return {
-      configured: true,
-      results: [],
-      attribution: TMDB_ATTRIBUTION,
-      error: `TMDB returned status ${finalResp.status}.`
-    };
-  }
-  const data = await finalResp.json();
-  const results = (data.results || []).slice(0, 10).map((item) => {
-    const dateStr = item.release_date || item.first_air_date || "";
-    const yearNum = dateStr ? Number.parseInt(dateStr.slice(0, 4), 10) : NaN;
-    return {
-      tmdbId: item.id,
-      mediaType: type,
-      title: item.title || item.name || "Untitled",
-      overview: item.overview || "",
-      releaseYear: Number.isFinite(yearNum) ? yearNum : null,
-      language: item.original_language || "en",
-      posterUrl: item.poster_path ? `https://image.tmdb.org/t/p/w500${item.poster_path}` : null,
-      backdropUrl: item.backdrop_path ? `https://image.tmdb.org/t/p/w1280${item.backdrop_path}` : null,
-      rating: typeof item.vote_average === "number" ? Number(item.vote_average.toFixed(1)) : null,
-      attribution: TMDB_ATTRIBUTION
-    };
-  });
-  searchCache.set(cacheKey, { value: results, expiresAt: Date.now() + 1e3 * 60 * 10 });
-  return { configured: true, results, attribution: TMDB_ATTRIBUTION };
+async function searchTmdbMetadata(_query, _type = "movie") {
+  return {
+    configured: false,
+    results: [],
+    attribution: TMDB_ATTRIBUTION,
+    error: "Keyless open-source scrapers are enabled by default."
+  };
 }
 
 // server/app.ts
-var FIXTURES_ROOT = path3.resolve(process.cwd(), "fixtures/media");
+var FIXTURES_ROOT = path4.resolve(process.cwd(), "fixtures/media");
 function isValidMediaOrAssetRef(val) {
   if (val.startsWith("/src/assets/") || val.startsWith("local://fixtures/media/") || val.startsWith("metadata://")) {
     return true;
@@ -10906,16 +12682,14 @@ function createRateLimiter(windowMs, maxRequests) {
 function resolveSafeFixturePath(storageKey) {
   if (!storageKey.startsWith("local://fixtures/media/")) return null;
   const rel = storageKey.replace("local://fixtures/media/", "");
-  const resolved = path3.resolve(FIXTURES_ROOT, rel);
-  if (!resolved.startsWith(FIXTURES_ROOT + path3.sep)) return null;
+  const resolved = path4.resolve(FIXTURES_ROOT, rel);
+  if (!resolved.startsWith(FIXTURES_ROOT + path4.sep)) return null;
   if (!fs2.existsSync(resolved)) return null;
   return resolved;
 }
 function buildSignedRemoteUrl(storageKeyOrUrl, token, expiresAt) {
-  const base = process.env.MEDIA_CDN_BASE_URL?.trim();
-  const target = storageKeyOrUrl.startsWith("http") ? storageKeyOrUrl : base ? `${base.replace(/\/$/, "")}/${storageKeyOrUrl.replace(/^\//, "")}` : storageKeyOrUrl;
-  const sep = target.includes("?") ? "&" : "?";
-  return `${target}${sep}sig=${encodeURIComponent(token)}&exp=${encodeURIComponent(expiresAt)}`;
+  const sep = storageKeyOrUrl.includes("?") ? "&" : "?";
+  return `${storageKeyOrUrl}${sep}sig=${encodeURIComponent(token)}&exp=${encodeURIComponent(expiresAt)}`;
 }
 function createCinemaApp(db) {
   const app = express();
@@ -10929,20 +12703,14 @@ function createCinemaApp(db) {
   );
   app.use((req, res, next) => {
     const origin = req.headers.origin;
-    const allowedEnv = (process.env.ALLOWED_ORIGINS || "").split(",").map((s) => s.trim()).filter(Boolean);
-    const appUrl = process.env.APP_URL?.trim();
-    const vercelUrl = process.env.VERCEL_URL?.trim() ? `https://${process.env.VERCEL_URL.trim()}` : "";
     const hostOrigin = req.headers.host ? `${req.protocol}://${req.headers.host}` : "";
     const allowlist = new Set(
       [
-        appUrl,
-        vercelUrl,
         hostOrigin,
         "http://localhost:3000",
         "https://localhost",
         "http://localhost",
-        "capacitor://localhost",
-        ...allowedEnv
+        "capacitor://localhost"
       ].filter(Boolean)
     );
     if (origin && (allowlist.has(origin) || origin.endsWith(".vercel.app"))) {
@@ -11014,7 +12782,7 @@ function createCinemaApp(db) {
   app.get("/api/auth/bootstrap-status", (_req, res) => {
     res.json({
       adminInitialized: db.hasAnyAdmin(),
-      bootstrapSecretRequired: Boolean(process.env.ADMIN_BOOTSTRAP_SECRET?.trim())
+      bootstrapSecretRequired: false
     });
   });
   app.post("/api/auth/bootstrap-admin", authRateLimit, async (req, res) => {
@@ -11027,15 +12795,6 @@ function createCinemaApp(db) {
     const parsed = schema.safeParse(req.body);
     if (!parsed.success) {
       return res.status(400).json({ error: "Invalid registration details.", issues: parsed.error.issues });
-    }
-    const requiredSecret = process.env.ADMIN_BOOTSTRAP_SECRET?.trim();
-    if (requiredSecret) {
-      const provided = parsed.data.bootstrapSecret || "";
-      const a = Buffer.from(provided);
-      const b = Buffer.from(requiredSecret);
-      if (a.length !== b.length || !crypto3.timingSafeEqual(a, b)) {
-        return res.status(403).json({ error: "Invalid admin bootstrap secret." });
-      }
     }
     try {
       const profile = await db.bootstrapAdmin(parsed.data.email, parsed.data.displayName, parsed.data.password);

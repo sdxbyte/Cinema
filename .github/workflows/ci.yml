@@ -55,8 +55,6 @@ jobs:
       - run: npm install --legacy-peer-deps --no-audit --no-fund
       - run: npm install --no-save --legacy-peer-deps --no-audit --no-fund @capacitor/android@^8.6.3
       - name: Build Web Assets for APK
-        env:
-          VITE_CINEMA_API_URL: ${{ vars.VITE_CINEMA_API_URL || '' }}
         run: npm run build
       - name: Copy Web Bundle into Android Assets
         run: |

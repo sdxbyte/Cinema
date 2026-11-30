@@ -11,6 +11,12 @@ import {
 } from '../../packages/auth/src/crypto.ts';
 import { calculateProgressMetrics, resolveProgressConflict } from '../../packages/playback/src/sync.ts';
 import { selectAuthorizedSource } from '../../services/ingestion/src/validator.ts';
+import {
+  cleanVttToText,
+  discoverArchiveIdsFromText,
+  isAntibotChallengePage,
+  parseExaSearchText,
+} from '../../services/metadata/src/agent-reach.ts';
 import { extractVideoCandidatesFromHtml, isSafeHttpUrl } from '../../services/metadata/src/scrapling-engine.ts';
 import type { MediaSource, SourceAdapterConfig } from '../../packages/shared/src/types.ts';
 
@@ -216,5 +222,44 @@ describe('Scrapling Adaptive Media Extractor & SSRF Guardrails', () => {
     expect(extracted[1].format).toBe('hls');
     expect(isSafeHttpUrl('http://169.254.169.254/latest')).toBe(false);
     expect(isSafeHttpUrl('https://archive.org/download/sample/film.mp4')).toBe(true);
+  });
+});
+
+describe('Agent-Reach Semantic Discovery, Anti-Bot Guard & Subtitle Parser', () => {
+  it('parses Exa MCP items and extracts Archive identifiers without unsafe URLs', () => {
+    const raw = [
+      'Title: Secret Agent (1936)',
+      'URL: https://archive.org/details/Hitchcock_Secret_Agent',
+      'Published: 1936-05-01',
+      'Highlights:',
+      'Classic Hitchcock thriller https://archive.org/details/Hitchcock_Secret_Agent and https://cdn.example.org/film.mp4',
+      '---',
+      'Title: Bad Local',
+      'URL: http://127.0.0.1/private',
+    ].join('\n');
+
+    const items = parseExaSearchText(raw);
+    expect(items).toHaveLength(1);
+    expect(items[0].title).toBe('Secret Agent (1936)');
+
+    const discovered = discoverArchiveIdsFromText(`${items[0].url}\n${items[0].text}`);
+    expect(discovered.archiveIds).toEqual(['Hitchcock_Secret_Agent']);
+    expect(discovered.directMediaUrls[0]).toEqual({ url: 'https://cdn.example.org/film.mp4', format: 'mp4' });
+  });
+
+  it('rejects Cloudflare/CAPTCHA interstitials and cleans WebVTT captions', () => {
+    expect(isAntibotChallengePage('Title: Just a moment...\nWarning: This page is requiring CAPTCHA.')).toBe(true);
+    expect(isAntibotChallengePage('Title: Public Domain Movies\nFeature Films Archive')).toBe(false);
+
+    const vtt = [
+      'WEBVTT',
+      '',
+      '00:00:01.000 --> 00:00:03.000',
+      '<b>Hello</b> world',
+      '',
+      '00:00:03.500 --> 00:00:05.000',
+      'Hello world',
+    ].join('\n');
+    expect(cleanVttToText(vtt)).toBe('Hello world');
   });
 });

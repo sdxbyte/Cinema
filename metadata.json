@@ -2,5 +2,5 @@
   "name": "CINEMA",
   "description": "Private, invitation-only movie and television series discovery, catalogue management, streaming, and offline playback platform.",
   "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+  "majorCapabilities": []
 }

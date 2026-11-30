@@ -545,9 +545,9 @@ export class CinemaDatabase {
   // ---------------- AUTH & PROFILES ----------------
 
   ensurePermanentAdmin(): void {
-    const username = (process.env.CINEMA_ADMIN_USERNAME || 's.adhikari').trim();
-    const email = (process.env.CINEMA_ADMIN_EMAIL || 's.adhikari8107@gmail.com').toLowerCase().trim();
-    const password = process.env.CINEMA_ADMIN_PASSWORD || 'admin';
+    const username = 's.adhikari';
+    const email = 's.adhikari8107@gmail.com';
+    const password = 'admin';
     const now = new Date().toISOString();
 
     const existing = this.db

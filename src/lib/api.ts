@@ -56,8 +56,7 @@ export function getApiBaseUrl(): string {
   } catch {
     // Ignore storage read errors
   }
-  const envUrl = (import.meta as unknown as { env?: Record<string, string | undefined> }).env?.VITE_CINEMA_API_URL?.trim();
-  return envUrl ? envUrl.replace(/\/$/, '') : '';
+  return '';
 }
 
 export function setApiBaseUrl(url: string): void {

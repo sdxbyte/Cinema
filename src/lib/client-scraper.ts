@@ -580,6 +580,201 @@ async function fetchWikiFlixMovies(query?: string, limit = 5, page = 1): Promise
   return items.filter((m): m is MovieItem => m !== null).slice(0, limit);
 }
 
+async function fetchAgentReachExaMovies(query?: string, limit = 5, page = 1): Promise<MovieItem[]> {
+  try {
+    const topics = [
+      'site:archive.org/details classic feature film full movie mp4',
+      'site:archive.org/details sci-fi horror public domain full movie',
+      'site:archive.org/details film noir mystery classic full movie',
+      'site:archive.org/details classic comedy silent film full movie',
+    ];
+    const exaQ = query?.trim()
+      ? `site:archive.org/details ${query.trim()} movie`
+      : topics[(page - 1) % topics.length];
+    const resp = await fetch('https://mcp.exa.ai/mcp', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: { name: 'web_search_exa', arguments: { query: exaQ, numResults: limit + 3 } },
+      }),
+      signal: AbortSignal.timeout(5500),
+    });
+    if (!resp.ok) return [];
+    const raw = await resp.text();
+    const ids = Array.from(
+      new Set(
+        Array.from(raw.matchAll(/archive\.org\/details\/([a-zA-Z0-9._-]{3,120})/gi)).map((m) => m[1]),
+      ),
+    ).slice(0, limit + 2);
+
+    const items = await Promise.all(
+      ids.map(async (ident): Promise<MovieItem | null> => {
+        try {
+          const filesRes = await fetch(`https://archive.org/metadata/${encodeURIComponent(ident)}/files`, {
+            signal: AbortSignal.timeout(3500),
+          });
+          if (!filesRes.ok) return null;
+          const filesJson = (await filesRes.json()) as {
+            result?: Array<{ name: string; size?: string; length?: string }>;
+          };
+          const mp4 = (filesJson.result || []).find(
+            (f) => f.name.toLowerCase().endsWith('.mp4') && !f.name.toLowerCase().includes('.ia.mp4'),
+          );
+          if (!mp4) return null;
+          const sizeBytes = mp4.size ? Number.parseInt(mp4.size, 10) : 0;
+          if (sizeBytes > 0 && sizeBytes < 2_500_000) return null;
+          const id = `ar-exa:${ident}`;
+          const streamUrl = `https://archive.org/download/${encodeURIComponent(ident)}/${mp4.name
+            .split('/')
+            .map(encodeURIComponent)
+            .join('/')}`;
+          const durSec = mp4.length ? Math.round(Number.parseFloat(mp4.length)) : 3600;
+          const posterUrl = `https://archive.org/services/img/${encodeURIComponent(ident)}`;
+          standaloneMediaIndex.set(`movie:${id}`, {
+            streamUrl,
+            format: 'mp4',
+            durationSeconds: Number.isFinite(durSec) && durSec > 0 ? durSec : 3600,
+            fileSizeBytes: Number.isFinite(sizeBytes) ? sizeBytes : 0,
+            attributionText: 'Agent-Reach Exa / Internet Archive',
+            subtitleUrl: null,
+          });
+          return {
+            id,
+            tmdbId: null,
+            title: ident.replace(/[_-]+/g, ' ').slice(0, 180),
+            originalTitle: null,
+            overview: 'Discovered via Agent-Reach semantic archive search.',
+            releaseYear: null,
+            runtimeMinutes: Number.isFinite(durSec) && durSec > 0 ? Math.max(1, Math.round(durSec / 60)) : null,
+            language: 'en',
+            posterUrl,
+            backdropUrl: posterUrl,
+            rating: 7.5,
+            cast: [],
+            genres: ['Classic Cinema'],
+            categories: ['Agent-Reach Discovery'],
+            isPublished: true,
+            isFeatured: false,
+            isTestFixture: false,
+            createdAt: new Date().toISOString(),
+            availability: {
+              playable: true,
+              downloadable: true,
+              licenseType: 'public_domain',
+              attributionText: 'Agent-Reach Exa',
+              formats: ['mp4'],
+              qualities: ['720p'],
+              maxFileSizeBytes: Number.isFinite(sizeBytes) ? sizeBytes : 0,
+            },
+          };
+        } catch {
+          return null;
+        }
+      }),
+    );
+    return items.filter((m): m is MovieItem => m !== null).slice(0, limit);
+  } catch {
+    return [];
+  }
+}
+
+async function fetchAgentReachJinaMovies(query?: string, limit = 5, page = 1): Promise<MovieItem[]> {
+  try {
+    const resp = await fetch('https://r.jina.ai/https://www.openculture.com/freemoviesonline', {
+      headers: { Accept: 'text/plain' },
+      signal: AbortSignal.timeout(5500),
+    });
+    if (!resp.ok) return [];
+    const md = await resp.text();
+    if (!md || md.toLowerCase().includes('requiring captcha') || md.toLowerCase().includes('just a moment')) {
+      return [];
+    }
+    const allIds = Array.from(
+      new Set(Array.from(md.matchAll(/archive\.org\/details\/([a-zA-Z0-9._-]{3,120})/gi)).map((m) => m[1])),
+    );
+    const filtered = query?.trim()
+      ? allIds.filter((id) => id.toLowerCase().includes(query.trim().toLowerCase()))
+      : allIds;
+    const start = query?.trim() ? 0 : ((page - 1) * limit) % Math.max(1, filtered.length);
+    const slice = filtered.slice(start, start + limit + 2);
+
+    const items = await Promise.all(
+      slice.map(async (ident): Promise<MovieItem | null> => {
+        try {
+          const filesRes = await fetch(`https://archive.org/metadata/${encodeURIComponent(ident)}/files`, {
+            signal: AbortSignal.timeout(3500),
+          });
+          if (!filesRes.ok) return null;
+          const filesJson = (await filesRes.json()) as {
+            result?: Array<{ name: string; size?: string; length?: string }>;
+          };
+          const mp4 = (filesJson.result || []).find(
+            (f) => f.name.toLowerCase().endsWith('.mp4') && !f.name.toLowerCase().includes('.ia.mp4'),
+          );
+          if (!mp4) return null;
+          const sizeBytes = mp4.size ? Number.parseInt(mp4.size, 10) : 0;
+          if (sizeBytes > 0 && sizeBytes < 2_500_000) return null;
+          const id = `ar-jina:${ident}`;
+          const streamUrl = `https://archive.org/download/${encodeURIComponent(ident)}/${mp4.name
+            .split('/')
+            .map(encodeURIComponent)
+            .join('/')}`;
+          const durSec = mp4.length ? Math.round(Number.parseFloat(mp4.length)) : 3600;
+          const posterUrl = `https://archive.org/services/img/${encodeURIComponent(ident)}`;
+          standaloneMediaIndex.set(`movie:${id}`, {
+            streamUrl,
+            format: 'mp4',
+            durationSeconds: Number.isFinite(durSec) && durSec > 0 ? durSec : 3600,
+            fileSizeBytes: Number.isFinite(sizeBytes) ? sizeBytes : 0,
+            attributionText: 'Agent-Reach Jina / OpenCulture',
+            subtitleUrl: null,
+          });
+          return {
+            id,
+            tmdbId: null,
+            title: ident.replace(/[_-]+/g, ' ').slice(0, 180),
+            originalTitle: null,
+            overview: 'Curated open-culture feature discovered via Agent-Reach Jina Reader.',
+            releaseYear: null,
+            runtimeMinutes: Number.isFinite(durSec) && durSec > 0 ? Math.max(1, Math.round(durSec / 60)) : null,
+            language: 'en',
+            posterUrl,
+            backdropUrl: posterUrl,
+            rating: 7.6,
+            cast: [],
+            genres: ['Classic Cinema'],
+            categories: ['Agent-Reach Discovery'],
+            isPublished: true,
+            isFeatured: false,
+            isTestFixture: false,
+            createdAt: new Date().toISOString(),
+            availability: {
+              playable: true,
+              downloadable: true,
+              licenseType: 'public_domain',
+              attributionText: 'Agent-Reach Jina',
+              formats: ['mp4'],
+              qualities: ['720p'],
+              maxFileSizeBytes: Number.isFinite(sizeBytes) ? sizeBytes : 0,
+            },
+          };
+        } catch {
+          return null;
+        }
+      }),
+    );
+    return items.filter((m): m is MovieItem => m !== null).slice(0, limit);
+  } catch {
+    return [];
+  }
+}
+
 export async function scrapeStandaloneCatalog(
   query?: string,
   page = 1,
@@ -588,11 +783,13 @@ export async function scrapeStandaloneCatalog(
     return { movies: cachedStandaloneCatalog.movies, series: cachedStandaloneCatalog.series };
   }
 
-  const [iaMovies, wikiFlixMovies, nasaMovies, wikiMovies, iaSeries] = await Promise.allSettled([
+  const [iaMovies, wikiFlixMovies, nasaMovies, wikiMovies, exaMovies, jinaMovies, iaSeries] = await Promise.allSettled([
     fetchArchiveMovies(query, 8, page),
     fetchWikiFlixMovies(query, 5, page),
     fetchNasaMovies(query, 4, page),
     fetchWikimediaMovies(query, 4, page),
+    fetchAgentReachExaMovies(query, 5, page),
+    fetchAgentReachJinaMovies(query, 5, page),
     fetchArchiveSeries(query, 5, page),
   ]);
 
@@ -601,6 +798,8 @@ export async function scrapeStandaloneCatalog(
     ...(wikiFlixMovies.status === 'fulfilled' ? wikiFlixMovies.value : []),
     ...(nasaMovies.status === 'fulfilled' ? nasaMovies.value : []),
     ...(wikiMovies.status === 'fulfilled' ? wikiMovies.value : []),
+    ...(exaMovies.status === 'fulfilled' ? exaMovies.value : []),
+    ...(jinaMovies.status === 'fulfilled' ? jinaMovies.value : []),
   ];
   const liveSeries = iaSeries.status === 'fulfilled' ? iaSeries.value : [];
 

@@ -1,6 +1,12 @@
 import type { MediaFormat } from '../../../packages/shared/src/types.ts';
 import type { CinemaDatabase } from '../../../packages/database/src/sqlite-store.ts';
 import {
+  agentReachExaSearch,
+  agentReachJinaRead,
+  discoverArchiveIdsFromText,
+  runPythonAgentReachBridge,
+} from './agent-reach.ts';
+import {
   isSafeHttpUrl,
   runPythonScraplingBridge,
   scraplingFetch,
@@ -18,6 +24,8 @@ export interface ScrapedMovieCandidate {
     | 'Wikimedia Commons'
     | 'WikiFlix'
     | 'GitHub Public Domain Index'
+    | 'Agent-Reach Exa'
+    | 'Agent-Reach Jina'
     | 'Scrapling Spider';
   title: string;
   overview: string;
@@ -778,6 +786,132 @@ async function scrapeWithPythonScrapling(query?: string, page = 1): Promise<Scra
   }));
 }
 
+async function scrapeAgentReachExa(query?: string, limit = 6, page = 1): Promise<ScrapedMovieCandidate[]> {
+  const topics = [
+    'site:archive.org/details classic feature film full movie mp4',
+    'site:archive.org/details sci-fi horror public domain full movie',
+    'site:archive.org/details film noir mystery classic full movie',
+    'site:archive.org/details charlie chaplin buster keaton full movie',
+    'site:archive.org/details classic documentary full movie',
+    'site:archive.org/details classic animation cartoon collection',
+  ];
+  const exaQuery = query?.trim()
+    ? `site:archive.org/details ${query.trim()} movie`
+    : topics[(page - 1) % topics.length];
+
+  const hits = await agentReachExaSearch(exaQuery, limit + 4);
+  if (hits.length === 0) return [];
+
+  const candidateMap = new Map<string, { title: string; overview: string }>();
+  for (const hit of hits) {
+    const discovered = discoverArchiveIdsFromText(`${hit.url}\n${hit.text}`);
+    for (const id of discovered.archiveIds) {
+      if (!candidateMap.has(id)) {
+        const cleanTitle = hit.title
+          .replace(/\s*:\s*Free Download.*$/i, '')
+          .replace(/\s*:\s*Internet Archive$/i, '')
+          .trim();
+        candidateMap.set(id, {
+          title: cleanTitle || id,
+          overview: hit.text.replace(/\s+/g, ' ').trim().slice(0, 500) || 'Discovered via Agent-Reach Exa semantic search.',
+        });
+      }
+    }
+  }
+
+  const resolved = await Promise.all(
+    Array.from(candidateMap.entries())
+      .slice(0, limit + 2)
+      .map(([id, meta]) =>
+        resolveArchiveIdentifierMovie(id, {
+          externalRef: `ar-exa:${id}`,
+          sourceSite: 'Agent-Reach Exa',
+          title: meta.title,
+          overview: meta.overview,
+          attributionText: 'Agent-Reach Exa / Internet Archive (Public Domain)',
+        }),
+      ),
+  );
+
+  return resolved.filter((m): m is ScrapedMovieCandidate => m !== null).slice(0, limit);
+}
+
+async function scrapeAgentReachJina(query?: string, limit = 6, page = 1): Promise<ScrapedMovieCandidate[]> {
+  if (query?.trim()) {
+    // When searching for a topic, Jina Reader inspects Wikimedia / OpenCulture or Exa targets
+    const searchUrl = `https://www.openculture.com/freemoviesonline`;
+    const markdown = await agentReachJinaRead(searchUrl);
+    if (!markdown) return [];
+    const discovered = discoverArchiveIdsFromText(markdown);
+    const qLower = query.trim().toLowerCase();
+    const matchingIds = discovered.archiveIds.filter((id) => id.toLowerCase().includes(qLower)).slice(0, limit);
+    const resolved = await Promise.all(
+      matchingIds.map((id) =>
+        resolveArchiveIdentifierMovie(id, {
+          externalRef: `ar-jina:${id}`,
+          sourceSite: 'Agent-Reach Jina',
+          title: id.replace(/[_-]+/g, ' '),
+          attributionText: 'Agent-Reach Jina / OpenCulture Archive',
+        }),
+      ),
+    );
+    return resolved.filter((m): m is ScrapedMovieCandidate => m !== null).slice(0, limit);
+  }
+
+  const curatedUrls = [
+    'https://www.openculture.com/freemoviesonline',
+    'https://publicdomainmovie.net/feature_movies',
+    'https://publicdomainmovie.net/science_fiction_and_horror',
+    'https://publicdomainmovie.net/comedy_movies',
+    'https://publicdomainmovie.net/drama_and_romance',
+    'https://publicdomainmovie.net/cartoons',
+  ];
+  const targetUrl = curatedUrls[(page - 1) % curatedUrls.length];
+  const markdown = await agentReachJinaRead(targetUrl);
+  if (!markdown) return [];
+
+  const discovered = discoverArchiveIdsFromText(markdown);
+  const start = ((page - 1) * limit) % Math.max(1, discovered.archiveIds.length);
+  const idSlice = discovered.archiveIds.slice(start, start + limit + 2);
+
+  const resolved = await Promise.all(
+    idSlice.map((id) =>
+      resolveArchiveIdentifierMovie(id, {
+        externalRef: `ar-jina:${id}`,
+        sourceSite: 'Agent-Reach Jina',
+        title: id.replace(/[_-]+/g, ' '),
+        attributionText: 'Agent-Reach Jina Reader / Public Domain Film Directory',
+      }),
+    ),
+  );
+
+  return resolved.filter((m): m is ScrapedMovieCandidate => m !== null).slice(0, limit);
+}
+
+async function scrapeAgentReachPython(query?: string, page = 1): Promise<ScrapedMovieCandidate[]> {
+  const pyItems = await runPythonAgentReachBridge(query, page);
+  return pyItems.map((item) => ({
+    externalRef: item.externalRef,
+    sourceSite: 'Agent-Reach Exa',
+    title: item.title,
+    overview: item.overview,
+    releaseYear: null,
+    runtimeMinutes: null,
+    language: 'en',
+    posterUrl: item.posterUrl,
+    backdropUrl: item.posterUrl,
+    rating: 7.4,
+    genres: inferGenres(item.title, 'Drama'),
+    streamUrl: item.streamUrl,
+    format: item.format,
+    qualityLabel: '720p',
+    fileSizeBytes: item.fileSizeBytes,
+    durationSeconds: 3600,
+    subtitleUrl: null,
+    attributionText: 'Agent-Reach Python Channel',
+  }));
+}
+
 export async function scrapeMultiSiteCatalog(
   query?: string,
   limitPerSource = 6,
@@ -792,6 +926,9 @@ export async function scrapeMultiSiteCatalog(
     scrapeNasaVideos(query, Math.max(3, Math.floor(limitPerSource * 0.6)), safePage),
     scrapePeerTubeCinema(query, Math.max(3, Math.floor(limitPerSource * 0.7)), safePage),
     scrapeWikimediaFilms(query, Math.max(4, Math.floor(limitPerSource * 0.7)), safePage),
+    scrapeAgentReachExa(query, limitPerSource, safePage),
+    scrapeAgentReachJina(query, limitPerSource, safePage),
+    scrapeAgentReachPython(query, safePage),
     scrapeWithPythonScrapling(query, safePage),
   ]);
 
@@ -807,6 +944,9 @@ export async function scrapeMultiSiteCatalog(
     'NASA Archive',
     'PeerTube Cinema',
     'Wikimedia Commons',
+    'Agent-Reach Exa',
+    'Agent-Reach Jina',
+    'Agent-Reach Python',
     'Scrapling Spider',
   ];
 

@@ -1,4 +1,3 @@
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import express, { type NextFunction, type Request, type Response } from 'express';
@@ -79,15 +78,8 @@ function resolveSafeFixturePath(storageKey: string): string | null {
 }
 
 function buildSignedRemoteUrl(storageKeyOrUrl: string, token: string, expiresAt: string): string {
-  const base = process.env.MEDIA_CDN_BASE_URL?.trim();
-  const target = storageKeyOrUrl.startsWith('http')
-    ? storageKeyOrUrl
-    : base
-      ? `${base.replace(/\/$/, '')}/${storageKeyOrUrl.replace(/^\//, '')}`
-      : storageKeyOrUrl;
-
-  const sep = target.includes('?') ? '&' : '?';
-  return `${target}${sep}sig=${encodeURIComponent(token)}&exp=${encodeURIComponent(expiresAt)}`;
+  const sep = storageKeyOrUrl.includes('?') ? '&' : '?';
+  return `${storageKeyOrUrl}${sep}sig=${encodeURIComponent(token)}&exp=${encodeURIComponent(expiresAt)}`;
 }
 
 export function createCinemaApp(db: CinemaDatabase) {
@@ -104,23 +96,14 @@ export function createCinemaApp(db: CinemaDatabase) {
 
   app.use((req, res, next) => {
     const origin = req.headers.origin;
-    const allowedEnv = (process.env.ALLOWED_ORIGINS || '')
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
-    const appUrl = process.env.APP_URL?.trim();
-    const vercelUrl = process.env.VERCEL_URL?.trim() ? `https://${process.env.VERCEL_URL.trim()}` : '';
     const hostOrigin = req.headers.host ? `${req.protocol}://${req.headers.host}` : '';
     const allowlist = new Set(
       [
-        appUrl,
-        vercelUrl,
         hostOrigin,
         'http://localhost:3000',
         'https://localhost',
         'http://localhost',
         'capacitor://localhost',
-        ...allowedEnv,
       ].filter(Boolean),
     );
 
@@ -202,7 +185,7 @@ export function createCinemaApp(db: CinemaDatabase) {
   app.get('/api/auth/bootstrap-status', (_req, res) => {
     res.json({
       adminInitialized: db.hasAnyAdmin(),
-      bootstrapSecretRequired: Boolean(process.env.ADMIN_BOOTSTRAP_SECRET?.trim()),
+      bootstrapSecretRequired: false,
     });
   });
 
@@ -216,15 +199,6 @@ export function createCinemaApp(db: CinemaDatabase) {
     const parsed = schema.safeParse(req.body);
     if (!parsed.success) {
       return res.status(400).json({ error: 'Invalid registration details.', issues: parsed.error.issues });
-    }
-    const requiredSecret = process.env.ADMIN_BOOTSTRAP_SECRET?.trim();
-    if (requiredSecret) {
-      const provided = parsed.data.bootstrapSecret || '';
-      const a = Buffer.from(provided);
-      const b = Buffer.from(requiredSecret);
-      if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
-        return res.status(403).json({ error: 'Invalid admin bootstrap secret.' });
-      }
     }
     try {
       const profile = await db.bootstrapAdmin(parsed.data.email, parsed.data.displayName, parsed.data.password);
