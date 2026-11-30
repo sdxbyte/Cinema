@@ -133,6 +133,9 @@ cachedStandaloneCatalog = {
   fetchedAt: Date.now(),
 };
 
+const CLIENT_SPAM_TITLE_RX =
+  /blank black|videoplay|iptv|whatsapp|hotgraph|doramas|paginas|peli-sagas|peliculas animadas|series animadas|en emision|animes ecchi|harlem shake|vaginal|frosted flakes|noticiario|regis and kelly|cnn live|wrc :|tele elx/i;
+
 function stripHtml(text: string): string {
   return text.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
 }
@@ -143,35 +146,38 @@ function toHttps(url: string): string {
 
 async function fetchArchiveMovies(query?: string, limit = 8, page = 1): Promise<MovieItem[]> {
   const cleanQ = query?.replace(/["()]/g, ' ').trim();
-  const qExpr = cleanQ
-    ? `(${cleanQ}) AND (collection:feature_films OR collection:sci-fi_horror OR collection:film_noir OR collection:comedy_films OR collection:animationandcartoons) AND mediatype:movies`
-    : `(collection:feature_films OR collection:sci-fi_horror OR collection:film_noir OR collection:comedy_films OR collection:animationandcartoons) AND mediatype:movies`;
+  const cols =
+    '(collection:feature_films OR collection:sci-fi_horror OR collection:film_noir OR collection:comedy_films OR collection:animationandcartoons OR collection:silent_films OR collection:cultfilms OR collection:drive-in_theater OR collection:culturalfilms OR collection:fedflix)';
+  const qExpr = cleanQ ? `(${cleanQ}) AND ${cols} AND mediatype:movies` : `${cols} AND mediatype:movies`;
 
   const resp = await fetch(
-    `https://archive.org/advancedsearch.php?q=${encodeURIComponent(qExpr)}&fl[]=identifier,title,year,description,language&sort[]=downloads+desc&rows=${limit + 3}&page=${page}&output=json`,
+    `https://archive.org/advancedsearch.php?q=${encodeURIComponent(qExpr)}&fl[]=identifier,title,year,description,language&sort[]=downloads+desc&rows=${limit + 4}&page=${page}&output=json`,
     { signal: AbortSignal.timeout(5500) },
   );
   if (!resp.ok) return [];
   const data = (await resp.json()) as {
     response?: { docs?: Array<{ identifier: string; title?: string; year?: string | number; description?: string | string[]; language?: string | string[] }> };
   };
-  const docs = (data.response?.docs || []).slice(0, limit + 1);
+  const docs = (data.response?.docs || []).slice(0, limit + 2);
   const items = await Promise.all(
     docs.map(async (doc): Promise<MovieItem | null> => {
       try {
+        const title = (doc.title || doc.identifier).slice(0, 180);
+        if (CLIENT_SPAM_TITLE_RX.test(title)) return null;
         const filesRes = await fetch(`https://archive.org/metadata/${encodeURIComponent(doc.identifier)}/files`, {
           signal: AbortSignal.timeout(4000),
         });
         if (!filesRes.ok) return null;
         const filesJson = (await filesRes.json()) as { result?: Array<{ name: string; format?: string; size?: string; length?: string }> };
-        const mp4 = (filesJson.result || []).find((f) => f.name.toLowerCase().endsWith('.mp4'));
+        const mp4 = (filesJson.result || []).find((f) => f.name.toLowerCase().endsWith('.mp4') && !f.name.toLowerCase().includes('.ia.mp4'));
         if (!mp4) return null;
+        const sizeBytes = mp4.size ? Number.parseInt(mp4.size, 10) : 0;
+        if (sizeBytes > 0 && sizeBytes < 2_500_000) return null;
         const id = `ia-movie:${doc.identifier}`;
         const streamUrl = `https://archive.org/download/${encodeURIComponent(doc.identifier)}/${mp4.name
           .split('/')
           .map(encodeURIComponent)
           .join('/')}`;
-        const sizeBytes = mp4.size ? Number.parseInt(mp4.size, 10) : 0;
         const durSec = mp4.length ? Math.round(Number.parseFloat(mp4.length)) : 3600;
         const posterUrl = `https://archive.org/services/img/${encodeURIComponent(doc.identifier)}`;
         const rawDesc = Array.isArray(doc.description) ? doc.description.join(' ') : doc.description || '';
@@ -189,7 +195,7 @@ async function fetchArchiveMovies(query?: string, limit = 8, page = 1): Promise<
         return {
           id,
           tmdbId: null,
-          title: (doc.title || doc.identifier).slice(0, 180),
+          title,
           originalTitle: null,
           overview: stripHtml(rawDesc).slice(0, 500) || 'Public-domain feature film from Internet Archive.',
           releaseYear: Number.isFinite(yearNum) ? yearNum : null,
@@ -223,13 +229,13 @@ async function fetchArchiveMovies(query?: string, limit = 8, page = 1): Promise<
   return items.filter((m): m is MovieItem => m !== null).slice(0, limit);
 }
 
-async function fetchArchiveSeries(query?: string, limit = 4, page = 1): Promise<SeriesItem[]> {
+async function fetchArchiveSeries(query?: string, limit = 5, page = 1): Promise<SeriesItem[]> {
   const cleanQ = query?.replace(/["()]/g, ' ').trim();
-  const qExpr = cleanQ
-    ? `(${cleanQ}) AND (collection:classic_tv OR collection:television) AND mediatype:movies`
-    : `(collection:classic_tv OR collection:television) AND mediatype:movies`;
+  const cols =
+    '(collection:classic_tv OR collection:television OR collection:television_shows OR collection:classic_cartoons OR subject:"complete series")';
+  const qExpr = cleanQ ? `(${cleanQ}) AND ${cols} AND mediatype:movies` : `${cols} AND mediatype:movies`;
   const resp = await fetch(
-    `https://archive.org/advancedsearch.php?q=${encodeURIComponent(qExpr)}&fl[]=identifier,title,year,description,language&sort[]=downloads+desc&rows=${limit + 3}&page=${page}&output=json`,
+    `https://archive.org/advancedsearch.php?q=${encodeURIComponent(qExpr)}&fl[]=identifier,title,year,description,language&sort[]=downloads+desc&rows=${limit + 7}&page=${page}&output=json`,
     { signal: AbortSignal.timeout(5500) },
   );
   if (!resp.ok) return [];
@@ -237,15 +243,19 @@ async function fetchArchiveSeries(query?: string, limit = 4, page = 1): Promise<
     response?: { docs?: Array<{ identifier: string; title?: string; year?: string | number; description?: string | string[]; language?: string | string[] }> };
   };
   const items = await Promise.all(
-    (data.response?.docs || []).slice(0, limit + 1).map(async (doc): Promise<SeriesItem | null> => {
+    (data.response?.docs || []).slice(0, limit + 5).map(async (doc): Promise<SeriesItem | null> => {
       try {
+        const showTitle = (doc.title || doc.identifier).slice(0, 180);
+        if (CLIENT_SPAM_TITLE_RX.test(showTitle) || showTitle.trim().length < 4) return null;
         const filesRes = await fetch(`https://archive.org/metadata/${encodeURIComponent(doc.identifier)}/files`, {
           signal: AbortSignal.timeout(4000),
         });
         if (!filesRes.ok) return null;
         const filesJson = (await filesRes.json()) as { result?: Array<{ name: string; size?: string; length?: string }> };
-        const mp4s = (filesJson.result || []).filter((f) => f.name.toLowerCase().endsWith('.mp4')).slice(0, 10);
-        if (mp4s.length === 0) return null;
+        const mp4s = (filesJson.result || [])
+          .filter((f) => f.name.toLowerCase().endsWith('.mp4') && !f.name.toLowerCase().includes('.ia.mp4'))
+          .slice(0, 16);
+        if (mp4s.length < 2) return null;
         const seriesId = `ia-series:${doc.identifier}`;
         const seasonId = `${seriesId}:s1`;
         const posterUrl = `https://archive.org/services/img/${encodeURIComponent(doc.identifier)}`;
@@ -477,6 +487,99 @@ async function fetchWikimediaMovies(query?: string, limit = 4, page = 1): Promis
   return out;
 }
 
+async function fetchWikiFlixMovies(query?: string, limit = 5, page = 1): Promise<MovieItem[]> {
+  const sections = [
+    { prop: '364', q: '1860' },
+    { prop: '136', q: '130232' },
+    { prop: '136', q: '157443' },
+    { prop: '136', q: '93204' },
+    { prop: '361', q: '823422' },
+  ];
+  const sec = sections[(page - 1) % sections.length];
+  const url = query?.trim()
+    ? `https://wikiflix.toolforge.org/api.php?action=search&q=${encodeURIComponent(query.trim())}`
+    : `https://wikiflix.toolforge.org/api.php?action=get_section&property=${sec.prop}&q=${sec.q}`;
+  const resp = await fetch(url, { signal: AbortSignal.timeout(5500) });
+  if (!resp.ok) return [];
+  const json = (await resp.json()) as {
+    data?: {
+      entries?: Array<{
+        q: string;
+        title?: string;
+        year?: string | number;
+        minutes?: string | number;
+        image?: string;
+        files?: Array<{ property: number; key: string; is_trailer?: number }>;
+      }>;
+    };
+  };
+  const entries = (json.data?.entries || []).filter((e) => e.files?.some((f) => f.property === 724 && !f.is_trailer));
+  const slice = entries.slice(0, limit + 2);
+  const items = await Promise.all(
+    slice.map(async (entry): Promise<MovieItem | null> => {
+      try {
+        const ia = entry.files?.find((f) => f.property === 724 && f.key);
+        if (!ia) return null;
+        const filesRes = await fetch(`https://archive.org/metadata/${encodeURIComponent(ia.key)}/files`, {
+          signal: AbortSignal.timeout(4000),
+        });
+        if (!filesRes.ok) return null;
+        const filesJson = (await filesRes.json()) as { result?: Array<{ name: string; size?: string; length?: string }> };
+        const mp4 = (filesJson.result || []).find((f) => f.name.toLowerCase().endsWith('.mp4') && !f.name.toLowerCase().includes('.ia.mp4'));
+        if (!mp4) return null;
+        const id = `wikiflix:Q${entry.q}`;
+        const streamUrl = `https://archive.org/download/${encodeURIComponent(ia.key)}/${mp4.name.split('/').map(encodeURIComponent).join('/')}`;
+        const sizeBytes = mp4.size ? Number.parseInt(mp4.size, 10) : 0;
+        const durSec = mp4.length ? Math.round(Number.parseFloat(mp4.length)) : 3600;
+        const posterUrl = entry.image
+          ? `https://commons.wikimedia.org/wiki/Special:FilePath/${encodeURIComponent(entry.image)}?width=500`
+          : `https://archive.org/services/img/${encodeURIComponent(ia.key)}`;
+        const yearNum = entry.year ? Number.parseInt(String(entry.year).slice(0, 4), 10) : NaN;
+        standaloneMediaIndex.set(`movie:${id}`, {
+          streamUrl,
+          format: 'mp4',
+          durationSeconds: Number.isFinite(durSec) && durSec > 0 ? durSec : 3600,
+          fileSizeBytes: Number.isFinite(sizeBytes) ? sizeBytes : 0,
+          attributionText: 'WikiFlix / Internet Archive (Public Domain)',
+          subtitleUrl: null,
+        });
+        return {
+          id,
+          tmdbId: null,
+          title: (entry.title || ia.key).slice(0, 180),
+          originalTitle: null,
+          overview: `WikiFlix (Wikidata Q${entry.q}) curated public-domain cinema release.`,
+          releaseYear: Number.isFinite(yearNum) ? yearNum : null,
+          runtimeMinutes: Number.isFinite(durSec) && durSec > 0 ? Math.max(1, Math.round(durSec / 60)) : null,
+          language: 'en',
+          posterUrl,
+          backdropUrl: posterUrl,
+          rating: 7.7,
+          cast: [],
+          genres: ['Classic Cinema'],
+          categories: ['WikiFlix'],
+          isPublished: true,
+          isFeatured: false,
+          isTestFixture: false,
+          createdAt: new Date().toISOString(),
+          availability: {
+            playable: true,
+            downloadable: true,
+            licenseType: 'public_domain',
+            attributionText: 'WikiFlix',
+            formats: ['mp4'],
+            qualities: ['720p'],
+            maxFileSizeBytes: Number.isFinite(sizeBytes) ? sizeBytes : 0,
+          },
+        };
+      } catch {
+        return null;
+      }
+    }),
+  );
+  return items.filter((m): m is MovieItem => m !== null).slice(0, limit);
+}
+
 export async function scrapeStandaloneCatalog(
   query?: string,
   page = 1,
@@ -485,15 +588,17 @@ export async function scrapeStandaloneCatalog(
     return { movies: cachedStandaloneCatalog.movies, series: cachedStandaloneCatalog.series };
   }
 
-  const [iaMovies, nasaMovies, wikiMovies, iaSeries] = await Promise.allSettled([
+  const [iaMovies, wikiFlixMovies, nasaMovies, wikiMovies, iaSeries] = await Promise.allSettled([
     fetchArchiveMovies(query, 8, page),
+    fetchWikiFlixMovies(query, 5, page),
     fetchNasaMovies(query, 4, page),
     fetchWikimediaMovies(query, 4, page),
-    fetchArchiveSeries(query, 4, page),
+    fetchArchiveSeries(query, 5, page),
   ]);
 
   const liveMovies = [
     ...(iaMovies.status === 'fulfilled' ? iaMovies.value : []),
+    ...(wikiFlixMovies.status === 'fulfilled' ? wikiFlixMovies.value : []),
     ...(nasaMovies.status === 'fulfilled' ? nasaMovies.value : []),
     ...(wikiMovies.status === 'fulfilled' ? wikiMovies.value : []),
   ];

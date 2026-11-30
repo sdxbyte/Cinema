@@ -2,12 +2,25 @@
 """
 CINEMA Scrapling Bridge (https://github.com/D4Vinci/Scrapling)
 Runs adaptive, stealth-capable scraping using D4Vinci/Scrapling when installed,
-extracting direct video streams (.mp4/.webm/.m3u8), titles, posters, and descriptions.
+extracting direct video streams (.mp4/.webm/.m3u8), titles, posters, and descriptions
+across Internet Archive collections and PublicDomainMovie.net.
 """
 import json
 import re
 import sys
-from urllib.parse import urljoin, urlparse
+from urllib.parse import quote_plus
+
+
+ARCHIVE_COLLECTIONS = [
+    "feature_films",
+    "sci-fi_horror",
+    "film_noir",
+    "comedy_films",
+    "silent_films",
+    "cultfilms",
+    "classic_cartoons",
+]
+
 
 def run_spider(query: str = "", page: int = 1) -> dict:
     try:
@@ -15,10 +28,12 @@ def run_spider(query: str = "", page: int = 1) -> dict:
     except ImportError:
         return {"available": False, "movies": [], "reason": "scrapling python package not installed"}
 
+    col = ARCHIVE_COLLECTIONS[(max(1, page) - 1) % len(ARCHIVE_COLLECTIONS)]
     targets = [
-        f"https://archive.org/details/feature_films?page={page}"
-        if not query
-        else f"https://archive.org/search?query={query}+AND+mediatype%3Amovies&page={page}",
+        f"https://archive.org/search?query={quote_plus(query)}+AND+mediatype%3Amovies&page={page}"
+        if query
+        else f"https://archive.org/details/{col}?page={page}",
+        f"https://publicdomainmovie.net/?page={page}",
     ]
 
     movies = []
@@ -30,22 +45,27 @@ def run_spider(query: str = "", page: int = 1) -> dict:
             if not resp or getattr(resp, "status", 0) >= 400:
                 continue
 
-            # Extract Internet Archive item slugs via Scrapling adaptive CSS/attribute selectors
-            links = resp.css('a[href^="/details/"]::attr(href)').getall() or []
-            for href in links[:12]:
-                parts = [p for p in href.split("/") if p]
-                if len(parts) < 2 or parts[0] != "details":
+            # Extract Archive.org identifiers from detail links or embedded archive links
+            links = resp.css('a[href*="/details/"]::attr(href)').getall() or []
+            for href in links[:14]:
+                m = re.search(r"/details/([a-zA-Z0-9._-]+)", href)
+                if not m:
                     continue
-                identifier = parts[1]
-                if not re.match(r"^[a-zA-Z0-9._-]+$", identifier):
-                    continue
+                identifier = m.group(1)
                 meta_url = f"https://archive.org/metadata/{identifier}/files"
                 try:
                     meta_resp = Fetcher.get(meta_url, stealthy_headers=True, timeout=8)
                     data = json.loads(meta_resp.text)
                     files = data.get("result") or []
                     mp4 = next(
-                        (f for f in files if isinstance(f, dict) and str(f.get("name", "")).lower().endswith(".mp4")),
+                        (
+                            f
+                            for f in files
+                            if isinstance(f, dict)
+                            and str(f.get("name", "")).lower().endswith(".mp4")
+                            and not str(f.get("name", "")).lower().endswith(".ia.mp4")
+                            and int(f.get("size") or 0) >= 5_000_000
+                        ),
                         None,
                     )
                     if not mp4:

@@ -53,7 +53,7 @@ export default function App() {
   const [feed, setFeed] = useState<HomeFeedPayload | null>(null);
   const [loadingFeed, setLoadingFeed] = useState(true);
   const [scraping, setScraping] = useState(false);
-  const [scrapePage, setScrapePage] = useState(5);
+  const [scrapePage, setScrapePage] = useState(7);
   const [bannerNotice, setBannerNotice] = useState<string | null>(null);
 
   const [selectedMovie, setSelectedMovie] = useState<MovieItem | null>(null);
