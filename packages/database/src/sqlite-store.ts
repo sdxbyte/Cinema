@@ -46,6 +46,7 @@ import {
   SAMPLE_MOVIES,
   SAMPLE_SERIES,
 } from '../../../supabase/seed/fixtures.ts';
+import { SCRAPED_SEED } from './scraped-seed.ts';
 
 interface ProfileRow {
   id: string;
@@ -525,6 +526,20 @@ export class CinemaDatabase {
         }
       }
     }
+
+    // Populate pre-scraped verified movies and series immediately on fresh DB startup
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      for (let i = 0; i < SCRAPED_SEED.movies.length; i += 1) {
+        this.insertScrapedMovieTx(SCRAPED_SEED.movies[i], i === 0);
+      }
+      for (const s of SCRAPED_SEED.series) {
+        this.insertScrapedSeriesTx(s);
+      }
+      this.db.exec('COMMIT');
+    } catch {
+      this.db.exec('ROLLBACK');
+    }
   }
 
   // ---------------- AUTH & PROFILES ----------------
@@ -940,7 +955,7 @@ export class CinemaDatabase {
     return row.c > 0;
   }
 
-  upsertScrapedMovie(m: ScrapedMovieCandidate): boolean {
+  private insertScrapedMovieTx(m: ScrapedMovieCandidate, isFeatured = false): boolean {
     const existingSource = this.db
       .prepare('SELECT id FROM media_sources WHERE external_ref = ? LIMIT 1')
       .get(m.externalRef) as { id: string } | undefined;
@@ -951,79 +966,85 @@ export class CinemaDatabase {
     const assetId = crypto.randomUUID();
     const now = new Date().toISOString();
 
+    this.db
+      .prepare(
+        `INSERT INTO movies (id, tmdb_id, title, original_title, overview, release_year, runtime_minutes, language, poster_url, backdrop_url, rating, cast_json, is_published, is_featured, is_test_fixture, created_at, updated_at)
+         VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', 1, ?, 0, ?, ?)`,
+      )
+      .run(
+        id,
+        m.title,
+        m.title,
+        m.overview,
+        m.releaseYear,
+        m.runtimeMinutes,
+        m.language || 'en',
+        m.posterUrl,
+        m.backdropUrl,
+        m.rating,
+        isFeatured ? 1 : 0,
+        now,
+        now,
+      );
+
+    for (const genreName of m.genres) {
+      const slug = genreName.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+      const gRow = this.db.prepare('SELECT id FROM genres WHERE slug = ?').get(slug) as { id: string } | undefined;
+      const genreId = gRow?.id || `genre-${slug}`;
+      if (!gRow) {
+        this.db.prepare('INSERT OR IGNORE INTO genres (id, slug, name) VALUES (?, ?, ?)').run(genreId, slug, genreName);
+      }
+      this.db
+        .prepare('INSERT OR IGNORE INTO content_genres (content_type, content_id, genre_id) VALUES (?, ?, ?)')
+        .run('movie', id, genreId);
+    }
+
+    this.db
+      .prepare(
+        `INSERT INTO media_sources (id, adapter_id, content_type, content_id, external_ref, priority, health_status, last_checked_at, created_at, updated_at)
+         VALUES (?, 'adapter-pd', 'movie', ?, ?, 5, 'healthy', ?, ?, ?)`,
+      )
+      .run(sourceId, id, m.externalRef, now, now, now);
+
+    this.db
+      .prepare(
+        `INSERT INTO content_rights (id, source_id, license_type, stream_allowed, download_allowed, allowed_regions_json, expires_at, attribution_text, verified_at)
+         VALUES (?, ?, 'public_domain', 1, 1, '["GLOBAL"]', NULL, ?, ?)`,
+      )
+      .run(crypto.randomUUID(), sourceId, m.attributionText, now);
+
+    this.db
+      .prepare(
+        `INSERT INTO media_assets (id, source_id, storage_key_or_url, format, quality_label, file_size_bytes, duration_seconds, is_drm_protected, audio_tracks_json, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 0, '["en"]', ?)`,
+      )
+      .run(assetId, sourceId, m.streamUrl, m.format, m.qualityLabel, m.fileSizeBytes, m.durationSeconds, now);
+
+    if (m.subtitleUrl) {
+      this.db
+        .prepare(
+          `INSERT INTO subtitles (id, content_type, content_id, language_code, label, format, url_or_key, is_default, created_at)
+           VALUES (?, 'movie', ?, 'en', 'English', 'vtt', ?, 1, ?)`,
+        )
+        .run(crypto.randomUUID(), id, m.subtitleUrl, now);
+    }
+
+    return true;
+  }
+
+  upsertScrapedMovie(m: ScrapedMovieCandidate): boolean {
     this.db.exec('BEGIN IMMEDIATE');
     try {
-      this.db
-        .prepare(
-          `INSERT INTO movies (id, tmdb_id, title, original_title, overview, release_year, runtime_minutes, language, poster_url, backdrop_url, rating, cast_json, is_published, is_featured, is_test_fixture, created_at, updated_at)
-           VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', 1, 0, 0, ?, ?)`,
-        )
-        .run(
-          id,
-          m.title,
-          m.title,
-          m.overview,
-          m.releaseYear,
-          m.runtimeMinutes,
-          m.language || 'en',
-          m.posterUrl,
-          m.backdropUrl,
-          m.rating,
-          now,
-          now,
-        );
-
-      for (const genreName of m.genres) {
-        const slug = genreName.toLowerCase().replace(/[^a-z0-9]+/g, '-');
-        const gRow = this.db.prepare('SELECT id FROM genres WHERE slug = ?').get(slug) as { id: string } | undefined;
-        const genreId = gRow?.id || `genre-${slug}`;
-        if (!gRow) {
-          this.db.prepare('INSERT OR IGNORE INTO genres (id, slug, name) VALUES (?, ?, ?)').run(genreId, slug, genreName);
-        }
-        this.db
-          .prepare('INSERT OR IGNORE INTO content_genres (content_type, content_id, genre_id) VALUES (?, ?, ?)')
-          .run('movie', id, genreId);
-      }
-
-      this.db
-        .prepare(
-          `INSERT INTO media_sources (id, adapter_id, content_type, content_id, external_ref, priority, health_status, last_checked_at, created_at, updated_at)
-           VALUES (?, 'adapter-pd', 'movie', ?, ?, 5, 'healthy', ?, ?, ?)`,
-        )
-        .run(sourceId, id, m.externalRef, now, now, now);
-
-      this.db
-        .prepare(
-          `INSERT INTO content_rights (id, source_id, license_type, stream_allowed, download_allowed, allowed_regions_json, expires_at, attribution_text, verified_at)
-           VALUES (?, ?, 'public_domain', 1, 1, '["GLOBAL"]', NULL, ?, ?)`,
-        )
-        .run(crypto.randomUUID(), sourceId, m.attributionText, now);
-
-      this.db
-        .prepare(
-          `INSERT INTO media_assets (id, source_id, storage_key_or_url, format, quality_label, file_size_bytes, duration_seconds, is_drm_protected, audio_tracks_json, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, 0, '["en"]', ?)`,
-        )
-        .run(assetId, sourceId, m.streamUrl, m.format, m.qualityLabel, m.fileSizeBytes, m.durationSeconds, now);
-
-      if (m.subtitleUrl) {
-        this.db
-          .prepare(
-            `INSERT INTO subtitles (id, content_type, content_id, language_code, label, format, url_or_key, is_default, created_at)
-             VALUES (?, 'movie', ?, 'en', 'English', 'vtt', ?, 1, ?)`,
-          )
-          .run(crypto.randomUUID(), id, m.subtitleUrl, now);
-      }
-
+      const inserted = this.insertScrapedMovieTx(m, false);
       this.db.exec('COMMIT');
-      return true;
+      return inserted;
     } catch {
       this.db.exec('ROLLBACK');
       return false;
     }
   }
 
-  upsertScrapedSeries(s: ScrapedSeriesCandidate): boolean {
+  private insertScrapedSeriesTx(s: ScrapedSeriesCandidate): boolean {
     const existingSource = this.db
       .prepare('SELECT id FROM media_sources WHERE external_ref LIKE ? LIMIT 1')
       .get(`${s.externalRef}:%`) as { id: string } | undefined;
@@ -1033,69 +1054,74 @@ export class CinemaDatabase {
     const seasonId = crypto.randomUUID();
     const now = new Date().toISOString();
 
+    this.db
+      .prepare(
+        `INSERT INTO series (id, tmdb_id, title, overview, first_air_year, language, poster_url, backdrop_url, rating, cast_json, is_published, is_featured, is_test_fixture, created_at, updated_at)
+         VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, '[]', 1, 0, 0, ?, ?)`,
+      )
+      .run(seriesId, s.title, s.overview, s.firstAirYear, s.language || 'en', s.posterUrl, s.backdropUrl, s.rating, now, now);
+
+    for (const genreName of s.genres) {
+      const slug = genreName.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+      const gRow = this.db.prepare('SELECT id FROM genres WHERE slug = ?').get(slug) as { id: string } | undefined;
+      const genreId = gRow?.id || `genre-${slug}`;
+      if (!gRow) {
+        this.db.prepare('INSERT OR IGNORE INTO genres (id, slug, name) VALUES (?, ?, ?)').run(genreId, slug, genreName);
+      }
+      this.db
+        .prepare('INSERT OR IGNORE INTO content_genres (content_type, content_id, genre_id) VALUES (?, ?, ?)')
+        .run('series', seriesId, genreId);
+    }
+
+    this.db
+      .prepare(
+        `INSERT INTO seasons (id, series_id, season_number, title, overview, poster_url, air_date, created_at)
+         VALUES (?, ?, 1, 'Season 1', ?, ?, NULL, ?)`,
+      )
+      .run(seasonId, seriesId, s.overview, s.posterUrl, now);
+
+    for (const ep of s.episodes) {
+      const epId = crypto.randomUUID();
+      const sourceId = crypto.randomUUID();
+      const assetId = crypto.randomUUID();
+      this.db
+        .prepare(
+          `INSERT INTO episodes (id, series_id, season_id, episode_number, title, overview, runtime_minutes, still_url, air_date, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
+        )
+        .run(epId, seriesId, seasonId, ep.episodeNumber, ep.title, ep.overview, ep.runtimeMinutes, ep.stillUrl, now, now);
+
+      this.db
+        .prepare(
+          `INSERT INTO media_sources (id, adapter_id, content_type, content_id, external_ref, priority, health_status, last_checked_at, created_at, updated_at)
+           VALUES (?, 'adapter-pd', 'episode', ?, ?, 5, 'healthy', ?, ?, ?)`,
+        )
+        .run(sourceId, epId, `${s.externalRef}:ep${ep.episodeNumber}`, now, now, now);
+
+      this.db
+        .prepare(
+          `INSERT INTO content_rights (id, source_id, license_type, stream_allowed, download_allowed, allowed_regions_json, expires_at, attribution_text, verified_at)
+           VALUES (?, ?, 'public_domain', 1, 1, '["GLOBAL"]', NULL, ?, ?)`,
+        )
+        .run(crypto.randomUUID(), sourceId, `${s.sourceSite} (Public Domain)`, now);
+
+      this.db
+        .prepare(
+          `INSERT INTO media_assets (id, source_id, storage_key_or_url, format, quality_label, file_size_bytes, duration_seconds, is_drm_protected, audio_tracks_json, created_at)
+           VALUES (?, ?, ?, ?, '720p', ?, ?, 0, '["en"]', ?)`,
+        )
+        .run(assetId, sourceId, ep.streamUrl, ep.format, ep.fileSizeBytes, ep.durationSeconds, now);
+    }
+
+    return true;
+  }
+
+  upsertScrapedSeries(s: ScrapedSeriesCandidate): boolean {
     this.db.exec('BEGIN IMMEDIATE');
     try {
-      this.db
-        .prepare(
-          `INSERT INTO series (id, tmdb_id, title, overview, first_air_year, language, poster_url, backdrop_url, rating, cast_json, is_published, is_featured, is_test_fixture, created_at, updated_at)
-           VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, '[]', 1, 0, 0, ?, ?)`,
-        )
-        .run(seriesId, s.title, s.overview, s.firstAirYear, s.language || 'en', s.posterUrl, s.backdropUrl, s.rating, now, now);
-
-      for (const genreName of s.genres) {
-        const slug = genreName.toLowerCase().replace(/[^a-z0-9]+/g, '-');
-        const gRow = this.db.prepare('SELECT id FROM genres WHERE slug = ?').get(slug) as { id: string } | undefined;
-        const genreId = gRow?.id || `genre-${slug}`;
-        if (!gRow) {
-          this.db.prepare('INSERT OR IGNORE INTO genres (id, slug, name) VALUES (?, ?, ?)').run(genreId, slug, genreName);
-        }
-        this.db
-          .prepare('INSERT OR IGNORE INTO content_genres (content_type, content_id, genre_id) VALUES (?, ?, ?)')
-          .run('series', seriesId, genreId);
-      }
-
-      this.db
-        .prepare(
-          `INSERT INTO seasons (id, series_id, season_number, title, overview, poster_url, air_date, created_at)
-           VALUES (?, ?, 1, 'Season 1', ?, ?, NULL, ?)`,
-        )
-        .run(seasonId, seriesId, s.overview, s.posterUrl, now);
-
-      for (const ep of s.episodes) {
-        const epId = crypto.randomUUID();
-        const sourceId = crypto.randomUUID();
-        const assetId = crypto.randomUUID();
-        this.db
-          .prepare(
-            `INSERT INTO episodes (id, series_id, season_id, episode_number, title, overview, runtime_minutes, still_url, air_date, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
-          )
-          .run(epId, seriesId, seasonId, ep.episodeNumber, ep.title, ep.overview, ep.runtimeMinutes, ep.stillUrl, now, now);
-
-        this.db
-          .prepare(
-            `INSERT INTO media_sources (id, adapter_id, content_type, content_id, external_ref, priority, health_status, last_checked_at, created_at, updated_at)
-             VALUES (?, 'adapter-pd', 'episode', ?, ?, 5, 'healthy', ?, ?, ?)`,
-          )
-          .run(sourceId, epId, `${s.externalRef}:ep${ep.episodeNumber}`, now, now, now);
-
-        this.db
-          .prepare(
-            `INSERT INTO content_rights (id, source_id, license_type, stream_allowed, download_allowed, allowed_regions_json, expires_at, attribution_text, verified_at)
-             VALUES (?, ?, 'public_domain', 1, 1, '["GLOBAL"]', NULL, ?, ?)`,
-          )
-          .run(crypto.randomUUID(), sourceId, `${s.sourceSite} (Public Domain)`, now);
-
-        this.db
-          .prepare(
-            `INSERT INTO media_assets (id, source_id, storage_key_or_url, format, quality_label, file_size_bytes, duration_seconds, is_drm_protected, audio_tracks_json, created_at)
-             VALUES (?, ?, ?, ?, '720p', ?, ?, 0, '["en"]', ?)`,
-          )
-          .run(assetId, sourceId, ep.streamUrl, ep.format, ep.fileSizeBytes, ep.durationSeconds, now);
-      }
-
+      const inserted = this.insertScrapedSeriesTx(s);
       this.db.exec('COMMIT');
-      return true;
+      return inserted;
     } catch {
       this.db.exec('ROLLBACK');
       return false;

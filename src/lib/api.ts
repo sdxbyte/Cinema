@@ -274,16 +274,46 @@ export const cinemaApi = {
   getSeriesDetail: (id: string) =>
     apiFetch<{ series: SeriesItem }>(`/api/catalog/series/${encodeURIComponent(id)}`),
 
-  getRecommendations: () => apiFetch<{ recommendations: RecommendationRecord[] }>('/api/recommendations'),
+  getRecommendations: async () => {
+    try {
+      return await apiFetch<{ recommendations: RecommendationRecord[] }>('/api/recommendations');
+    } catch {
+      return {
+        recommendations: readGuestJson<RecommendationRecord[]>('cinema_guest_recommendations_v1', []),
+      };
+    }
+  },
 
   getRecommendationByCode: (shareCode: string) =>
     apiFetch<{ recommendation: RecommendationRecord }>(`/api/recommendations/${encodeURIComponent(shareCode)}`),
 
-  createRecommendation: (body: { contentType: 'movie' | 'series'; contentId: string; note: string }) =>
-    apiFetch<{ recommendation: RecommendationRecord }>('/api/recommendations', {
-      method: 'POST',
-      body: JSON.stringify(body),
-    }),
+  createRecommendation: async (body: { contentType: 'movie' | 'series'; contentId: string; note: string }) => {
+    try {
+      return await apiFetch<{ recommendation: RecommendationRecord }>('/api/recommendations', {
+        method: 'POST',
+        body: JSON.stringify(body),
+      });
+    } catch (err) {
+      if (isNativeApp() && !getApiBaseUrl()) {
+        const list = readGuestJson<RecommendationRecord[]>('cinema_guest_recommendations_v1', []);
+        const rec: RecommendationRecord = {
+          id: `local-rec-${Date.now()}`,
+          userId: 'guest',
+          authorName: 'Viewer',
+          contentType: body.contentType,
+          contentId: body.contentId,
+          title: body.contentId,
+          posterUrl: null,
+          note: body.note,
+          shareCode: Math.random().toString(36).slice(2, 10).toUpperCase(),
+          createdAt: new Date().toISOString(),
+        };
+        writeGuestJson('cinema_guest_recommendations_v1', [rec, ...list].slice(0, 30));
+        return { recommendation: rec };
+      }
+      throw err;
+    }
+  },
 
   authorizePlayback: async (body: {
     contentType: 'movie' | 'episode';

@@ -28,7 +28,7 @@ test('CINEMA E2E: zero login UI, direct catalog access, offline device playback,
 
   // 3. Return Home and open Tears of Steel -> Download -> Offline Device Playback
   await page.getByRole('button', { name: 'Home', exact: true }).first().click();
-  await page.getByRole('heading', { name: /Tears of Steel/i }).first().click();
+  await page.getByRole('heading', { level: 3, name: 'Tears of Steel (Open Edition)' }).first().click();
   await expect(page.getByRole('dialog')).toBeVisible();
 
   await page.getByRole('button', { name: /Download \(/i }).click();

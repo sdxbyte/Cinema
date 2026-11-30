@@ -1,0 +1,10 @@
+apps/mobile/android
+data
+test-results
+playwright-report
+coverage
+tests
+.github
+.aistudio
+node_modules
+dist

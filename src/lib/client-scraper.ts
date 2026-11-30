@@ -1,4 +1,5 @@
 import type { AuthorizedPlaybackPayload, MediaFormat, MovieItem, SeriesItem } from '../../packages/shared/src/types.ts';
+import { SCRAPED_SEED } from '../../packages/database/src/scraped-seed.ts';
 
 interface StandaloneMediaEntry {
   streamUrl: string;
@@ -12,6 +13,126 @@ interface StandaloneMediaEntry {
 const standaloneMediaIndex = new Map<string, StandaloneMediaEntry>();
 let cachedStandaloneCatalog: { movies: MovieItem[]; series: SeriesItem[]; fetchedAt: number } | null = null;
 
+function hydrateBundledSeedCatalog(): { movies: MovieItem[]; series: SeriesItem[] } {
+  const now = new Date().toISOString();
+  const movies: MovieItem[] = SCRAPED_SEED.movies.map((m, idx) => {
+    const id = m.externalRef;
+    standaloneMediaIndex.set(`movie:${id}`, {
+      streamUrl: m.streamUrl,
+      format: m.format,
+      durationSeconds: m.durationSeconds,
+      fileSizeBytes: m.fileSizeBytes,
+      attributionText: m.attributionText,
+      subtitleUrl: m.subtitleUrl,
+    });
+    return {
+      id,
+      tmdbId: null,
+      title: m.title,
+      originalTitle: m.title,
+      overview: m.overview,
+      releaseYear: m.releaseYear,
+      runtimeMinutes: m.runtimeMinutes,
+      language: m.language || 'en',
+      posterUrl: m.posterUrl,
+      backdropUrl: m.backdropUrl,
+      rating: m.rating,
+      cast: [],
+      genres: m.genres,
+      categories: ['Public-Domain Classics'],
+      isPublished: true,
+      isFeatured: idx === 0,
+      isTestFixture: false,
+      createdAt: now,
+      availability: {
+        playable: true,
+        downloadable: true,
+        licenseType: 'public_domain',
+        attributionText: m.attributionText,
+        formats: [m.format],
+        qualities: [m.qualityLabel || '720p'],
+        maxFileSizeBytes: m.fileSizeBytes,
+      },
+    };
+  });
+
+  const series: SeriesItem[] = SCRAPED_SEED.series.map((s) => {
+    const seriesId = s.externalRef;
+    const seasonId = `${seriesId}:s1`;
+    const episodes = s.episodes.map((ep) => {
+      const epId = `${seriesId}:ep${ep.episodeNumber}`;
+      standaloneMediaIndex.set(`episode:${epId}`, {
+        streamUrl: ep.streamUrl,
+        format: ep.format,
+        durationSeconds: ep.durationSeconds,
+        fileSizeBytes: ep.fileSizeBytes,
+        attributionText: `${s.sourceSite} (Public Domain)`,
+        subtitleUrl: null,
+      });
+      return {
+        id: epId,
+        seriesId,
+        seasonId,
+        seasonNumber: 1,
+        episodeNumber: ep.episodeNumber,
+        title: ep.title,
+        overview: ep.overview,
+        runtimeMinutes: ep.runtimeMinutes,
+        stillUrl: ep.stillUrl,
+        airDate: null,
+        availability: {
+          playable: true,
+          downloadable: true,
+          licenseType: 'public_domain' as const,
+          attributionText: s.sourceSite,
+          formats: [ep.format],
+          qualities: ['720p'],
+          maxFileSizeBytes: ep.fileSizeBytes,
+        },
+      };
+    });
+
+    return {
+      id: seriesId,
+      tmdbId: null,
+      title: s.title,
+      overview: s.overview,
+      firstAirYear: s.firstAirYear,
+      language: s.language || 'en',
+      posterUrl: s.posterUrl,
+      backdropUrl: s.backdropUrl,
+      rating: s.rating,
+      cast: [],
+      genres: s.genres,
+      categories: ['Series'],
+      isPublished: true,
+      isFeatured: false,
+      isTestFixture: false,
+      createdAt: now,
+      seasons: [
+        {
+          id: seasonId,
+          seriesId,
+          seasonNumber: 1,
+          title: 'Season 1',
+          overview: s.overview,
+          posterUrl: s.posterUrl,
+          episodes,
+        },
+      ],
+    };
+  });
+
+  return { movies, series };
+}
+
+const BUNDLED_SEED_CATALOG = hydrateBundledSeedCatalog();
+cachedStandaloneCatalog = {
+  movies: BUNDLED_SEED_CATALOG.movies,
+  series: BUNDLED_SEED_CATALOG.series,
+  fetchedAt: Date.now(),
+};
+
 function stripHtml(text: string): string {
   return text.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
 }
@@ -23,8 +144,8 @@ function toHttps(url: string): string {
 async function fetchArchiveMovies(query?: string, limit = 8, page = 1): Promise<MovieItem[]> {
   const cleanQ = query?.replace(/["()]/g, ' ').trim();
   const qExpr = cleanQ
-    ? `(${cleanQ}) AND (collection:feature_films OR collection:sci-fi_horror OR collection:film_noir OR collection:comedy_films OR collection:animationandcartoons OR collection:opensource_movies) AND mediatype:movies`
-    : `(collection:feature_films OR collection:sci-fi_horror OR collection:film_noir OR collection:comedy_films OR collection:animationandcartoons OR collection:opensource_movies) AND mediatype:movies`;
+    ? `(${cleanQ}) AND (collection:feature_films OR collection:sci-fi_horror OR collection:film_noir OR collection:comedy_films OR collection:animationandcartoons) AND mediatype:movies`
+    : `(collection:feature_films OR collection:sci-fi_horror OR collection:film_noir OR collection:comedy_films OR collection:animationandcartoons) AND mediatype:movies`;
 
   const resp = await fetch(
     `https://archive.org/advancedsearch.php?q=${encodeURIComponent(qExpr)}&fl[]=identifier,title,year,description,language&sort[]=downloads+desc&rows=${limit + 3}&page=${page}&output=json`,
@@ -360,7 +481,7 @@ export async function scrapeStandaloneCatalog(
   query?: string,
   page = 1,
 ): Promise<{ movies: MovieItem[]; series: SeriesItem[] }> {
-  if (!query && page === 1 && cachedStandaloneCatalog && Date.now() - cachedStandaloneCatalog.fetchedAt < 1000 * 60 * 10) {
+  if (!query && page === 1 && cachedStandaloneCatalog) {
     return { movies: cachedStandaloneCatalog.movies, series: cachedStandaloneCatalog.series };
   }
 
@@ -371,28 +492,44 @@ export async function scrapeStandaloneCatalog(
     fetchArchiveSeries(query, 4, page),
   ]);
 
-  const movies = [
+  const liveMovies = [
     ...(iaMovies.status === 'fulfilled' ? iaMovies.value : []),
     ...(nasaMovies.status === 'fulfilled' ? nasaMovies.value : []),
     ...(wikiMovies.status === 'fulfilled' ? wikiMovies.value : []),
   ];
-  const series = iaSeries.status === 'fulfilled' ? iaSeries.value : [];
+  const liveSeries = iaSeries.status === 'fulfilled' ? iaSeries.value : [];
 
-  if (!query && (movies.length > 0 || series.length > 0)) {
-    const prevMovies = cachedStandaloneCatalog?.movies || [];
-    const prevSeries = cachedStandaloneCatalog?.series || [];
-    const mergedMovies = [...prevMovies];
-    for (const m of movies) {
+  if (query) {
+    const q = query.toLowerCase();
+    const localMovies = BUNDLED_SEED_CATALOG.movies.filter(
+      (m) => m.title.toLowerCase().includes(q) || m.overview.toLowerCase().includes(q),
+    );
+    const localSeries = BUNDLED_SEED_CATALOG.series.filter(
+      (s) => s.title.toLowerCase().includes(q) || s.overview.toLowerCase().includes(q),
+    );
+    const mergedMovies = [...localMovies];
+    for (const m of liveMovies) {
       if (!mergedMovies.some((x) => x.id === m.id)) mergedMovies.push(m);
     }
-    const mergedSeries = [...prevSeries];
-    for (const s of series) {
+    const mergedSeries = [...localSeries];
+    for (const s of liveSeries) {
       if (!mergedSeries.some((x) => x.id === s.id)) mergedSeries.push(s);
     }
-    cachedStandaloneCatalog = { movies: mergedMovies, series: mergedSeries, fetchedAt: Date.now() };
-    if (page > 1) return { movies: mergedMovies, series: mergedSeries };
+    return { movies: mergedMovies, series: mergedSeries };
   }
-  return { movies, series };
+
+  const prevMovies = cachedStandaloneCatalog?.movies || BUNDLED_SEED_CATALOG.movies;
+  const prevSeries = cachedStandaloneCatalog?.series || BUNDLED_SEED_CATALOG.series;
+  const mergedMovies = [...prevMovies];
+  for (const m of liveMovies) {
+    if (!mergedMovies.some((x) => x.id === m.id)) mergedMovies.push(m);
+  }
+  const mergedSeries = [...prevSeries];
+  for (const s of liveSeries) {
+    if (!mergedSeries.some((x) => x.id === s.id)) mergedSeries.push(s);
+  }
+  cachedStandaloneCatalog = { movies: mergedMovies, series: mergedSeries, fetchedAt: Date.now() };
+  return { movies: mergedMovies, series: mergedSeries };
 }
 
 export function authorizeStandalonePlayback(

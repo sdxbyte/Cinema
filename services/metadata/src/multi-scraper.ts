@@ -90,8 +90,8 @@ function inferGenres(text: string, fallback: string): string[] {
 async function scrapeInternetArchiveMovies(query?: string, limit = 8, page = 1): Promise<ScrapedMovieCandidate[]> {
   const cleanQ = query?.replace(/["()]/g, ' ').trim();
   const qExpr = cleanQ
-    ? `(${cleanQ}) AND (collection:feature_films OR collection:sci-fi_horror OR collection:film_noir OR collection:comedy_films OR collection:animationandcartoons OR collection:opensource_movies) AND mediatype:movies`
-    : `(collection:feature_films OR collection:sci-fi_horror OR collection:film_noir OR collection:comedy_films OR collection:animationandcartoons OR collection:opensource_movies) AND mediatype:movies`;
+    ? `(${cleanQ}) AND (collection:feature_films OR collection:sci-fi_horror OR collection:film_noir OR collection:comedy_films OR collection:animationandcartoons) AND mediatype:movies`
+    : `(collection:feature_films OR collection:sci-fi_horror OR collection:film_noir OR collection:comedy_films OR collection:animationandcartoons) AND mediatype:movies`;
 
   const searchUrl =
     `https://archive.org/advancedsearch.php?q=${encodeURIComponent(qExpr)}` +
