@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Search as SearchIcon } from 'lucide-react';
 import type { MovieItem, SeriesItem } from '../../packages/shared/src/types.ts';
-import { getLanguageLabel } from '../../services/metadata/src/language-utils.ts';
+import { type CatalogYearRange, getLanguageLabel } from '../../services/metadata/src/language-utils.ts';
 import { cinemaApi } from '../lib/api.ts';
 import { MediaPosterCard } from './MediaPosterCard.tsx';
 
@@ -22,6 +22,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
   const [type, setType] = useState<'all' | 'movie' | 'series'>('all');
   const [genre, setGenre] = useState('all');
   const [language, setLanguage] = useState('all');
+  const [yearRange, setYearRange] = useState<CatalogYearRange>('all');
   const [year, setYear] = useState('');
   const [sort, setSort] = useState<'relevance' | 'year_desc' | 'rating_desc' | 'title_asc'>('relevance');
   const [movies, setMovies] = useState<MovieItem[]>([]);
@@ -33,7 +34,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
     const handle = window.setTimeout(() => {
       setLoading(true);
       cinemaApi
-        .searchCatalog({ q: query, type, genre, year, language, sort })
+        .searchCatalog({ q: query, type, genre, year, yearRange, language, sort })
         .then((res) => {
           if (!active) return;
           setMovies(res.movies);
@@ -49,7 +50,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
       active = false;
       window.clearTimeout(handle);
     };
-  }, [query, type, genre, year, language, sort]);
+  }, [query, type, genre, year, yearRange, language, sort]);
 
   return (
     <section className="space-y-6">
@@ -98,6 +99,20 @@ export const SearchView: React.FC<SearchViewProps> = ({
               <option value="Comedy">Comedy</option>
               <option value="Documentary">Documentary</option>
               <option value="Drama">Drama</option>
+            </select>
+
+            <select
+              aria-label="Filter by era"
+              value={yearRange}
+              onChange={(e) => setYearRange(e.target.value as CatalogYearRange)}
+              className="rounded-lg border border-white/10 bg-[#111319] px-3 py-2 text-xs text-white"
+            >
+              <option value="all">All Eras</option>
+              <option value="2000-2026">2000–2026</option>
+              <option value="2020-2026">2020–2026</option>
+              <option value="2010-2019">2010–2019</option>
+              <option value="2000-2009">2000–2009</option>
+              <option value="classic">Classics (&lt; 2000)</option>
             </select>
 
             <input

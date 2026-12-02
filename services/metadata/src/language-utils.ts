@@ -331,8 +331,68 @@ export function srtToVtt(raw: string): string {
   return `${outBlocks.join('\n\n')}\n`;
 }
 
+export type CatalogYearRange = 'all' | '2000-2026' | '2020-2026' | '2010-2019' | '2000-2009' | 'classic';
+
+export function extractYearFromText(...inputs: Array<string | number | null | undefined>): number | null {
+  for (const input of inputs) {
+    if (input === null || input === undefined) continue;
+    if (typeof input === 'number') {
+      if (Number.isInteger(input) && input >= 1888 && input <= 2026) return input;
+      continue;
+    }
+    const str = String(input);
+    const bracketMatches = Array.from(str.matchAll(/[([]\s*((?:19|20)\d{2})(?:\s*[-–]\s*((?:19|20)\d{2}))?\b/g));
+    for (const match of bracketMatches) {
+      const y = Number.parseInt(match[2] || match[1], 10);
+      if (y >= 1888 && y <= 2026) return y;
+    }
+    const looseMatches = Array.from(str.matchAll(/\b(19\d{2}|20[0-2]\d)\b/g));
+    for (const match of looseMatches) {
+      const y = Number.parseInt(match[1], 10);
+      if (y >= 1888 && y <= 2026) return y;
+    }
+  }
+  return null;
+}
+
+export function getArchiveYearBounds(yearRange?: string): string {
+  switch (yearRange) {
+    case '2020-2026':
+      return ' AND year:[2020 TO 2026]';
+    case '2010-2019':
+      return ' AND year:[2010 TO 2019]';
+    case '2000-2009':
+      return ' AND year:[2000 TO 2009]';
+    case '2000-2026':
+      return ' AND year:[2000 TO 2026]';
+    case 'classic':
+      return ' AND year:[1888 TO 1999]';
+    default:
+      return '';
+  }
+}
+
+export function matchesYearRange(year: number | null | undefined, yearRange?: string): boolean {
+  if (!yearRange || yearRange === 'all') return true;
+  if (typeof year !== 'number' || !Number.isFinite(year)) return false;
+  switch (yearRange) {
+    case '2000-2026':
+      return year >= 2000 && year <= 2026;
+    case '2020-2026':
+      return year >= 2020 && year <= 2026;
+    case '2010-2019':
+      return year >= 2010 && year <= 2019;
+    case '2000-2009':
+      return year >= 2000 && year <= 2009;
+    case 'classic':
+      return year < 2000;
+    default:
+      return true;
+  }
+}
+
 export const STRICT_NON_MOVIE_OR_SERIES_RX =
-  /blank black|videoplay|iptv|whatsapp|hotgraph|doramas|paginas|peli-sagas|peliculas animadas|series animadas|en emision|animes ecchi|harlem shake|vaginal|frosted flakes|noticiario|regis and kelly|cnn live|wrc :|tele elx|\bnasa\b|white house|press briefing|making of|behind the scenes|\btrailer\b|\bteaser\b|promo clip|travel guide|fireplace|music video|music mix|falling snow|ambience|gameplay|let'?s play|boomershooter|retrospective|mega-?cut|roleplay|creepypasta|\bwebinar\b|\bpodcast\b|\bsermon\b|\bpastor\b|baptist church|sunday am|\blecture\b|unboxing|\bradio\b|test pattern|color bars|home movie|dvd iso|pal dvd|ntsc dvd|filmography|films of stanley kubrick|tv pack|blender today|graalvm|postgresql|openstreetmap|science café|extra history|vtuber|初配信|acsolar|corporate feature|desktop environments|eras tour|the voice spain|unus annus|real sex|night shift nurses|yakin byoutou|space virgins|child bride|sex madness|uploaded\.?\s*by\.?/i;
+  /blank black|videoplay|iptv|whatsapp|hotgraph|doramas|paginas|peli-sagas|peliculas animadas|series animadas|en emision|animes ecchi|harlem shake|vaginal|frosted flakes|noticiario|regis and kelly|cnn live|wrc :|tele elx|pbs newshour|eyewitness news|political ad|bernie 2016|priorities usa|yiddish book center|\bnasa\b|white house|press briefing|making of|behind the scenes|\btrailer\b|\bteaser\b|with trailers|promo clip|travel guide|fireplace|music video|music mix|falling snow|ambience|gameplay|let'?s play|boomershooter|retrospective|mega-?cut|roleplay|creepypasta|\bwebinar\b|\bpodcast\b|\bsermon\b|\bpastor\b|baptist church|sunday am|\blecture\b|unboxing|\bradio\b|test pattern|color bars|home movie|dvd iso|pal dvd|ntsc dvd|filmography|films of stanley kubrick|tv pack|blender today|graalvm|postgresql|openstreetmap|science café|extra history|vtuber|初配信|acsolar|corporate feature|desktop environments|eras tour|the voice spain|unus annus|real sex|night shift nurses|yakin byoutou|space virgins|child bride|sex madness|nudist|\bnsfw\b|\badult\b|girl camp|\*uncensored\*|starring movies|based movies|all animated movies|vhs and dvd capture|official soundtrack|film and analysis|\bduology\b|\btrilogy\b|double dare|hdhub4u|filmy-?4wap|ssmovieprovider|predvd|\bhdtc\b|webrip|web-dl|lyrical video|thesimpletons|uploaded\.?\s*by\.?|audio bible|venom mob|beyond the mat|police force|element ninjas|drunken master|a better tomorrow|hard boiled.*the killer|early john woo|tv show that brainwashed|david attenborough/i;
 
 export const MIN_FEATURE_MOVIE_SECONDS = 2400; // 40 minutes minimum for real movies
 export const MIN_SERIES_EPISODE_SECONDS = 240; // 4 minutes minimum per episode

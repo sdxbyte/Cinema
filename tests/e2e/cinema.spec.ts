@@ -41,7 +41,13 @@ test('CINEMA E2E: strict multi-language movies & series, zero login UI, offline 
   await expect(page.getByText(/Test Fixture/i)).toHaveCount(0);
   await expect(page.getByText(/NASA/i)).toHaveCount(0);
 
-  // 2. Test multi-language filtering on Home
+  // 2. Test Era (2000-2026) and multi-language filtering on Home
+  const eraSelect = page.getByLabel('Filter catalog by era');
+  await expect(eraSelect).toBeVisible();
+  await eraSelect.selectOption('2000-2026');
+  await expect(page.getByText(/2024|2025|2023|2020/).first()).toBeVisible({ timeout: 5000 });
+  await eraSelect.selectOption('all');
+
   const langSelect = page.getByLabel('Filter catalog by language');
   await expect(langSelect).toBeVisible();
   await langSelect.selectOption('hi');

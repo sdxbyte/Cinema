@@ -370,6 +370,7 @@ export function createCinemaApp(db: CinemaDatabase) {
     const recommendations = db.listRecommendations(16);
 
     const featured =
+      movies.find((m) => m.isFeatured && !m.isTestFixture && m.availability.playable) ||
       movies.find((m) => !m.isTestFixture && m.availability.playable) ||
       movies.find((m) => m.isFeatured) ||
       movies[0] ||
@@ -393,9 +394,10 @@ export function createCinemaApp(db: CinemaDatabase) {
   app.post('/api/catalog/scrape', scrapeRateLimit, async (req, res) => {
     const q = typeof req.body?.query === 'string' ? req.body.query.trim() : undefined;
     const language = typeof req.body?.language === 'string' ? req.body.language.trim() : undefined;
+    const yearRange = typeof req.body?.yearRange === 'string' ? req.body.yearRange.trim() : undefined;
     const page = typeof req.body?.page === 'number' && Number.isFinite(req.body.page) ? Math.max(1, Math.round(req.body.page)) : 1;
     try {
-      const summary = await syncScrapedCatalog(db, q || undefined, 6, page, language || undefined);
+      const summary = await syncScrapedCatalog(db, q || undefined, 6, page, language || undefined, yearRange || undefined);
       res.json({ ok: true, page, ...summary });
     } catch (err) {
       res.status(502).json({
@@ -413,6 +415,7 @@ export function createCinemaApp(db: CinemaDatabase) {
         : 'all';
     const genre = typeof req.query.genre === 'string' && req.query.genre !== 'all' ? req.query.genre : undefined;
     const year = typeof req.query.year === 'string' && req.query.year ? Number.parseInt(req.query.year, 10) : undefined;
+    const yearRange = typeof req.query.yearRange === 'string' && req.query.yearRange !== 'all' ? req.query.yearRange : undefined;
     const language =
       typeof req.query.language === 'string' && req.query.language !== 'all' ? req.query.language : undefined;
     const sort =
@@ -420,10 +423,20 @@ export function createCinemaApp(db: CinemaDatabase) {
         ? req.query.sort
         : 'relevance';
 
-    // Trigger live multi-site scraping for search or language filter queries outside test mode
-    if ((q.trim().length >= 2 || language) && process.env.NODE_ENV !== 'test' && !process.env.VITEST) {
+    const resolvedRange =
+      yearRange ||
+      (Number.isFinite(year) && year! >= 2020
+        ? '2020-2026'
+        : Number.isFinite(year) && year! >= 2010
+          ? '2010-2019'
+          : Number.isFinite(year) && year! >= 2000
+            ? '2000-2009'
+            : undefined);
+
+    // Trigger live multi-site scraping for search, year, or language queries outside test mode
+    if ((q.trim().length >= 2 || language || resolvedRange) && process.env.NODE_ENV !== 'test' && !process.env.VITEST) {
       await Promise.race([
-        syncScrapedCatalog(db, q.trim() || undefined, 4, 1, language),
+        syncScrapedCatalog(db, q.trim() || undefined, 4, 1, language, resolvedRange),
         new Promise((resolve) => setTimeout(resolve, 4000)),
       ]).catch(() => {});
     }
@@ -433,6 +446,7 @@ export function createCinemaApp(db: CinemaDatabase) {
       type,
       genre,
       year: Number.isFinite(year) ? year : undefined,
+      yearRange: yearRange || undefined,
       language,
       sort,
     });

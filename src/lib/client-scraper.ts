@@ -3,6 +3,9 @@ import { SCRAPED_SEED } from '../../packages/database/src/scraped-seed.ts';
 import {
   type ExtractedSubtitleTrack,
   extractArchiveSubtitleTracks,
+  extractYearFromText,
+  getArchiveYearBounds,
+  matchesYearRange,
   MIN_FEATURE_MOVIE_SECONDS,
   MIN_SERIES_EPISODE_SECONDS,
   MIN_SERIES_EPISODES,
@@ -24,6 +27,12 @@ let cachedStandaloneCatalog: { movies: MovieItem[]; series: SeriesItem[]; fetche
 
 function hydrateBundledSeedCatalog(): { movies: MovieItem[]; series: SeriesItem[] } {
   const now = new Date().toISOString();
+  const featuredIndex = Math.max(
+    0,
+    SCRAPED_SEED.movies.findIndex(
+      (m) => (m.releaseYear || 0) >= 2020 && ((m.subtitles?.length || 0) > 0 || Boolean(m.subtitleUrl)),
+    ),
+  );
   const movies: MovieItem[] = SCRAPED_SEED.movies.map((m, idx) => {
     const id = m.externalRef;
     const subs: ExtractedSubtitleTrack[] =
@@ -56,7 +65,7 @@ function hydrateBundledSeedCatalog(): { movies: MovieItem[]; series: SeriesItem[
       genres: m.genres,
       categories: ['Movies'],
       isPublished: true,
-      isFeatured: idx === 0,
+      isFeatured: idx === featuredIndex,
       isTestFixture: false,
       createdAt: now,
       availability: {
@@ -178,30 +187,45 @@ function stripHtml(text: string): string {
   return text.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
-async function fetchArchiveMovies(query?: string, limit = 8, page = 1, language?: string): Promise<MovieItem[]> {
+async function fetchArchiveMovies(
+  query?: string,
+  limit = 8,
+  page = 1,
+  language?: string,
+  yearRange?: string,
+): Promise<MovieItem[]> {
   const cleanQ = query?.replace(/["()]/g, ' ').trim();
   const cols =
-    '(collection:feature_films OR collection:sci-fi_horror OR collection:film_noir OR collection:comedy_films OR collection:silent_films OR collection:cultfilms OR collection:drive-in_theater)';
+    '(collection:feature_films OR collection:independent_films OR collection:sci-fi_horror OR collection:film_noir OR collection:comedy_films OR collection:cultfilms OR (licenseurl:*creativecommons* AND (subject:"feature film" OR subject:"full movie")))';
   const normTarget = language && language !== 'all' ? normalizeLanguageCode(language, '') : '';
   const langClause = normTarget && ARCHIVE_LANG_QUERIES[normTarget] ? ` AND ${ARCHIVE_LANG_QUERIES[normTarget]}` : '';
-  const qExpr = cleanQ ? `(${cleanQ}) AND ${cols} AND mediatype:movies${langClause}` : `${cols} AND mediatype:movies${langClause}`;
+  const yearClause = getArchiveYearBounds(yearRange && yearRange !== 'all' ? yearRange : !cleanQ && page % 2 === 1 ? '2000-2026' : undefined);
+  const qExpr = cleanQ
+    ? `(${cleanQ}) AND ${cols} AND mediatype:movies${langClause}${yearClause}`
+    : `${cols} AND mediatype:movies${langClause}${yearClause}`;
 
   const resp = await fetch(
-    `https://archive.org/advancedsearch.php?q=${encodeURIComponent(qExpr)}&fl[]=identifier,title,year,description,language&sort[]=downloads+desc&rows=${limit + 6}&page=${page}&output=json`,
+    `https://archive.org/advancedsearch.php?q=${encodeURIComponent(qExpr)}&fl[]=identifier,title,year,description,language&sort[]=downloads+desc&rows=${limit + 8}&page=${page}&output=json`,
     { signal: AbortSignal.timeout(5500) },
   );
   if (!resp.ok) return [];
   const data = (await resp.json()) as {
     response?: { docs?: Array<{ identifier: string; title?: string; year?: string | number; description?: string | string[]; language?: string | string[] }> };
   };
-  const docs = (data.response?.docs || []).slice(0, limit + 4);
+  const docs = (data.response?.docs || []).slice(0, limit + 6);
   const items = await Promise.all(
     docs.map(async (doc): Promise<MovieItem | null> => {
       try {
         const title = (doc.title || doc.identifier).trim().slice(0, 180);
         const rawDesc = Array.isArray(doc.description) ? doc.description.join(' ') : doc.description || '';
-        const overview = stripHtml(rawDesc).slice(0, 500) || 'Public-domain feature film from Internet Archive.';
-        if (STRICT_NON_MOVIE_OR_SERIES_RX.test(`${title} ${overview}`)) return null;
+        const overview = stripHtml(rawDesc).slice(0, 500) || 'Public-domain or open-license feature film from Internet Archive.';
+        if (
+          /^\d{4}$/.test(title) ||
+          /\bcomplete\s+series\b|\bfull\s+series\b|\bep(?:isode)?\s*\d+\b/i.test(title) ||
+          STRICT_NON_MOVIE_OR_SERIES_RX.test(`${title} ${overview}`)
+        ) {
+          return null;
+        }
 
         const filesRes = await fetch(`https://archive.org/metadata/${encodeURIComponent(doc.identifier)}/files`, {
           signal: AbortSignal.timeout(4000),
@@ -230,7 +254,7 @@ async function fetchArchiveMovies(query?: string, limit = 8, page = 1, language?
           .map(encodeURIComponent)
           .join('/')}`;
         const posterUrl = `https://archive.org/services/img/${encodeURIComponent(doc.identifier)}`;
-        const yearNum = doc.year ? Number.parseInt(String(doc.year).slice(0, 4), 10) : NaN;
+        const parsedYear = extractYearFromText(title, doc.year, overview);
         const lang = normalizeLanguageCode(
           String(Array.isArray(doc.language) ? doc.language[0] : doc.language || normTarget || 'en'),
           normTarget || 'en',
@@ -242,7 +266,7 @@ async function fetchArchiveMovies(query?: string, limit = 8, page = 1, language?
           format: 'mp4',
           durationSeconds: durSec,
           fileSizeBytes: Number.isFinite(sizeBytes) ? sizeBytes : 0,
-          attributionText: 'Internet Archive (Public Domain Feature Film)',
+          attributionText: 'Internet Archive (Open Cinema)',
           subtitles,
         });
 
@@ -252,7 +276,7 @@ async function fetchArchiveMovies(query?: string, limit = 8, page = 1, language?
           title,
           originalTitle: null,
           overview,
-          releaseYear: Number.isFinite(yearNum) ? yearNum : null,
+          releaseYear: parsedYear,
           runtimeMinutes: Math.max(40, Math.round(durSec / 60)),
           language: lang,
           posterUrl,
@@ -284,16 +308,25 @@ async function fetchArchiveMovies(query?: string, limit = 8, page = 1, language?
   return items.filter((m): m is MovieItem => m !== null).slice(0, limit);
 }
 
-async function fetchArchiveSeries(query?: string, limit = 5, page = 1, language?: string): Promise<SeriesItem[]> {
+async function fetchArchiveSeries(
+  query?: string,
+  limit = 5,
+  page = 1,
+  language?: string,
+  yearRange?: string,
+): Promise<SeriesItem[]> {
   const cleanQ = query?.replace(/["()]/g, ' ').trim();
   const cols =
-    '(collection:classic_tv OR collection:television OR collection:television_shows OR subject:"complete series" OR subject:"television series")';
+    '(collection:classic_tv OR collection:television OR collection:television_shows OR subject:"complete series" OR subject:"television series" OR subject:"web series" OR title:"Complete Series")';
   const normTarget = language && language !== 'all' ? normalizeLanguageCode(language, '') : '';
   const langClause = normTarget && ARCHIVE_LANG_QUERIES[normTarget] ? ` AND ${ARCHIVE_LANG_QUERIES[normTarget]}` : '';
-  const qExpr = cleanQ ? `(${cleanQ}) AND ${cols} AND mediatype:movies${langClause}` : `${cols} AND mediatype:movies${langClause}`;
+  const yearClause = getArchiveYearBounds(yearRange && yearRange !== 'all' ? yearRange : !cleanQ && page % 2 === 1 ? '2000-2026' : undefined);
+  const qExpr = cleanQ
+    ? `(${cleanQ}) AND ${cols} AND mediatype:movies${langClause}${yearClause}`
+    : `${cols} AND mediatype:movies${langClause}${yearClause}`;
 
   const resp = await fetch(
-    `https://archive.org/advancedsearch.php?q=${encodeURIComponent(qExpr)}&fl[]=identifier,title,year,description,language&sort[]=downloads+desc&rows=${limit + 8}&page=${page}&output=json`,
+    `https://archive.org/advancedsearch.php?q=${encodeURIComponent(qExpr)}&fl[]=identifier,title,year,description,language&sort[]=downloads+desc&rows=${limit + 10}&page=${page}&output=json`,
     { signal: AbortSignal.timeout(5500) },
   );
   if (!resp.ok) return [];
@@ -301,12 +334,12 @@ async function fetchArchiveSeries(query?: string, limit = 5, page = 1, language?
     response?: { docs?: Array<{ identifier: string; title?: string; year?: string | number; description?: string | string[]; language?: string | string[] }> };
   };
   const items = await Promise.all(
-    (data.response?.docs || []).slice(0, limit + 6).map(async (doc): Promise<SeriesItem | null> => {
+    (data.response?.docs || []).slice(0, limit + 8).map(async (doc): Promise<SeriesItem | null> => {
       try {
         const showTitle = (doc.title || doc.identifier).trim().slice(0, 180);
         const rawDesc = Array.isArray(doc.description) ? doc.description.join(' ') : doc.description || '';
         const overview = stripHtml(rawDesc).slice(0, 500) || 'Television & episodic series.';
-        if (showTitle.length < 4 || STRICT_NON_MOVIE_OR_SERIES_RX.test(`${showTitle} ${overview}`)) return null;
+        if (showTitle.length < 4 || /^\d{4}$/.test(showTitle) || STRICT_NON_MOVIE_OR_SERIES_RX.test(`${showTitle} ${overview}`)) return null;
 
         const filesRes = await fetch(`https://archive.org/metadata/${encodeURIComponent(doc.identifier)}/files`, {
           signal: AbortSignal.timeout(4000),
@@ -328,7 +361,7 @@ async function fetchArchiveSeries(query?: string, limit = 5, page = 1, language?
         const seriesId = `ia-series:${doc.identifier}`;
         const seasonId = `${seriesId}:s1`;
         const posterUrl = `https://archive.org/services/img/${encodeURIComponent(doc.identifier)}`;
-        const yearNum = doc.year ? Number.parseInt(String(doc.year).slice(0, 4), 10) : NaN;
+        const parsedSeriesYear = extractYearFromText(showTitle, doc.year, overview);
         const lang = normalizeLanguageCode(
           String(Array.isArray(doc.language) ? doc.language[0] : doc.language || normTarget || 'en'),
           normTarget || 'en',
@@ -385,7 +418,7 @@ async function fetchArchiveSeries(query?: string, limit = 5, page = 1, language?
           tmdbId: null,
           title: showTitle,
           overview,
-          firstAirYear: Number.isFinite(yearNum) ? yearNum : null,
+          firstAirYear: parsedSeriesYear && parsedSeriesYear >= 1920 ? parsedSeriesYear : null,
           language: lang,
           posterUrl,
           backdropUrl: posterUrl,
@@ -528,17 +561,31 @@ async function fetchWikiFlixMovies(query?: string, limit = 5, page = 1, language
   return items.filter((m): m is MovieItem => m !== null).slice(0, limit);
 }
 
-async function fetchAgentReachExaMovies(query?: string, limit = 5, page = 1, language?: string): Promise<MovieItem[]> {
+async function fetchAgentReachExaMovies(
+  query?: string,
+  limit = 5,
+  page = 1,
+  language?: string,
+  yearRange?: string,
+): Promise<MovieItem[]> {
   try {
     const topics = [
-      'site:archive.org/details classic feature film full movie mp4',
-      'site:archive.org/details sci-fi horror public domain full movie',
-      'site:archive.org/details hindi french spanish classic feature film',
+      'site:archive.org/details creative commons feature film 2015..2025',
+      'site:archive.org/details "full movie" 2018 OR 2020 OR 2022 OR 2024',
+      'site:archive.org/details hindi french spanish classic feature film 2000..2025',
     ];
     const langHint = language && language !== 'all' ? `${language} ` : '';
+    const yearHint =
+      yearRange === '2020-2026'
+        ? ' 2020..2026'
+        : yearRange === '2010-2019'
+          ? ' 2010..2019'
+          : yearRange === '2000-2009'
+            ? ' 2000..2009'
+            : '';
     const exaQ = query?.trim()
-      ? `site:archive.org/details ${langHint}${query.trim()} feature film`
-      : topics[(page - 1) % topics.length];
+      ? `site:archive.org/details ${langHint}${query.trim()}${yearHint} feature film`
+      : `${topics[(page - 1) % topics.length]}${yearHint}`;
     const resp = await fetch('https://mcp.exa.ai/mcp', {
       method: 'POST',
       headers: {
@@ -588,6 +635,7 @@ async function fetchAgentReachExaMovies(query?: string, limit = 5, page = 1, lan
             .map(encodeURIComponent)
             .join('/')}`;
           const posterUrl = `https://archive.org/services/img/${encodeURIComponent(ident)}`;
+          const cleanTitle = ident.replace(/[_-]+/g, ' ').slice(0, 180);
           standaloneMediaIndex.set(`movie:${id}`, {
             streamUrl,
             format: 'mp4',
@@ -599,10 +647,10 @@ async function fetchAgentReachExaMovies(query?: string, limit = 5, page = 1, lan
           return {
             id,
             tmdbId: null,
-            title: ident.replace(/[_-]+/g, ' ').slice(0, 180),
+            title: cleanTitle,
             originalTitle: null,
             overview: 'Feature film discovered via Agent-Reach semantic archive search.',
-            releaseYear: null,
+            releaseYear: extractYearFromText(cleanTitle),
             runtimeMinutes: Math.max(40, Math.round(durSec / 60)),
             language: lang,
             posterUrl,
@@ -624,6 +672,7 @@ async function fetchAgentReachExaMovies(query?: string, limit = 5, page = 1, lan
               qualities: ['720p'],
               maxFileSizeBytes: Number.isFinite(sizeBytes) ? sizeBytes : 0,
             },
+            subtitleLanguages: subtitles.map((s) => s.languageCode),
           };
         } catch {
           return null;
@@ -640,17 +689,18 @@ export async function scrapeStandaloneCatalog(
   query?: string,
   page = 1,
   language?: string,
+  yearRange?: string,
 ): Promise<{ movies: MovieItem[]; series: SeriesItem[] }> {
   const normLang = language && language !== 'all' ? normalizeLanguageCode(language, '') : '';
-  if (!query && !normLang && page === 1 && cachedStandaloneCatalog) {
+  if (!query && !normLang && (!yearRange || yearRange === 'all') && page === 1 && cachedStandaloneCatalog) {
     return { movies: cachedStandaloneCatalog.movies, series: cachedStandaloneCatalog.series };
   }
 
   const [iaMovies, wikiFlixMovies, exaMovies, iaSeries] = await Promise.allSettled([
-    fetchArchiveMovies(query, 8, page, normLang || undefined),
+    fetchArchiveMovies(query, 8, page, normLang || undefined, yearRange),
     fetchWikiFlixMovies(query, 5, page, normLang || undefined),
-    fetchAgentReachExaMovies(query, 5, page, normLang || undefined),
-    fetchArchiveSeries(query, 5, page, normLang || undefined),
+    fetchAgentReachExaMovies(query, 5, page, normLang || undefined, yearRange),
+    fetchArchiveSeries(query, 5, page, normLang || undefined, yearRange),
   ]);
 
   const liveMovies = [
@@ -660,15 +710,17 @@ export async function scrapeStandaloneCatalog(
   ];
   const liveSeries = iaSeries.status === 'fulfilled' ? iaSeries.value : [];
 
-  if (query || normLang) {
+  if (query || normLang || (yearRange && yearRange !== 'all')) {
     const q = (query || '').toLowerCase();
     const localMovies = BUNDLED_SEED_CATALOG.movies.filter((m) => {
       if (normLang && m.language.toLowerCase() !== normLang) return false;
+      if (yearRange && yearRange !== 'all' && !matchesYearRange(m.releaseYear, yearRange)) return false;
       if (!q) return true;
       return m.title.toLowerCase().includes(q) || m.overview.toLowerCase().includes(q);
     });
     const localSeries = BUNDLED_SEED_CATALOG.series.filter((s) => {
       if (normLang && s.language.toLowerCase() !== normLang) return false;
+      if (yearRange && yearRange !== 'all' && !matchesYearRange(s.firstAirYear, yearRange)) return false;
       if (!q) return true;
       return s.title.toLowerCase().includes(q) || s.overview.toLowerCase().includes(q);
     });

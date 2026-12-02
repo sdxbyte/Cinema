@@ -9,6 +9,8 @@ import {
 import {
   type ExtractedSubtitleTrack,
   extractArchiveSubtitleTracks,
+  extractYearFromText,
+  getArchiveYearBounds,
   MIN_FEATURE_MOVIE_SECONDS,
   MIN_SERIES_EPISODE_SECONDS,
   MIN_SERIES_EPISODES,
@@ -156,8 +158,15 @@ async function resolveArchiveIdentifierMovie(
 ): Promise<ScrapedMovieCandidate | null> {
   try {
     const title = (meta.title || identifier).trim().slice(0, 180);
-    const overview = (meta.overview || 'Public-domain feature film archived at Internet Archive.').trim();
-    if (title.length < 2 || STRICT_NON_MOVIE_OR_SERIES_RX.test(`${title} ${overview}`)) return null;
+    const overview = (meta.overview || 'Public-domain or open-license feature film archived at Internet Archive.').trim();
+    if (
+      title.length < 2 ||
+      /^\d{4}$/.test(title) ||
+      /\bcomplete\s+series\b|\bfull\s+series\b|\bep(?:isode)?\s*\d+\b/i.test(title) ||
+      STRICT_NON_MOVIE_OR_SERIES_RX.test(`${title} ${overview}`)
+    ) {
+      return null;
+    }
 
     const filesResp = await scraplingFetch(
       `https://archive.org/metadata/${encodeURIComponent(identifier)}/files`,
@@ -198,12 +207,17 @@ async function resolveArchiveIdentifierMovie(
     const preferredSub = subtitles.find((s) => s.languageCode === 'en') || subtitles[0] || null;
     const posterUrl = meta.posterUrl || `https://archive.org/services/img/${encodeURIComponent(identifier)}`;
 
+    const titleYear = extractYearFromText(title);
+    const overviewFilmYear = /\b(?:is|was)\s+an?\s+(19[2-9]\d)\b/i.exec(overview)?.[1];
+    const parsedYear =
+      titleYear ?? (overviewFilmYear ? Number.parseInt(overviewFilmYear, 10) : extractYearFromText(meta.year, overview));
+
     return {
       externalRef: meta.externalRef || `ia-movie:${identifier}`,
       sourceSite: meta.sourceSite || 'Internet Archive',
       title,
       overview,
-      releaseYear: meta.year ?? null,
+      releaseYear: parsedYear,
       runtimeMinutes: Math.max(40, Math.round(lengthSec / 60)),
       language: normLang,
       posterUrl,
@@ -229,10 +243,11 @@ async function scrapeInternetArchiveMovies(
   limit = 8,
   page = 1,
   language?: string,
+  yearRange?: string,
 ): Promise<ScrapedMovieCandidate[]> {
   const cleanQ = query?.replace(/["()]/g, ' ').trim();
   const collections =
-    '(collection:feature_films OR collection:sci-fi_horror OR collection:film_noir OR collection:comedy_films OR collection:silent_films OR collection:cultfilms OR collection:drive-in_theater)';
+    '(collection:feature_films OR collection:independent_films OR collection:sci-fi_horror OR collection:film_noir OR collection:comedy_films OR collection:cultfilms OR (licenseurl:*creativecommons* AND (subject:"feature film" OR subject:"full movie" OR subject:"independent film")))';
 
   const targetLang = language && language !== 'all' ? normalizeLanguageCode(language, '') : '';
   const langFilter = targetLang && ARCHIVE_LANGUAGE_EXPRESSIONS[targetLang]
@@ -241,64 +256,19 @@ async function scrapeInternetArchiveMovies(
       ? ` AND ${ARCHIVE_LANGUAGE_EXPRESSIONS[MULTI_LANG_ROTATION[(page - 1) % MULTI_LANG_ROTATION.length]]}`
       : '';
 
-  const qExpr = cleanQ
-    ? `(${cleanQ}) AND ${collections} AND mediatype:movies${langFilter}`
-    : `${collections} AND mediatype:movies${langFilter}`;
-
-  const searchUrl =
-    `https://archive.org/advancedsearch.php?q=${encodeURIComponent(qExpr)}` +
-    `&fl[]=identifier,title,year,description,language&sort[]=downloads+desc&rows=${limit + 8}&page=${page}&output=json`;
-
-  const resp = await scraplingFetch(searchUrl, { accept: 'application/json', timeoutMs: 6500 });
-  if (!resp.ok) return [];
-
-  const data = (await resp.json()) as {
-    response?: {
-      docs?: Array<{
-        identifier: string;
-        title?: string;
-        year?: string | number;
-        description?: string | string[];
-        language?: string | string[];
-      }>;
-    };
-  };
-
-  const docs = (data.response?.docs || []).slice(0, limit + 6);
-  const resolved = await Promise.all(
-    docs.map(async (doc) => {
-      const yearNum = doc.year ? Number.parseInt(String(doc.year).slice(0, 4), 10) : NaN;
-      const rawDesc = Array.isArray(doc.description) ? doc.description.join(' ') : doc.description || '';
-      const overview = stripHtml(rawDesc).slice(0, 600) || 'Public-domain feature film archived at Internet Archive.';
-      const rawLang = Array.isArray(doc.language) ? doc.language[0] : doc.language || targetLang || 'en';
-      return resolveArchiveIdentifierMovie(doc.identifier, {
-        title: doc.title || doc.identifier,
-        year: Number.isFinite(yearNum) && yearNum >= 1888 ? yearNum : null,
-        overview,
-        language: normalizeLanguageCode(String(rawLang), targetLang || 'en'),
-      });
-    }),
-  );
-
-  return resolved.filter((m): m is ScrapedMovieCandidate => m !== null).slice(0, limit);
-}
-
-async function scrapeInternetArchiveSeries(
-  query?: string,
-  limit = 5,
-  page = 1,
-  language?: string,
-): Promise<ScrapedSeriesCandidate[]> {
-  const cleanQ = query?.replace(/["()]/g, ' ').trim();
-  const seriesCollections =
-    '(collection:classic_tv OR collection:television OR collection:television_shows OR subject:"complete series" OR subject:"television series" OR subject:"tv series" OR subject:"web series")';
-  const targetLang = language && language !== 'all' ? normalizeLanguageCode(language, '') : '';
-  const langFilter =
-    targetLang && ARCHIVE_LANGUAGE_EXPRESSIONS[targetLang] ? ` AND ${ARCHIVE_LANGUAGE_EXPRESSIONS[targetLang]}` : '';
+  const effectiveYearRange =
+    yearRange && yearRange !== 'all'
+      ? yearRange
+      : !cleanQ && page % 2 === 1
+        ? page % 4 === 1
+          ? '2020-2026'
+          : '2000-2026'
+        : undefined;
+  const yearFilter = getArchiveYearBounds(effectiveYearRange);
 
   const qExpr = cleanQ
-    ? `(${cleanQ}) AND ${seriesCollections} AND mediatype:movies${langFilter}`
-    : `${seriesCollections} AND mediatype:movies${langFilter}`;
+    ? `(${cleanQ}) AND ${collections} AND mediatype:movies${langFilter}${yearFilter}`
+    : `${collections} AND mediatype:movies${langFilter}${yearFilter}`;
 
   const searchUrl =
     `https://archive.org/advancedsearch.php?q=${encodeURIComponent(qExpr)}` +
@@ -321,12 +291,73 @@ async function scrapeInternetArchiveSeries(
 
   const docs = (data.response?.docs || []).slice(0, limit + 8);
   const resolved = await Promise.all(
+    docs.map(async (doc) => {
+      const rawDesc = Array.isArray(doc.description) ? doc.description.join(' ') : doc.description || '';
+      const overview = stripHtml(rawDesc).slice(0, 600) || 'Public-domain or open-license feature film archived at Internet Archive.';
+      const parsedYear = extractYearFromText(doc.title, doc.year, overview);
+      const rawLang = Array.isArray(doc.language) ? doc.language[0] : doc.language || targetLang || 'en';
+      return resolveArchiveIdentifierMovie(doc.identifier, {
+        title: doc.title || doc.identifier,
+        year: parsedYear,
+        overview,
+        language: normalizeLanguageCode(String(rawLang), targetLang || 'en'),
+      });
+    }),
+  );
+
+  return resolved.filter((m): m is ScrapedMovieCandidate => m !== null).slice(0, limit);
+}
+
+async function scrapeInternetArchiveSeries(
+  query?: string,
+  limit = 5,
+  page = 1,
+  language?: string,
+  yearRange?: string,
+): Promise<ScrapedSeriesCandidate[]> {
+  const cleanQ = query?.replace(/["()]/g, ' ').trim();
+  const seriesCollections =
+    '(collection:classic_tv OR collection:television OR collection:television_shows OR subject:"complete series" OR subject:"television series" OR subject:"tv series" OR subject:"web series" OR title:"Complete Series")';
+  const targetLang = language && language !== 'all' ? normalizeLanguageCode(language, '') : '';
+  const langFilter =
+    targetLang && ARCHIVE_LANGUAGE_EXPRESSIONS[targetLang] ? ` AND ${ARCHIVE_LANGUAGE_EXPRESSIONS[targetLang]}` : '';
+  const effectiveYearRange =
+    yearRange && yearRange !== 'all' ? yearRange : !cleanQ && page % 2 === 1 ? '2000-2026' : undefined;
+  const yearFilter = getArchiveYearBounds(effectiveYearRange);
+
+  const qExpr = cleanQ
+    ? `(${cleanQ}) AND ${seriesCollections} AND mediatype:movies${langFilter}${yearFilter}`
+    : `${seriesCollections} AND mediatype:movies${langFilter}${yearFilter}`;
+
+  const searchUrl =
+    `https://archive.org/advancedsearch.php?q=${encodeURIComponent(qExpr)}` +
+    `&fl[]=identifier,title,year,description,language&sort[]=downloads+desc&rows=${limit + 12}&page=${page}&output=json`;
+
+  const resp = await scraplingFetch(searchUrl, { accept: 'application/json', timeoutMs: 6500 });
+  if (!resp.ok) return [];
+
+  const data = (await resp.json()) as {
+    response?: {
+      docs?: Array<{
+        identifier: string;
+        title?: string;
+        year?: string | number;
+        description?: string | string[];
+        language?: string | string[];
+      }>;
+    };
+  };
+
+  const docs = (data.response?.docs || []).slice(0, limit + 10);
+  const resolved = await Promise.all(
     docs.map(async (doc): Promise<ScrapedSeriesCandidate | null> => {
       try {
         const showTitle = (doc.title || doc.identifier).trim().slice(0, 180);
         const rawDesc = Array.isArray(doc.description) ? doc.description.join(' ') : doc.description || '';
         const overview = stripHtml(rawDesc).slice(0, 600) || 'Television & episodic series.';
-        if (showTitle.length < 4 || STRICT_NON_MOVIE_OR_SERIES_RX.test(`${showTitle} ${overview}`)) return null;
+        if (showTitle.length < 4 || /^\d{4}$/.test(showTitle) || STRICT_NON_MOVIE_OR_SERIES_RX.test(`${showTitle} ${overview}`)) {
+          return null;
+        }
 
         const filesResp = await scraplingFetch(
           `https://archive.org/metadata/${encodeURIComponent(doc.identifier)}/files`,
@@ -349,7 +380,7 @@ async function scrapeInternetArchiveSeries(
         // Reject feature-movie anthology packs disguised as series (episodes > 90m each when <=4 files unless serial chapters)
         if (mp4s.length < MIN_SERIES_EPISODES) return null;
 
-        const yearNum = doc.year ? Number.parseInt(String(doc.year).slice(0, 4), 10) : NaN;
+        const parsedSeriesYear = extractYearFromText(showTitle, doc.year, overview);
         const rawLang = Array.isArray(doc.language) ? doc.language[0] : doc.language || targetLang || 'en';
         const normLang = normalizeLanguageCode(String(rawLang), targetLang || 'en');
         const posterUrl = `https://archive.org/services/img/${encodeURIComponent(doc.identifier)}`;
@@ -411,7 +442,7 @@ async function scrapeInternetArchiveSeries(
           sourceSite: 'Internet Archive TV',
           title: showTitle,
           overview,
-          firstAirYear: Number.isFinite(yearNum) && yearNum >= 1920 ? yearNum : null,
+          firstAirYear: parsedSeriesYear && parsedSeriesYear >= 1920 ? parsedSeriesYear : null,
           language: normLang,
           posterUrl,
           backdropUrl: posterUrl,
@@ -728,19 +759,30 @@ async function scrapeAgentReachExa(
   limit = 6,
   page = 1,
   language?: string,
+  yearRange?: string,
 ): Promise<ScrapedMovieCandidate[]> {
   const topics = [
-    'site:archive.org/details classic feature film full movie mp4',
+    'site:archive.org/details creative commons feature film 2015..2025',
+    'site:archive.org/details "full movie" 2018 OR 2020 OR 2022 OR 2024',
+    'site:archive.org/details independent feature film 2005..2020 mp4',
+    'site:archive.org/details hindi full movie 2014 OR 2018 OR 2020',
     'site:archive.org/details sci-fi horror public domain full movie',
-    'site:archive.org/details film noir mystery classic full movie',
-    'site:archive.org/details hindi bollywood classic full movie archive',
-    'site:archive.org/details french spanish japanese classic feature film',
-    'site:archive.org/details charlie chaplin buster keaton feature film',
+    'site:archive.org/details french spanish japanese feature film 2000..2025',
   ];
   const langPrefix = language && language !== 'all' ? `${language} ` : '';
+  const yearHint =
+    yearRange === '2020-2026'
+      ? ' 2020..2026'
+      : yearRange === '2010-2019'
+        ? ' 2010..2019'
+        : yearRange === '2000-2009'
+          ? ' 2000..2009'
+          : yearRange === '2000-2026'
+            ? ' 2000..2026'
+            : '';
   const exaQuery = query?.trim()
-    ? `site:archive.org/details ${langPrefix}${query.trim()} feature film`
-    : topics[(page - 1) % topics.length];
+    ? `site:archive.org/details ${langPrefix}${query.trim()}${yearHint} feature film`
+    : `${topics[(page - 1) % topics.length]}${yearHint}`;
 
   const hits = await agentReachExaSearch(exaQuery, limit + 4);
   if (hits.length === 0) return [];
@@ -770,9 +812,10 @@ async function scrapeAgentReachExa(
           externalRef: `ar-exa:${id}`,
           sourceSite: 'Agent-Reach Exa',
           title: meta.title,
+          year: extractYearFromText(meta.title, meta.overview),
           overview: meta.overview,
           language: language && language !== 'all' ? normalizeLanguageCode(language, 'en') : 'en',
-          attributionText: 'Agent-Reach Exa / Internet Archive (Public Domain)',
+          attributionText: 'Agent-Reach Exa / Internet Archive',
         }),
       ),
   );
@@ -888,14 +931,15 @@ export async function scrapeMultiSiteCatalog(
   limitPerSource = 6,
   page = 1,
   language?: string,
+  yearRange?: string,
 ): Promise<MultiScrapeResult> {
   const safePage = Math.max(1, Math.min(30, page));
   const tasks = await Promise.allSettled([
-    scrapeInternetArchiveMovies(query, limitPerSource, safePage, language),
-    scrapeInternetArchiveSeries(query, Math.max(4, Math.floor(limitPerSource * 0.7)), safePage, language),
+    scrapeInternetArchiveMovies(query, limitPerSource, safePage, language, yearRange),
+    scrapeInternetArchiveSeries(query, Math.max(4, Math.floor(limitPerSource * 0.7)), safePage, language, yearRange),
     scrapeWikiFlix(query, limitPerSource, safePage, language),
     scrapeGitHubPublicDomainIndex(query, Math.max(4, Math.floor(limitPerSource * 0.7)), safePage),
-    scrapeAgentReachExa(query, limitPerSource, safePage, language),
+    scrapeAgentReachExa(query, limitPerSource, safePage, language, yearRange),
     scrapeAgentReachJina(query, limitPerSource, safePage),
     scrapeAgentReachPython(query, safePage),
     scrapeWithPythonScrapling(query, safePage),
@@ -986,8 +1030,9 @@ export async function syncScrapedCatalog(
   limitPerSource = 6,
   page = 1,
   language?: string,
+  yearRange?: string,
 ): Promise<{ addedMovies: number; addedSeries: number; sourcesChecked: string[] }> {
-  const scraped = await scrapeMultiSiteCatalog(query, limitPerSource, page, language);
+  const scraped = await scrapeMultiSiteCatalog(query, limitPerSource, page, language, yearRange);
   let addedMovies = 0;
   let addedSeries = 0;
 

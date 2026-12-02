@@ -2,7 +2,12 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Clapperboard, Download, Film, Home, Info, Play, RefreshCw, Search, Share2, Tv } from 'lucide-react';
 import { calculateProgressMetrics } from '../packages/playback/src/sync.ts';
 import { getNativeMedia3Bridge } from '../packages/playback/src/native-bridge.ts';
-import { getLanguageLabel, normalizeLanguageCode } from '../services/metadata/src/language-utils.ts';
+import {
+  type CatalogYearRange,
+  getLanguageLabel,
+  matchesYearRange,
+  normalizeLanguageCode,
+} from '../services/metadata/src/language-utils.ts';
 import type {
   MovieItem,
   RecommendationRecord,
@@ -65,6 +70,7 @@ export default function App() {
   }));
   const [activeTab, setActiveTab] = useState<MainTab>('home');
   const [selectedLanguage, setSelectedLanguage] = useState<string>('all');
+  const [selectedYearRange, setSelectedYearRange] = useState<CatalogYearRange>('all');
   const [feed, setFeed] = useState<HomeFeedPayload | null>(null);
   const [loadingFeed, setLoadingFeed] = useState(true);
   const [scraping, setScraping] = useState(false);
@@ -164,12 +170,15 @@ export default function App() {
     const pageToScrape = scrapePage;
     setScrapePage((p) => p + 1);
     const targetLang = selectedLanguage !== 'all' ? selectedLanguage : undefined;
+    const targetYearRange = selectedYearRange !== 'all' ? selectedYearRange : undefined;
     try {
-      const summary = await cinemaApi.refreshScrapedCatalog(undefined, pageToScrape, targetLang).catch(() => null);
+      const summary = await cinemaApi
+        .refreshScrapedCatalog(undefined, pageToScrape, targetLang, targetYearRange)
+        .catch(() => null);
       await loadFeed();
       if (summary) {
         setBannerNotice(
-          `Scraped ${summary.sourcesChecked.length} sites${targetLang ? ` (${getLanguageLabel(targetLang)})` : ''} · ${summary.addedMovies} new movies, ${summary.addedSeries} new series.`,
+          `Scraped ${summary.sourcesChecked.length} sites${targetLang ? ` (${getLanguageLabel(targetLang)})` : ''}${targetYearRange ? ` [${targetYearRange}]` : ''} · ${summary.addedMovies} new movies, ${summary.addedSeries} new series.`,
         );
       }
     } finally {
@@ -486,26 +495,30 @@ export default function App() {
 
   const filteredMovies = useMemo(
     () =>
-      selectedLanguage === 'all'
-        ? movies
-        : movies.filter((m) => normalizeLanguageCode(m.language, 'en') === selectedLanguage),
-    [movies, selectedLanguage],
+      movies.filter((m) => {
+        if (selectedLanguage !== 'all' && normalizeLanguageCode(m.language, 'en') !== selectedLanguage) return false;
+        if (selectedYearRange !== 'all' && !matchesYearRange(m.releaseYear, selectedYearRange)) return false;
+        return true;
+      }),
+    [movies, selectedLanguage, selectedYearRange],
   );
 
   const filteredSeries = useMemo(
     () =>
-      selectedLanguage === 'all'
-        ? series
-        : series.filter((s) => normalizeLanguageCode(s.language, 'en') === selectedLanguage),
-    [series, selectedLanguage],
+      series.filter((s) => {
+        if (selectedLanguage !== 'all' && normalizeLanguageCode(s.language, 'en') !== selectedLanguage) return false;
+        if (selectedYearRange !== 'all' && !matchesYearRange(s.firstAirYear, selectedYearRange)) return false;
+        return true;
+      }),
+    [series, selectedLanguage, selectedYearRange],
   );
 
   const featured = useMemo(() => {
-    if (selectedLanguage !== 'all') {
-      return filteredMovies[0] || feed?.featured || null;
+    if (selectedLanguage !== 'all' || selectedYearRange !== 'all') {
+      return filteredMovies.find((m) => m.isFeatured) || filteredMovies[0] || feed?.featured || null;
     }
     return feed?.featured || null;
-  }, [feed?.featured, filteredMovies, selectedLanguage]);
+  }, [feed?.featured, filteredMovies, selectedLanguage, selectedYearRange]);
 
   const continueWatching = feed?.continueWatching || [];
   const recommendations = feed?.recommendations || [];
@@ -761,6 +774,19 @@ export default function App() {
                 <h2 className="font-display text-xl font-semibold text-white">Movies</h2>
                 <div className="flex flex-wrap items-center gap-2.5">
                   <select
+                    aria-label="Filter catalog by era"
+                    value={selectedYearRange}
+                    onChange={(e) => setSelectedYearRange(e.target.value as CatalogYearRange)}
+                    className="rounded-lg border border-white/10 bg-[#111319] px-2.5 py-1.5 text-xs text-zinc-200 focus:border-rose-500 focus:outline-none"
+                  >
+                    <option value="all">All Years</option>
+                    <option value="2000-2026">2000–2026</option>
+                    <option value="2020-2026">2020–2026</option>
+                    <option value="2010-2019">2010–2019</option>
+                    <option value="2000-2009">2000–2009</option>
+                    <option value="classic">Classics (&lt; 2000)</option>
+                  </select>
+                  <select
                     aria-label="Filter catalog by language"
                     value={selectedLanguage}
                     onChange={(e) => setSelectedLanguage(e.target.value)}
@@ -800,7 +826,7 @@ export default function App() {
               ) : filteredMovies.length === 0 ? (
                 <div className="rounded-2xl border border-white/[0.08] bg-[#111319] p-8 text-center space-y-3">
                   <p className="text-sm text-zinc-300">
-                    No {getLanguageLabel(selectedLanguage)} movies cached yet.
+                    No matching {selectedLanguage === 'all' ? '' : `${getLanguageLabel(selectedLanguage)} `}movies cached yet.
                   </p>
                   <button
                     type="button"
@@ -809,7 +835,7 @@ export default function App() {
                     className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-500 disabled:opacity-50"
                   >
                     <RefreshCw className={`h-3.5 w-3.5 ${scraping ? 'animate-spin' : ''}`} />
-                    Scrape {getLanguageLabel(selectedLanguage)} Movies
+                    Scrape More Movies
                   </button>
                 </div>
               ) : (
@@ -872,7 +898,20 @@ export default function App() {
                 <Clapperboard className="h-5 w-5 text-rose-500" aria-hidden="true" />
                 <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-white">Movies</h1>
               </div>
-              <div className="flex items-center gap-2.5">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <select
+                  aria-label="Filter movies by era"
+                  value={selectedYearRange}
+                  onChange={(e) => setSelectedYearRange(e.target.value as CatalogYearRange)}
+                  className="rounded-lg border border-white/10 bg-[#111319] px-2.5 py-1.5 text-xs text-zinc-200 focus:border-rose-500 focus:outline-none"
+                >
+                  <option value="all">All Years</option>
+                  <option value="2000-2026">2000–2026</option>
+                  <option value="2020-2026">2020–2026</option>
+                  <option value="2010-2019">2010–2019</option>
+                  <option value="2000-2009">2000–2009</option>
+                  <option value="classic">Classics (&lt; 2000)</option>
+                </select>
                 <select
                   aria-label="Filter movies by language"
                   value={selectedLanguage}
@@ -921,7 +960,20 @@ export default function App() {
                 <Tv className="h-5 w-5 text-rose-500" aria-hidden="true" />
                 <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-white">Series</h1>
               </div>
-              <div className="flex items-center gap-2.5">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <select
+                  aria-label="Filter series by era"
+                  value={selectedYearRange}
+                  onChange={(e) => setSelectedYearRange(e.target.value as CatalogYearRange)}
+                  className="rounded-lg border border-white/10 bg-[#111319] px-2.5 py-1.5 text-xs text-zinc-200 focus:border-rose-500 focus:outline-none"
+                >
+                  <option value="all">All Years</option>
+                  <option value="2000-2026">2000–2026</option>
+                  <option value="2020-2026">2020–2026</option>
+                  <option value="2010-2019">2010–2019</option>
+                  <option value="2000-2009">2000–2009</option>
+                  <option value="classic">Classics (&lt; 2000)</option>
+                </select>
                 <select
                   aria-label="Filter series by language"
                   value={selectedLanguage}

@@ -11,6 +11,7 @@ import type {
   WatchProgressRecord,
 } from '../../packages/shared/src/types.ts';
 import { authorizeStandalonePlayback, scrapeStandaloneCatalog } from './client-scraper.ts';
+import { matchesYearRange } from '../../services/metadata/src/language-utils.ts';
 import {
   enqueueOfflineProgress,
   listQueuedOfflineProgress,
@@ -184,7 +185,7 @@ export const cinemaApi = {
           const scraped = await scrapeStandaloneCatalog();
           if (scraped.movies.length > 0 || scraped.series.length > 0) {
             const feed: HomeFeedPayload = {
-              featured: scraped.movies[0] || null,
+              featured: scraped.movies.find((m) => m.isFeatured) || scraped.movies[0] || null,
               movies: scraped.movies,
               series: scraped.series,
               continueWatching: [],
@@ -208,12 +209,12 @@ export const cinemaApi = {
     }
   },
 
-  refreshScrapedCatalog: async (query?: string, page = 1, language?: string) => {
+  refreshScrapedCatalog: async (query?: string, page = 1, language?: string, yearRange?: string) => {
     if (isNativeApp() && !getApiBaseUrl()) {
       const prev = await loadCatalogCache<HomeFeedPayload>('home_feed').catch(() => null);
       const prevMovieCount = prev?.movies.length ?? 0;
       const prevSeriesCount = prev?.series.length ?? 0;
-      const scraped = await scrapeStandaloneCatalog(query, page, language);
+      const scraped = await scrapeStandaloneCatalog(query, page, language, yearRange);
       const feed: HomeFeedPayload = {
         featured: scraped.movies[0] || prev?.featured || null,
         movies: scraped.movies,
@@ -237,7 +238,7 @@ export const cinemaApi = {
       '/api/catalog/scrape',
       {
         method: 'POST',
-        body: JSON.stringify({ query, page, language }),
+        body: JSON.stringify({ query, page, language, yearRange }),
       },
     );
   },
@@ -247,17 +248,22 @@ export const cinemaApi = {
     type?: string;
     genre?: string;
     year?: string;
+    yearRange?: string;
     language?: string;
     sort?: string;
   }): Promise<{ movies: MovieItem[]; series: SeriesItem[] }> => {
     if (isNativeApp() && !getApiBaseUrl()) {
-      const scraped = await scrapeStandaloneCatalog(params.q?.trim() || undefined, 1, params.language);
+      const scraped = await scrapeStandaloneCatalog(params.q?.trim() || undefined, 1, params.language, params.yearRange);
       let movies = params.type === 'series' ? [] : scraped.movies;
       let series = params.type === 'movie' ? [] : scraped.series;
       if (params.genre && params.genre !== 'all') {
         const gLower = params.genre.toLowerCase();
         movies = movies.filter((m) => m.genres.some((g) => g.toLowerCase() === gLower));
         series = series.filter((s) => s.genres.some((g) => g.toLowerCase() === gLower));
+      }
+      if (params.yearRange && params.yearRange !== 'all') {
+        movies = movies.filter((m) => matchesYearRange(m.releaseYear, params.yearRange));
+        series = series.filter((s) => matchesYearRange(s.firstAirYear, params.yearRange));
       }
       if (params.year) {
         const y = Number.parseInt(params.year, 10);
@@ -273,6 +279,7 @@ export const cinemaApi = {
     if (params.type) sp.set('type', params.type);
     if (params.genre) sp.set('genre', params.genre);
     if (params.year) sp.set('year', params.year);
+    if (params.yearRange) sp.set('yearRange', params.yearRange);
     if (params.language) sp.set('language', params.language);
     if (params.sort) sp.set('sort', params.sort);
     return apiFetch<{ movies: MovieItem[]; series: SeriesItem[] }>(`/api/catalog/search?${sp.toString()}`);

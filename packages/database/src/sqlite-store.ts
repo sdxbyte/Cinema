@@ -15,6 +15,7 @@ import type {
 } from '../../../services/metadata/src/multi-scraper.ts';
 import {
   getLanguageLabel,
+  matchesYearRange,
   MIN_FEATURE_MOVIE_SECONDS,
   normalizeLanguageCode,
 } from '../../../services/metadata/src/language-utils.ts';
@@ -367,7 +368,7 @@ export class CinemaDatabase {
 
   private seedFixturesIfEmpty(): void {
     const isTestEnv = Boolean(process.env.VITEST || process.env.NODE_ENV === 'test');
-    const targetSeedVersion = isTestEnv ? 'test-v1' : 'strict-movies-series-v3';
+    const targetSeedVersion = isTestEnv ? 'test-v1' : 'strict-movies-series-v4';
     const verRow = this.db
       .prepare('SELECT value FROM catalog_meta WHERE key = ?')
       .get('seed_version') as { value: string } | undefined;
@@ -518,8 +519,14 @@ export class CinemaDatabase {
     // Populate pre-scraped verified feature movies and series immediately on fresh DB startup
     this.db.exec('BEGIN IMMEDIATE');
     try {
+      const featuredIndex = Math.max(
+        0,
+        SCRAPED_SEED.movies.findIndex(
+          (m) => (m.releaseYear || 0) >= 2020 && ((m.subtitles?.length || 0) > 0 || Boolean(m.subtitleUrl)),
+        ),
+      );
       for (let i = 0; i < SCRAPED_SEED.movies.length; i += 1) {
-        this.insertScrapedMovieTx(SCRAPED_SEED.movies[i], i === 0);
+        this.insertScrapedMovieTx(SCRAPED_SEED.movies[i], i === featuredIndex);
       }
       for (const s of SCRAPED_SEED.series) {
         this.insertScrapedSeriesTx(s);
@@ -985,9 +992,15 @@ export class CinemaDatabase {
   listMovies(includeUnpublished = false): MovieItem[] {
     const rows = (
       includeUnpublished
-        ? this.db.prepare('SELECT * FROM movies ORDER BY is_test_fixture ASC, is_featured DESC, created_at DESC').all()
+        ? this.db
+            .prepare(
+              'SELECT * FROM movies ORDER BY is_test_fixture ASC, is_featured DESC, COALESCE(release_year, 0) DESC, created_at DESC',
+            )
+            .all()
         : this.db
-            .prepare('SELECT * FROM movies WHERE is_published = 1 ORDER BY is_test_fixture ASC, is_featured DESC, created_at DESC')
+            .prepare(
+              'SELECT * FROM movies WHERE is_published = 1 ORDER BY is_test_fixture ASC, is_featured DESC, COALESCE(release_year, 0) DESC, created_at DESC',
+            )
             .all()
     ) as Array<Record<string, unknown>>;
     return rows.map((r) => this.mapMovie(r));
@@ -1001,9 +1014,15 @@ export class CinemaDatabase {
   listSeries(includeUnpublished = false): SeriesItem[] {
     const rows = (
       includeUnpublished
-        ? this.db.prepare('SELECT * FROM series ORDER BY is_test_fixture ASC, is_featured DESC, created_at DESC').all()
+        ? this.db
+            .prepare(
+              'SELECT * FROM series ORDER BY is_test_fixture ASC, is_featured DESC, COALESCE(first_air_year, 0) DESC, created_at DESC',
+            )
+            .all()
         : this.db
-            .prepare('SELECT * FROM series WHERE is_published = 1 ORDER BY is_test_fixture ASC, is_featured DESC, created_at DESC')
+            .prepare(
+              'SELECT * FROM series WHERE is_published = 1 ORDER BY is_test_fixture ASC, is_featured DESC, COALESCE(first_air_year, 0) DESC, created_at DESC',
+            )
             .all()
     ) as Array<Record<string, unknown>>;
     return rows.map((r) => this.mapSeries(r));
@@ -1265,6 +1284,7 @@ export class CinemaDatabase {
     type?: 'all' | 'movie' | 'series';
     genre?: string;
     year?: number;
+    yearRange?: string;
     language?: string;
     sort?: 'relevance' | 'year_desc' | 'rating_desc' | 'title_asc';
   }): { movies: MovieItem[]; series: SeriesItem[] } {
@@ -1283,6 +1303,7 @@ export class CinemaDatabase {
     ) => {
       if (params.genre && !genres.some((g) => g.toLowerCase() === params.genre!.toLowerCase())) return false;
       if (params.year && year !== params.year) return false;
+      if (params.yearRange && !matchesYearRange(year, params.yearRange)) return false;
       if (params.language && lang.toLowerCase() !== params.language.toLowerCase()) return false;
       if (!q) return true;
       const inTitle = title.toLowerCase().includes(q);
