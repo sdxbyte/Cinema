@@ -18,7 +18,6 @@ ARCHIVE_COLLECTIONS = [
     "comedy_films",
     "silent_films",
     "cultfilms",
-    "classic_cartoons",
 ]
 
 
@@ -64,7 +63,8 @@ def run_spider(query: str = "", page: int = 1) -> dict:
                             if isinstance(f, dict)
                             and str(f.get("name", "")).lower().endswith(".mp4")
                             and not str(f.get("name", "")).lower().endswith(".ia.mp4")
-                            and int(f.get("size") or 0) >= 5_000_000
+                            and int(f.get("size") or 0) >= 15_000_000
+                            and float(f.get("length") or 0) >= 2400
                         ),
                         None,
                     )

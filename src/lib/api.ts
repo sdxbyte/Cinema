@@ -208,12 +208,12 @@ export const cinemaApi = {
     }
   },
 
-  refreshScrapedCatalog: async (query?: string, page = 1) => {
+  refreshScrapedCatalog: async (query?: string, page = 1, language?: string) => {
     if (isNativeApp() && !getApiBaseUrl()) {
       const prev = await loadCatalogCache<HomeFeedPayload>('home_feed').catch(() => null);
       const prevMovieCount = prev?.movies.length ?? 0;
       const prevSeriesCount = prev?.series.length ?? 0;
-      const scraped = await scrapeStandaloneCatalog(query, page);
+      const scraped = await scrapeStandaloneCatalog(query, page, language);
       const feed: HomeFeedPayload = {
         featured: scraped.movies[0] || prev?.featured || null,
         movies: scraped.movies,
@@ -230,14 +230,14 @@ export const cinemaApi = {
         page,
         addedMovies: Math.max(0, scraped.movies.length - prevMovieCount),
         addedSeries: Math.max(0, scraped.series.length - prevSeriesCount),
-        sourcesChecked: ['Internet Archive', 'Internet Archive TV', 'NASA Archive', 'Wikimedia Commons'],
+        sourcesChecked: ['Internet Archive', 'Internet Archive TV', 'WikiFlix', 'Agent-Reach Exa'],
       };
     }
     return apiFetch<{ ok: boolean; page?: number; addedMovies: number; addedSeries: number; sourcesChecked: string[] }>(
       '/api/catalog/scrape',
       {
         method: 'POST',
-        body: JSON.stringify({ query, page }),
+        body: JSON.stringify({ query, page, language }),
       },
     );
   },
@@ -251,11 +251,22 @@ export const cinemaApi = {
     sort?: string;
   }): Promise<{ movies: MovieItem[]; series: SeriesItem[] }> => {
     if (isNativeApp() && !getApiBaseUrl()) {
-      const scraped = await scrapeStandaloneCatalog(params.q?.trim() || undefined);
-      return {
-        movies: params.type === 'series' ? [] : scraped.movies,
-        series: params.type === 'movie' ? [] : scraped.series,
-      };
+      const scraped = await scrapeStandaloneCatalog(params.q?.trim() || undefined, 1, params.language);
+      let movies = params.type === 'series' ? [] : scraped.movies;
+      let series = params.type === 'movie' ? [] : scraped.series;
+      if (params.genre && params.genre !== 'all') {
+        const gLower = params.genre.toLowerCase();
+        movies = movies.filter((m) => m.genres.some((g) => g.toLowerCase() === gLower));
+        series = series.filter((s) => s.genres.some((g) => g.toLowerCase() === gLower));
+      }
+      if (params.year) {
+        const y = Number.parseInt(params.year, 10);
+        if (Number.isFinite(y)) {
+          movies = movies.filter((m) => m.releaseYear === y);
+          series = series.filter((s) => s.firstAirYear === y);
+        }
+      }
+      return { movies, series };
     }
     const sp = new URLSearchParams();
     if (params.q) sp.set('q', params.q);

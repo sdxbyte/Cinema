@@ -13,6 +13,11 @@ import type {
   ScrapedMovieCandidate,
   ScrapedSeriesCandidate,
 } from '../../../services/metadata/src/multi-scraper.ts';
+import {
+  getLanguageLabel,
+  MIN_FEATURE_MOVIE_SECONDS,
+  normalizeLanguageCode,
+} from '../../../services/metadata/src/language-utils.ts';
 import { resolveProgressConflict, type IncomingProgressEvent } from '../../playback/src/sync.ts';
 import type {
   ActivityLogEntry,
@@ -346,6 +351,11 @@ export class CinemaDatabase {
         created_at TEXT NOT NULL
       );
 
+      CREATE TABLE IF NOT EXISTS catalog_meta (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      );
+
       CREATE INDEX IF NOT EXISTS idx_watch_progress_user ON watch_progress(user_id, last_playback_at DESC);
       CREATE INDEX IF NOT EXISTS idx_media_sources_content ON media_sources(content_type, content_id);
       CREATE INDEX IF NOT EXISTS idx_media_sources_extref ON media_sources(external_ref);
@@ -356,6 +366,37 @@ export class CinemaDatabase {
   }
 
   private seedFixturesIfEmpty(): void {
+    const isTestEnv = Boolean(process.env.VITEST || process.env.NODE_ENV === 'test');
+    const targetSeedVersion = isTestEnv ? 'test-v1' : 'strict-movies-series-v3';
+    const verRow = this.db
+      .prepare('SELECT value FROM catalog_meta WHERE key = ?')
+      .get('seed_version') as { value: string } | undefined;
+
+    if (verRow?.value !== targetSeedVersion && !isTestEnv) {
+      // Purge any legacy non-movie items (NASA clips, shorts, old test fixtures) for a clean start
+      this.db.exec('BEGIN IMMEDIATE');
+      try {
+        this.db.exec(`
+          DELETE FROM subtitles;
+          DELETE FROM media_assets;
+          DELETE FROM content_rights;
+          DELETE FROM media_sources;
+          DELETE FROM episodes;
+          DELETE FROM seasons;
+          DELETE FROM content_genres;
+          DELETE FROM content_categories;
+          DELETE FROM movies;
+          DELETE FROM series;
+        `);
+        this.db
+          .prepare('INSERT OR REPLACE INTO catalog_meta (key, value) VALUES (?, ?)')
+          .run('seed_version', targetSeedVersion);
+        this.db.exec('COMMIT');
+      } catch {
+        this.db.exec('ROLLBACK');
+      }
+    }
+
     const countRow = this.db.prepare('SELECT COUNT(*) as c FROM movies').get() as { c: number };
     if (countRow.c > 0) return;
 
@@ -404,7 +445,8 @@ export class CinemaDatabase {
       VALUES (?, ?, ?, ?, ?, 'vtt', ?, ?, ?)
     `);
 
-    for (const m of SAMPLE_MOVIES) {
+    if (isTestEnv) {
+      for (const m of SAMPLE_MOVIES) {
       insertMovie.run(
         m.id,
         m.tmdbId,
@@ -452,6 +494,7 @@ export class CinemaDatabase {
         insertSub.run(`sub-${m.id}-es`, 'movie', m.id, 'es', 'Español', 'local://fixtures/media/sample-es.vtt', 0, now);
       }
     }
+    }
 
     const insertSeries = this.db.prepare(`
       INSERT INTO series (id, tmdb_id, title, overview, first_air_year, language, poster_url, backdrop_url, rating, cast_json, is_published, is_featured, is_test_fixture, created_at, updated_at)
@@ -466,68 +509,13 @@ export class CinemaDatabase {
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
-    for (const s of SAMPLE_SERIES) {
-      insertSeries.run(
-        s.id,
-        s.tmdbId,
-        s.title,
-        s.overview,
-        s.firstAirYear,
-        s.language,
-        s.posterUrl,
-        s.backdropUrl,
-        s.rating,
-        JSON.stringify(s.cast),
-        s.isFeatured ? 1 : 0,
-        s.isTestFixture ? 1 : 0,
-        now,
-        now,
-      );
-      for (const gId of s.genres) insertCg.run('series', s.id, gId);
-      for (const cId of s.categories) insertCc.run('series', s.id, cId);
-
-      for (const sea of s.seasons) {
-        insertSeason.run(sea.id, s.id, sea.seasonNumber, sea.title, sea.overview, s.posterUrl, '2023-10-01', now);
-        for (const ep of sea.episodes) {
-          insertEpisode.run(
-            ep.id,
-            s.id,
-            sea.id,
-            ep.episodeNumber,
-            ep.title,
-            ep.overview,
-            ep.runtimeMinutes,
-            ep.stillUrl,
-            ep.airDate,
-            now,
-            now,
-          );
-          insertSource.run(ep.sourceId, 'adapter-pd', 'episode', ep.id, `fixture:${ep.id}`, now, now, now);
-          insertRights.run(
-            `rights-${ep.sourceId}`,
-            ep.sourceId,
-            'public_domain',
-            1,
-            1,
-            'Open Anthology CC-BY (Test Fixture Stream)',
-            now,
-          );
-          insertAsset.run(
-            ep.assetId,
-            ep.sourceId,
-            ep.storageKeyOrUrl,
-            'mp4',
-            '1080p',
-            ep.fileSizeBytes,
-            ep.durationSeconds,
-            now,
-          );
-          insertSub.run(`sub-${ep.id}-en`, 'episode', ep.id, 'en', 'English', 'local://fixtures/media/sample-en.vtt', 1, now);
-        }
+    if (isTestEnv) {
+      for (const s of SAMPLE_SERIES) {
+        this.insertSampleSeriesRow(s, insertSeries, insertCg, insertCc, insertSeason, insertEpisode, insertSource, insertRights, insertAsset, insertSub, now);
       }
     }
 
-    // Populate pre-scraped verified movies and series immediately on fresh DB startup
+    // Populate pre-scraped verified feature movies and series immediately on fresh DB startup
     this.db.exec('BEGIN IMMEDIATE');
     try {
       for (let i = 0; i < SCRAPED_SEED.movies.length; i += 1) {
@@ -536,9 +524,85 @@ export class CinemaDatabase {
       for (const s of SCRAPED_SEED.series) {
         this.insertScrapedSeriesTx(s);
       }
+      this.db
+        .prepare('INSERT OR REPLACE INTO catalog_meta (key, value) VALUES (?, ?)')
+        .run('seed_version', targetSeedVersion);
       this.db.exec('COMMIT');
     } catch {
       this.db.exec('ROLLBACK');
+    }
+  }
+
+  private insertSampleSeriesRow(
+    s: (typeof SAMPLE_SERIES)[number],
+    insertSeries: ReturnType<DatabaseSync['prepare']>,
+    insertCg: ReturnType<DatabaseSync['prepare']>,
+    insertCc: ReturnType<DatabaseSync['prepare']>,
+    insertSeason: ReturnType<DatabaseSync['prepare']>,
+    insertEpisode: ReturnType<DatabaseSync['prepare']>,
+    insertSource: ReturnType<DatabaseSync['prepare']>,
+    insertRights: ReturnType<DatabaseSync['prepare']>,
+    insertAsset: ReturnType<DatabaseSync['prepare']>,
+    insertSub: ReturnType<DatabaseSync['prepare']>,
+    now: string,
+  ): void {
+    insertSeries.run(
+      s.id,
+      s.tmdbId,
+      s.title,
+      s.overview,
+      s.firstAirYear,
+      s.language,
+      s.posterUrl,
+      s.backdropUrl,
+      s.rating,
+      JSON.stringify(s.cast),
+      s.isFeatured ? 1 : 0,
+      s.isTestFixture ? 1 : 0,
+      now,
+      now,
+    );
+    for (const gId of s.genres) insertCg.run('series', s.id, gId);
+    for (const cId of s.categories) insertCc.run('series', s.id, cId);
+
+    for (const sea of s.seasons) {
+      insertSeason.run(sea.id, s.id, sea.seasonNumber, sea.title, sea.overview, s.posterUrl, '2023-10-01', now);
+      for (const ep of sea.episodes) {
+        insertEpisode.run(
+          ep.id,
+          s.id,
+          sea.id,
+          ep.episodeNumber,
+          ep.title,
+          ep.overview,
+          ep.runtimeMinutes,
+          ep.stillUrl,
+          ep.airDate,
+          now,
+          now,
+        );
+        insertSource.run(ep.sourceId, 'adapter-pd', 'episode', ep.id, `fixture:${ep.id}`, now, now, now);
+        insertRights.run(
+          `rights-${ep.sourceId}`,
+          ep.sourceId,
+          'public_domain',
+          1,
+          1,
+          'Open Anthology CC-BY (Test Fixture Stream)',
+          now,
+        );
+        insertAsset.run(
+          ep.assetId,
+          ep.sourceId,
+          ep.storageKeyOrUrl,
+          'mp4',
+          '1080p',
+          ep.fileSizeBytes,
+          ep.durationSeconds,
+          now,
+        );
+        insertSub.run(`sub-${ep.id}-en`, 'episode', ep.id, 'en', 'English', 'local://fixtures/media/sample-en.vtt', 1, now);
+      }
     }
   }
 
@@ -956,6 +1020,7 @@ export class CinemaDatabase {
   }
 
   private insertScrapedMovieTx(m: ScrapedMovieCandidate, isFeatured = false): boolean {
+    if (m.durationSeconds < MIN_FEATURE_MOVIE_SECONDS) return false;
     const existingSource = this.db
       .prepare('SELECT id FROM media_sources WHERE external_ref = ? LIMIT 1')
       .get(m.externalRef) as { id: string } | undefined;
@@ -965,6 +1030,7 @@ export class CinemaDatabase {
     const sourceId = crypto.randomUUID();
     const assetId = crypto.randomUUID();
     const now = new Date().toISOString();
+    const normLang = normalizeLanguageCode(m.language, 'en');
 
     this.db
       .prepare(
@@ -978,7 +1044,7 @@ export class CinemaDatabase {
         m.overview,
         m.releaseYear,
         m.runtimeMinutes,
-        m.language || 'en',
+        normLang,
         m.posterUrl,
         m.backdropUrl,
         m.rating,
@@ -1016,18 +1082,42 @@ export class CinemaDatabase {
     this.db
       .prepare(
         `INSERT INTO media_assets (id, source_id, storage_key_or_url, format, quality_label, file_size_bytes, duration_seconds, is_drm_protected, audio_tracks_json, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 0, '["en"]', ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
       )
-      .run(assetId, sourceId, m.streamUrl, m.format, m.qualityLabel, m.fileSizeBytes, m.durationSeconds, now);
+      .run(assetId, sourceId, m.streamUrl, m.format, m.qualityLabel, m.fileSizeBytes, m.durationSeconds, JSON.stringify([normLang]), now);
 
-    if (m.subtitleUrl) {
+    const subs =
+      m.subtitles && m.subtitles.length > 0
+        ? m.subtitles
+        : m.subtitleUrl
+          ? [
+              {
+                languageCode: 'en',
+                label: getLanguageLabel('en'),
+                format: (m.subtitleUrl.toLowerCase().endsWith('.srt') ? 'srt' : 'vtt') as 'vtt' | 'srt',
+                url: m.subtitleUrl,
+              },
+            ]
+          : [];
+
+    subs.forEach((sub, idx) => {
+      const code = normalizeLanguageCode(sub.languageCode, 'en');
       this.db
         .prepare(
           `INSERT INTO subtitles (id, content_type, content_id, language_code, label, format, url_or_key, is_default, created_at)
-           VALUES (?, 'movie', ?, 'en', 'English', 'vtt', ?, 1, ?)`,
+           VALUES (?, 'movie', ?, ?, ?, ?, ?, ?, ?)`,
         )
-        .run(crypto.randomUUID(), id, m.subtitleUrl, now);
-    }
+        .run(
+          crypto.randomUUID(),
+          id,
+          code,
+          sub.label || getLanguageLabel(code),
+          sub.format === 'srt' ? 'srt' : 'vtt',
+          sub.url,
+          idx === 0 ? 1 : 0,
+          now,
+        );
+    });
 
     return true;
   }
@@ -1045,21 +1135,22 @@ export class CinemaDatabase {
   }
 
   private insertScrapedSeriesTx(s: ScrapedSeriesCandidate): boolean {
+    if (s.episodes.length === 0) return false;
     const existingSource = this.db
       .prepare('SELECT id FROM media_sources WHERE external_ref LIKE ? LIMIT 1')
       .get(`${s.externalRef}:%`) as { id: string } | undefined;
     if (existingSource) return false;
 
     const seriesId = crypto.randomUUID();
-    const seasonId = crypto.randomUUID();
     const now = new Date().toISOString();
+    const normLang = normalizeLanguageCode(s.language, 'en');
 
     this.db
       .prepare(
         `INSERT INTO series (id, tmdb_id, title, overview, first_air_year, language, poster_url, backdrop_url, rating, cast_json, is_published, is_featured, is_test_fixture, created_at, updated_at)
          VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, '[]', 1, 0, 0, ?, ?)`,
       )
-      .run(seriesId, s.title, s.overview, s.firstAirYear, s.language || 'en', s.posterUrl, s.backdropUrl, s.rating, now, now);
+      .run(seriesId, s.title, s.overview, s.firstAirYear, normLang, s.posterUrl, s.backdropUrl, s.rating, now, now);
 
     for (const genreName of s.genres) {
       const slug = genreName.toLowerCase().replace(/[^a-z0-9]+/g, '-');
@@ -1073,14 +1164,24 @@ export class CinemaDatabase {
         .run('series', seriesId, genreId);
     }
 
-    this.db
-      .prepare(
-        `INSERT INTO seasons (id, series_id, season_number, title, overview, poster_url, air_date, created_at)
-         VALUES (?, ?, 1, 'Season 1', ?, ?, NULL, ?)`,
-      )
-      .run(seasonId, seriesId, s.overview, s.posterUrl, now);
+    const seasonMap = new Map<number, string>();
+    const getOrCreateSeasonId = (seasonNum: number): string => {
+      const existing = seasonMap.get(seasonNum);
+      if (existing) return existing;
+      const newSeasonId = crypto.randomUUID();
+      this.db
+        .prepare(
+          `INSERT INTO seasons (id, series_id, season_number, title, overview, poster_url, air_date, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, NULL, ?)`,
+        )
+        .run(newSeasonId, seriesId, seasonNum, `Season ${seasonNum}`, s.overview, s.posterUrl, now);
+      seasonMap.set(seasonNum, newSeasonId);
+      return newSeasonId;
+    };
 
     for (const ep of s.episodes) {
+      const seasonNum = ep.seasonNumber ?? 1;
+      const seasonId = getOrCreateSeasonId(seasonNum);
       const epId = crypto.randomUUID();
       const sourceId = crypto.randomUUID();
       const assetId = crypto.randomUUID();
@@ -1096,7 +1197,7 @@ export class CinemaDatabase {
           `INSERT INTO media_sources (id, adapter_id, content_type, content_id, external_ref, priority, health_status, last_checked_at, created_at, updated_at)
            VALUES (?, 'adapter-pd', 'episode', ?, ?, 5, 'healthy', ?, ?, ?)`,
         )
-        .run(sourceId, epId, `${s.externalRef}:ep${ep.episodeNumber}`, now, now, now);
+        .run(sourceId, epId, `${s.externalRef}:s${seasonNum}ep${ep.episodeNumber}`, now, now, now);
 
       this.db
         .prepare(
@@ -1108,9 +1209,28 @@ export class CinemaDatabase {
       this.db
         .prepare(
           `INSERT INTO media_assets (id, source_id, storage_key_or_url, format, quality_label, file_size_bytes, duration_seconds, is_drm_protected, audio_tracks_json, created_at)
-           VALUES (?, ?, ?, ?, '720p', ?, ?, 0, '["en"]', ?)`,
+           VALUES (?, ?, ?, ?, '720p', ?, ?, 0, ?, ?)`,
         )
-        .run(assetId, sourceId, ep.streamUrl, ep.format, ep.fileSizeBytes, ep.durationSeconds, now);
+        .run(assetId, sourceId, ep.streamUrl, ep.format, ep.fileSizeBytes, ep.durationSeconds, JSON.stringify([normLang]), now);
+
+      (ep.subtitles || []).forEach((sub, idx) => {
+        const code = normalizeLanguageCode(sub.languageCode, normLang);
+        this.db
+          .prepare(
+            `INSERT INTO subtitles (id, content_type, content_id, language_code, label, format, url_or_key, is_default, created_at)
+             VALUES (?, 'episode', ?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .run(
+            crypto.randomUUID(),
+            epId,
+            code,
+            sub.label || getLanguageLabel(code),
+            sub.format === 'srt' ? 'srt' : 'vtt',
+            sub.url,
+            idx === 0 ? 1 : 0,
+            now,
+          );
+      });
     }
 
     return true;
@@ -2299,6 +2419,13 @@ export class CinemaDatabase {
     return rows.map((r) => r.name);
   }
 
+  private getSubtitleLanguageCodes(contentType: 'movie' | 'episode', contentId: string): string[] {
+    const rows = this.db
+      .prepare('SELECT DISTINCT language_code FROM subtitles WHERE content_type = ? AND content_id = ?')
+      .all(contentType, contentId) as Array<{ language_code: string }>;
+    return rows.map((r) => r.language_code);
+  }
+
   private mapMovie(row: Record<string, unknown>): MovieItem {
     const id = String(row.id);
     return {
@@ -2310,7 +2437,7 @@ export class CinemaDatabase {
       releaseYear: row.release_year !== null && row.release_year !== undefined ? Number(row.release_year) : null,
       runtimeMinutes:
         row.runtime_minutes !== null && row.runtime_minutes !== undefined ? Number(row.runtime_minutes) : null,
-      language: String(row.language || 'en'),
+      language: normalizeLanguageCode(String(row.language || 'en'), 'en'),
       posterUrl: row.poster_url ? String(row.poster_url) : null,
       backdropUrl: row.backdrop_url ? String(row.backdrop_url) : null,
       rating: row.rating !== null && row.rating !== undefined ? Number(row.rating) : null,
@@ -2322,6 +2449,7 @@ export class CinemaDatabase {
       isTestFixture: Boolean(row.is_test_fixture),
       createdAt: String(row.created_at),
       availability: this.getAvailability('movie', id),
+      subtitleLanguages: this.getSubtitleLanguageCodes('movie', id),
     };
   }
 
@@ -2340,6 +2468,7 @@ export class CinemaDatabase {
       stillUrl: row.still_url ? String(row.still_url) : null,
       airDate: row.air_date ? String(row.air_date) : null,
       availability: this.getAvailability('episode', id),
+      subtitleLanguages: this.getSubtitleLanguageCodes('episode', id),
     };
   }
 

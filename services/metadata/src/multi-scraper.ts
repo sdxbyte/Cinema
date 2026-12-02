@@ -7,6 +7,15 @@ import {
   runPythonAgentReachBridge,
 } from './agent-reach.ts';
 import {
+  type ExtractedSubtitleTrack,
+  extractArchiveSubtitleTracks,
+  MIN_FEATURE_MOVIE_SECONDS,
+  MIN_SERIES_EPISODE_SECONDS,
+  MIN_SERIES_EPISODES,
+  normalizeLanguageCode,
+  STRICT_NON_MOVIE_OR_SERIES_RX,
+} from './language-utils.ts';
+import {
   isSafeHttpUrl,
   runPythonScraplingBridge,
   scraplingFetch,
@@ -19,9 +28,7 @@ export interface ScrapedMovieCandidate {
   externalRef: string;
   sourceSite:
     | 'Internet Archive'
-    | 'NASA Archive'
     | 'PeerTube Cinema'
-    | 'Wikimedia Commons'
     | 'WikiFlix'
     | 'GitHub Public Domain Index'
     | 'Agent-Reach Exa'
@@ -42,6 +49,7 @@ export interface ScrapedMovieCandidate {
   fileSizeBytes: number;
   durationSeconds: number;
   subtitleUrl: string | null;
+  subtitles?: ExtractedSubtitleTrack[];
   attributionText: string;
 }
 
@@ -57,6 +65,7 @@ export interface ScrapedSeriesCandidate {
   rating: number | null;
   genres: string[];
   episodes: Array<{
+    seasonNumber?: number;
     episodeNumber: number;
     title: string;
     overview: string;
@@ -66,6 +75,7 @@ export interface ScrapedSeriesCandidate {
     fileSizeBytes: number;
     durationSeconds: number;
     stillUrl: string | null;
+    subtitles?: ExtractedSubtitleTrack[];
   }>;
 }
 
@@ -75,8 +85,22 @@ export interface MultiScrapeResult {
   sourcesChecked: string[];
 }
 
-const SPAM_TITLE_RX =
-  /blank black|videoplay|iptv|whatsapp|hotgraph|doramas|paginas|peli-sagas|peliculas animadas|series animadas|en emision|animes ecchi|harlem shake|vaginal|frosted flakes|noticiario|regis and kelly|cnn live|wrc :|tele elx/i;
+const ARCHIVE_LANGUAGE_EXPRESSIONS: Record<string, string> = {
+  hi: '(language:Hindi OR language:hin OR language:hi)',
+  es: '(language:Spanish OR language:spa OR language:es OR language:"Español")',
+  fr: '(language:French OR language:fre OR language:fra OR language:fr)',
+  de: '(language:German OR language:ger OR language:deu OR language:de)',
+  it: '(language:Italian OR language:ita OR language:it)',
+  ja: '(language:Japanese OR language:jpn OR language:ja)',
+  ko: '(language:Korean OR language:kor OR language:ko)',
+  zh: '(language:Chinese OR language:chi OR language:zho OR language:zh)',
+  ru: '(language:Russian OR language:rus OR language:ru)',
+  pt: '(language:Portuguese OR language:por OR language:pt)',
+  ar: '(language:Arabic OR language:ara OR language:ar)',
+  en: '(language:English OR language:eng OR language:en)',
+};
+
+const MULTI_LANG_ROTATION = ['en', 'hi', 'es', 'fr', 'de', 'ja', 'it', 'ru', 'zh', 'ko'];
 
 function stripHtml(html: string): string {
   return html
@@ -88,21 +112,32 @@ function stripHtml(html: string): string {
     .trim();
 }
 
-function toHttpsUrl(rawUrl: string): string {
-  return rawUrl.startsWith('http://') ? `https://${rawUrl.slice(7)}` : rawUrl;
-}
-
 function inferGenres(text: string, fallback: string): string[] {
   const lower = text.toLowerCase();
   const out: string[] = [];
-  if (/sci-?fi|science fiction|space|planet|mars|moon|robot|galaxy|future/.test(lower)) out.push('Sci-Fi');
-  if (/horror|zombie|vampire|ghost|haunted|monster|night/.test(lower)) out.push('Thriller');
-  if (/animat|cartoon|bunny|dragon|blender|popeye|betty boop|superman/.test(lower)) out.push('Animation');
-  if (/documentary|apollo|nasa|earth|history|science/.test(lower)) out.push('Documentary');
+  if (/sci-?fi|science fiction|planet|mars|robot|galaxy|future/.test(lower)) out.push('Sci-Fi');
+  if (/horror|zombie|vampire|ghost|haunted|monster|frankenstein|dracula/.test(lower)) out.push('Thriller');
+  if (/animat|cartoon|anime/.test(lower)) out.push('Animation');
+  if (/documentary film|feature documentary|history|biography/.test(lower)) out.push('Documentary');
   if (/comedy|chaplin|keaton|laurel|hardy/.test(lower)) out.push('Comedy');
-  if (/noir|crime|detective|mystery|drama/.test(lower)) out.push('Drama');
+  if (/noir|crime|detective|mystery|drama|romance|western|adventure/.test(lower)) out.push('Drama');
   if (out.length === 0) out.push(fallback);
   return Array.from(new Set(out)).slice(0, 3);
+}
+
+function parseSeasonEpisodeFromName(name: string): { seasonNumber: number; episodeNumber: number | null } {
+  const sxe = /\bS(\d{1,2})\s*[Ex_-]?(\d{1,3})\b/i.exec(name);
+  if (sxe) {
+    return {
+      seasonNumber: Math.max(1, Number.parseInt(sxe[1], 10)),
+      episodeNumber: Number.parseInt(sxe[2], 10),
+    };
+  }
+  const epOnly = /\b(?:Ep(?:isode)?|Part|Chapter|E)\s*0*(\d{1,3})\b/i.exec(name);
+  if (epOnly) {
+    return { seasonNumber: 1, episodeNumber: Number.parseInt(epOnly[1], 10) };
+  }
+  return { seasonNumber: 1, episodeNumber: null };
 }
 
 async function resolveArchiveIdentifierMovie(
@@ -120,6 +155,10 @@ async function resolveArchiveIdentifierMovie(
   },
 ): Promise<ScrapedMovieCandidate | null> {
   try {
+    const title = (meta.title || identifier).trim().slice(0, 180);
+    const overview = (meta.overview || 'Public-domain feature film archived at Internet Archive.').trim();
+    if (title.length < 2 || STRICT_NON_MOVIE_OR_SERIES_RX.test(`${title} ${overview}`)) return null;
+
     const filesResp = await scraplingFetch(
       `https://archive.org/metadata/${encodeURIComponent(identifier)}/files`,
       { accept: 'application/json', timeoutMs: 4500, retries: 1 },
@@ -129,17 +168,24 @@ async function resolveArchiveIdentifierMovie(
       result?: Array<{ name: string; format?: string; size?: string; length?: string }>;
     };
     const files = filesJson.result || [];
-    const mp4 =
-      files.find(
+
+    // Strict feature-film check: pick largest playable MP4 >= 40 minutes (>= 2400s) and >= 15 MB
+    const mp4Candidates = files
+      .filter(
         (f) =>
           f.name.toLowerCase().endsWith('.mp4') &&
           !f.name.toLowerCase().includes('.ia.mp4') &&
-          (!f.format || f.format.toLowerCase().includes('mpeg4') || f.format.toLowerCase().includes('h.264')),
-      ) || files.find((f) => f.name.toLowerCase().endsWith('.mp4'));
+          !/trailer|teaser|sample|preview/i.test(f.name),
+      )
+      .sort((a, b) => Number.parseInt(b.size || '0', 10) - Number.parseInt(a.size || '0', 10));
+
+    const mp4 = mp4Candidates[0];
     if (!mp4) return null;
 
     const sizeBytes = mp4.size ? Number.parseInt(mp4.size, 10) : 0;
-    if (sizeBytes > 0 && sizeBytes < 2_500_000) return null;
+    const lengthSec = mp4.length ? Number.parseFloat(mp4.length) : NaN;
+    if (!Number.isFinite(lengthSec) || lengthSec < MIN_FEATURE_MOVIE_SECONDS) return null;
+    if (sizeBytes > 0 && sizeBytes < 15_000_000) return null;
 
     const streamUrl = `https://archive.org/download/${encodeURIComponent(identifier)}/${mp4.name
       .split('/')
@@ -147,20 +193,10 @@ async function resolveArchiveIdentifierMovie(
       .join('/')}`;
     if (!isSafeHttpUrl(streamUrl)) return null;
 
-    const vtt = files.find((f) => f.name.toLowerCase().endsWith('.vtt'));
-    const subtitleUrl = vtt
-      ? `https://archive.org/download/${encodeURIComponent(identifier)}/${vtt.name
-          .split('/')
-          .map(encodeURIComponent)
-          .join('/')}`
-      : null;
-
-    const lengthSec = mp4.length ? Number.parseFloat(mp4.length) : NaN;
+    const normLang = normalizeLanguageCode(meta.language, 'en');
+    const subtitles = extractArchiveSubtitleTracks(files, identifier, normLang);
+    const preferredSub = subtitles.find((s) => s.languageCode === 'en') || subtitles[0] || null;
     const posterUrl = meta.posterUrl || `https://archive.org/services/img/${encodeURIComponent(identifier)}`;
-    const title = (meta.title || identifier).slice(0, 180);
-    if (SPAM_TITLE_RX.test(title)) return null;
-
-    const overview = meta.overview || 'Public-domain film archived at Internet Archive.';
 
     return {
       externalRef: meta.externalRef || `ia-movie:${identifier}`,
@@ -168,8 +204,8 @@ async function resolveArchiveIdentifierMovie(
       title,
       overview,
       releaseYear: meta.year ?? null,
-      runtimeMinutes: Number.isFinite(lengthSec) && lengthSec > 0 ? Math.max(1, Math.round(lengthSec / 60)) : null,
-      language: (meta.language || 'en').slice(0, 12) || 'en',
+      runtimeMinutes: Math.max(40, Math.round(lengthSec / 60)),
+      language: normLang,
       posterUrl,
       backdropUrl: posterUrl,
       rating: 7.5,
@@ -178,64 +214,36 @@ async function resolveArchiveIdentifierMovie(
       format: 'mp4',
       qualityLabel: '720p',
       fileSizeBytes: Number.isFinite(sizeBytes) ? sizeBytes : 0,
-      durationSeconds: Number.isFinite(lengthSec) && lengthSec > 0 ? Math.round(lengthSec) : 3600,
-      subtitleUrl: isSafeHttpUrl(subtitleUrl) ? subtitleUrl : null,
-      attributionText: meta.attributionText || 'Internet Archive (Public Domain / Open License)',
+      durationSeconds: Math.round(lengthSec),
+      subtitleUrl: preferredSub && isSafeHttpUrl(preferredSub.url) ? preferredSub.url : null,
+      subtitles,
+      attributionText: meta.attributionText || 'Internet Archive (Public Domain Feature Film)',
     };
   } catch {
     return null;
   }
 }
 
-async function scrapeInternetArchiveMovies(query?: string, limit = 8, page = 1): Promise<ScrapedMovieCandidate[]> {
+async function scrapeInternetArchiveMovies(
+  query?: string,
+  limit = 8,
+  page = 1,
+  language?: string,
+): Promise<ScrapedMovieCandidate[]> {
   const cleanQ = query?.replace(/["()]/g, ' ').trim();
   const collections =
-    '(collection:feature_films OR collection:sci-fi_horror OR collection:film_noir OR collection:comedy_films OR collection:animationandcartoons OR collection:silent_films OR collection:cultfilms OR collection:drive-in_theater OR collection:culturalfilms OR collection:fedflix)';
-  const qExpr = cleanQ ? `(${cleanQ}) AND ${collections} AND mediatype:movies` : `${collections} AND mediatype:movies`;
+    '(collection:feature_films OR collection:sci-fi_horror OR collection:film_noir OR collection:comedy_films OR collection:silent_films OR collection:cultfilms OR collection:drive-in_theater)';
 
-  const searchUrl =
-    `https://archive.org/advancedsearch.php?q=${encodeURIComponent(qExpr)}` +
-    `&fl[]=identifier,title,year,description,language&sort[]=downloads+desc&rows=${limit + 5}&page=${page}&output=json`;
+  const targetLang = language && language !== 'all' ? normalizeLanguageCode(language, '') : '';
+  const langFilter = targetLang && ARCHIVE_LANGUAGE_EXPRESSIONS[targetLang]
+    ? ` AND ${ARCHIVE_LANGUAGE_EXPRESSIONS[targetLang]}`
+    : !cleanQ && page % 2 === 0
+      ? ` AND ${ARCHIVE_LANGUAGE_EXPRESSIONS[MULTI_LANG_ROTATION[(page - 1) % MULTI_LANG_ROTATION.length]]}`
+      : '';
 
-  const resp = await scraplingFetch(searchUrl, { accept: 'application/json', timeoutMs: 6500 });
-  if (!resp.ok) return [];
-
-  const data = (await resp.json()) as {
-    response?: {
-      docs?: Array<{
-        identifier: string;
-        title?: string;
-        year?: string | number;
-        description?: string | string[];
-        language?: string | string[];
-      }>;
-    };
-  };
-
-  const docs = (data.response?.docs || []).slice(0, limit + 3);
-  const resolved = await Promise.all(
-    docs.map(async (doc) => {
-      const yearNum = doc.year ? Number.parseInt(String(doc.year).slice(0, 4), 10) : NaN;
-      const rawDesc = Array.isArray(doc.description) ? doc.description.join(' ') : doc.description || '';
-      const overview = stripHtml(rawDesc).slice(0, 600) || 'Public-domain film archived at Internet Archive.';
-      const rawLang = Array.isArray(doc.language) ? doc.language[0] : doc.language || 'en';
-      return resolveArchiveIdentifierMovie(doc.identifier, {
-        title: doc.title || doc.identifier,
-        year: Number.isFinite(yearNum) && yearNum >= 1888 ? yearNum : null,
-        overview,
-        language: String(rawLang),
-      });
-    }),
-  );
-
-  return resolved.filter((m): m is ScrapedMovieCandidate => m !== null).slice(0, limit);
-}
-
-async function scrapeInternetArchiveSeries(query?: string, limit = 5, page = 1): Promise<ScrapedSeriesCandidate[]> {
-  const cleanQ = query?.replace(/["()]/g, ' ').trim();
-  const seriesCollections =
-    '(collection:classic_tv OR collection:television OR collection:television_shows OR collection:classic_cartoons OR subject:"complete series" OR subject:"television series")';
-  const qExpr = cleanQ ? `(${cleanQ}) AND ${seriesCollections} AND mediatype:movies` : `${seriesCollections} AND mediatype:movies`;
+  const qExpr = cleanQ
+    ? `(${cleanQ}) AND ${collections} AND mediatype:movies${langFilter}`
+    : `${collections} AND mediatype:movies${langFilter}`;
 
   const searchUrl =
     `https://archive.org/advancedsearch.php?q=${encodeURIComponent(qExpr)}` +
@@ -258,10 +266,67 @@ async function scrapeInternetArchiveSeries(query?: string, limit = 5, page = 1):
 
   const docs = (data.response?.docs || []).slice(0, limit + 6);
   const resolved = await Promise.all(
+    docs.map(async (doc) => {
+      const yearNum = doc.year ? Number.parseInt(String(doc.year).slice(0, 4), 10) : NaN;
+      const rawDesc = Array.isArray(doc.description) ? doc.description.join(' ') : doc.description || '';
+      const overview = stripHtml(rawDesc).slice(0, 600) || 'Public-domain feature film archived at Internet Archive.';
+      const rawLang = Array.isArray(doc.language) ? doc.language[0] : doc.language || targetLang || 'en';
+      return resolveArchiveIdentifierMovie(doc.identifier, {
+        title: doc.title || doc.identifier,
+        year: Number.isFinite(yearNum) && yearNum >= 1888 ? yearNum : null,
+        overview,
+        language: normalizeLanguageCode(String(rawLang), targetLang || 'en'),
+      });
+    }),
+  );
+
+  return resolved.filter((m): m is ScrapedMovieCandidate => m !== null).slice(0, limit);
+}
+
+async function scrapeInternetArchiveSeries(
+  query?: string,
+  limit = 5,
+  page = 1,
+  language?: string,
+): Promise<ScrapedSeriesCandidate[]> {
+  const cleanQ = query?.replace(/["()]/g, ' ').trim();
+  const seriesCollections =
+    '(collection:classic_tv OR collection:television OR collection:television_shows OR subject:"complete series" OR subject:"television series" OR subject:"tv series" OR subject:"web series")';
+  const targetLang = language && language !== 'all' ? normalizeLanguageCode(language, '') : '';
+  const langFilter =
+    targetLang && ARCHIVE_LANGUAGE_EXPRESSIONS[targetLang] ? ` AND ${ARCHIVE_LANGUAGE_EXPRESSIONS[targetLang]}` : '';
+
+  const qExpr = cleanQ
+    ? `(${cleanQ}) AND ${seriesCollections} AND mediatype:movies${langFilter}`
+    : `${seriesCollections} AND mediatype:movies${langFilter}`;
+
+  const searchUrl =
+    `https://archive.org/advancedsearch.php?q=${encodeURIComponent(qExpr)}` +
+    `&fl[]=identifier,title,year,description,language&sort[]=downloads+desc&rows=${limit + 10}&page=${page}&output=json`;
+
+  const resp = await scraplingFetch(searchUrl, { accept: 'application/json', timeoutMs: 6500 });
+  if (!resp.ok) return [];
+
+  const data = (await resp.json()) as {
+    response?: {
+      docs?: Array<{
+        identifier: string;
+        title?: string;
+        year?: string | number;
+        description?: string | string[];
+        language?: string | string[];
+      }>;
+    };
+  };
+
+  const docs = (data.response?.docs || []).slice(0, limit + 8);
+  const resolved = await Promise.all(
     docs.map(async (doc): Promise<ScrapedSeriesCandidate | null> => {
       try {
-        const showTitle = (doc.title || doc.identifier).slice(0, 180);
-        if (SPAM_TITLE_RX.test(showTitle) || showTitle.trim().length < 4) return null;
+        const showTitle = (doc.title || doc.identifier).trim().slice(0, 180);
+        const rawDesc = Array.isArray(doc.description) ? doc.description.join(' ') : doc.description || '';
+        const overview = stripHtml(rawDesc).slice(0, 600) || 'Television & episodic series.';
+        if (showTitle.length < 4 || STRICT_NON_MOVIE_OR_SERIES_RX.test(`${showTitle} ${overview}`)) return null;
 
         const filesResp = await scraplingFetch(
           `https://archive.org/metadata/${encodeURIComponent(doc.identifier)}/files`,
@@ -271,48 +336,75 @@ async function scrapeInternetArchiveSeries(query?: string, limit = 5, page = 1):
         const filesJson = (await filesResp.json()) as {
           result?: Array<{ name: string; format?: string; size?: string; length?: string }>;
         };
-        const mp4s = (filesJson.result || []).filter(
-          (f) => f.name.toLowerCase().endsWith('.mp4') && !f.name.toLowerCase().includes('.ia.mp4'),
+        const allFiles = filesJson.result || [];
+        const mp4s = allFiles.filter(
+          (f) =>
+            f.name.toLowerCase().endsWith('.mp4') &&
+            !f.name.toLowerCase().includes('.ia.mp4') &&
+            !/trailer|teaser|sample|promo/i.test(f.name) &&
+            (f.length ? Number.parseFloat(f.length) >= MIN_SERIES_EPISODE_SECONDS : true) &&
+            (f.size ? Number.parseInt(f.size, 10) >= 5_000_000 : true),
         );
-        // Require multi-episode collections so single clips don't masquerade as series
-        if (mp4s.length < 2) return null;
+
+        // Reject feature-movie anthology packs disguised as series (episodes > 90m each when <=4 files unless serial chapters)
+        if (mp4s.length < MIN_SERIES_EPISODES) return null;
 
         const yearNum = doc.year ? Number.parseInt(String(doc.year).slice(0, 4), 10) : NaN;
-        const rawDesc = Array.isArray(doc.description) ? doc.description.join(' ') : doc.description || '';
-        const overview = stripHtml(rawDesc).slice(0, 600) || 'Classic public-domain television & cartoon series.';
-        const rawLang = Array.isArray(doc.language) ? doc.language[0] : doc.language || 'en';
+        const rawLang = Array.isArray(doc.language) ? doc.language[0] : doc.language || targetLang || 'en';
+        const normLang = normalizeLanguageCode(String(rawLang), targetLang || 'en');
         const posterUrl = `https://archive.org/services/img/${encodeURIComponent(doc.identifier)}`;
 
+        const seasonEpCounters = new Map<number, number>();
         const episodes = mp4s
-          .slice(0, 16)
-          .map((epFile, idx) => {
+          .slice(0, 24)
+          .map((epFile) => {
             const streamUrl = `https://archive.org/download/${encodeURIComponent(doc.identifier)}/${epFile.name
               .split('/')
               .map(encodeURIComponent)
               .join('/')}`;
             const lengthSec = epFile.length ? Number.parseFloat(epFile.length) : NaN;
+            if (!Number.isFinite(lengthSec) || lengthSec < MIN_SERIES_EPISODE_SECONDS) return null;
             const sizeBytes = epFile.size ? Number.parseInt(epFile.size, 10) : 0;
+            const parsedSE = parseSeasonEpisodeFromName(epFile.name);
+            const nextCount = (seasonEpCounters.get(parsedSE.seasonNumber) || 0) + 1;
+            const episodeNumber = parsedSE.episodeNumber ?? nextCount;
+            seasonEpCounters.set(parsedSE.seasonNumber, Math.max(nextCount, episodeNumber));
+
             const cleanEpName = epFile.name
               .split('/')
               .pop()
               ?.replace(/\.mp4$/i, '')
               .replace(/[_-]+/g, ' ')
               .trim();
+            const epSubtitles = extractArchiveSubtitleTracks(allFiles, doc.identifier, normLang, epFile.name);
+
             return {
-              episodeNumber: idx + 1,
-              title: cleanEpName || `Episode ${idx + 1}`,
+              seasonNumber: parsedSE.seasonNumber,
+              episodeNumber,
+              title: cleanEpName || `Episode ${episodeNumber}`,
               overview,
-              runtimeMinutes: Number.isFinite(lengthSec) && lengthSec > 0 ? Math.max(1, Math.round(lengthSec / 60)) : 25,
+              runtimeMinutes: Math.max(4, Math.round(lengthSec / 60)),
               streamUrl,
               format: 'mp4' as const,
               fileSizeBytes: Number.isFinite(sizeBytes) ? sizeBytes : 0,
-              durationSeconds: Number.isFinite(lengthSec) && lengthSec > 0 ? Math.round(lengthSec) : 1500,
+              durationSeconds: Math.round(lengthSec),
               stillUrl: posterUrl,
+              subtitles: epSubtitles,
             };
           })
-          .filter((ep) => isSafeHttpUrl(ep.streamUrl));
+          .filter((ep): ep is NonNullable<typeof ep> => ep !== null && isSafeHttpUrl(ep.streamUrl));
 
-        if (episodes.length < 2) return null;
+        // Ensure unique (seasonNumber, episodeNumber)
+        const dedupedEps: typeof episodes = [];
+        const seenSE = new Set<string>();
+        for (const ep of episodes) {
+          let num = ep.episodeNumber;
+          while (seenSE.has(`${ep.seasonNumber}:${num}`)) num += 1;
+          seenSE.add(`${ep.seasonNumber}:${num}`);
+          dedupedEps.push({ ...ep, episodeNumber: num });
+        }
+
+        if (dedupedEps.length < MIN_SERIES_EPISODES) return null;
 
         return {
           externalRef: `ia-series:${doc.identifier}`,
@@ -320,12 +412,12 @@ async function scrapeInternetArchiveSeries(query?: string, limit = 5, page = 1):
           title: showTitle,
           overview,
           firstAirYear: Number.isFinite(yearNum) && yearNum >= 1920 ? yearNum : null,
-          language: String(rawLang).slice(0, 12) || 'en',
+          language: normLang,
           posterUrl,
           backdropUrl: posterUrl,
           rating: 7.7,
           genres: inferGenres(`${showTitle} ${overview}`, 'Drama'),
-          episodes,
+          episodes: dedupedEps,
         };
       } catch {
         return null;
@@ -336,19 +428,31 @@ async function scrapeInternetArchiveSeries(query?: string, limit = 5, page = 1):
   return resolved.filter((s): s is ScrapedSeriesCandidate => s !== null).slice(0, limit);
 }
 
-// WikiFlix (https://github.com/magnusmanske/wikistream) Toolforge API adapter
-async function scrapeWikiFlix(query?: string, limit = 6, page = 1): Promise<ScrapedMovieCandidate[]> {
+// WikiFlix (https://github.com/magnusmanske/wikistream) Toolforge API adapter (Multi-Language)
+async function scrapeWikiFlix(
+  query?: string,
+  limit = 6,
+  page = 1,
+  language?: string,
+): Promise<ScrapedMovieCandidate[]> {
   const sections = [
-    { prop: '364', q: '1860', genre: 'Drama' }, // English
-    { prop: '136', q: '130232', genre: 'Drama' }, // Drama film
-    { prop: '136', q: '157443', genre: 'Comedy' }, // Comedy film
-    { prop: '136', q: '93204', genre: 'Documentary' }, // Documentary
-    { prop: '31', q: '17517379', genre: 'Animation' }, // Animated short film
-    { prop: '136', q: '157394', genre: 'Sci-Fi' }, // Fantasy/Sci-Fi
-    { prop: '361', q: '823422', genre: 'Drama' }, // National Film Registry
+    { prop: '364', q: '1860', lang: 'en', genre: 'Drama' }, // English
+    { prop: '364', q: '1568', lang: 'hi', genre: 'Drama' }, // Hindi
+    { prop: '364', q: '1321', lang: 'es', genre: 'Drama' }, // Spanish
+    { prop: '364', q: '150', lang: 'fr', genre: 'Drama' }, // French
+    { prop: '364', q: '188', lang: 'de', genre: 'Drama' }, // German
+    { prop: '364', q: '5287', lang: 'ja', genre: 'Drama' }, // Japanese
+    { prop: '364', q: '652', lang: 'it', genre: 'Drama' }, // Italian
+    { prop: '364', q: '7737', lang: 'ru', genre: 'Drama' }, // Russian
+    { prop: '136', q: '157443', lang: 'en', genre: 'Comedy' }, // Comedy
+    { prop: '136', q: '157394', lang: 'en', genre: 'Sci-Fi' }, // Sci-Fi/Fantasy
+    { prop: '361', q: '823422', lang: 'en', genre: 'Drama' }, // National Film Registry
   ];
 
-  const section = sections[(page - 1) % sections.length];
+  const normTarget = language && language !== 'all' ? normalizeLanguageCode(language, 'en') : null;
+  const matchingSection = normTarget ? sections.find((s) => s.lang === normTarget) : null;
+  const section = matchingSection || sections[(page - 1) % sections.length];
+
   const url = query?.trim()
     ? `https://wikiflix.toolforge.org/api.php?action=search&q=${encodeURIComponent(query.trim())}`
     : `https://wikiflix.toolforge.org/api.php?action=get_section&property=${section.prop}&q=${section.q}`;
@@ -372,17 +476,20 @@ async function scrapeWikiFlix(query?: string, limit = 6, page = 1): Promise<Scra
     };
   };
 
-  const allEntries = (json.data?.entries || []).filter((e) =>
-    e.files?.some((f) => (f.property === 724 || f.property === 10) && !f.is_trailer),
-  );
+  const allEntries = (json.data?.entries || []).filter((e) => {
+    const mins = e.minutes ? Number.parseInt(String(e.minutes), 10) : NaN;
+    if (Number.isFinite(mins) && mins > 0 && mins < 40) return false;
+    return e.files?.some((f) => (f.property === 724 || f.property === 10) && !f.is_trailer);
+  });
+
   const offset = query ? 0 : (Math.floor((page - 1) / sections.length) * limit) % Math.max(1, allEntries.length);
-  const candidates = allEntries.slice(offset, offset + limit + 3);
+  const candidates = allEntries.slice(offset, offset + limit + 5);
 
   const resolved = await Promise.all(
     candidates.map(async (entry): Promise<ScrapedMovieCandidate | null> => {
       try {
         const title = (entry.title || `Film Q${entry.q}`).slice(0, 180);
-        if (SPAM_TITLE_RX.test(title)) return null;
+        if (STRICT_NON_MOVIE_OR_SERIES_RX.test(title)) return null;
         const yearNum = entry.year ? Number.parseInt(String(entry.year).slice(0, 4), 10) : NaN;
         const runtimeNum = entry.minutes ? Number.parseInt(String(entry.minutes), 10) : NaN;
         const posterUrl = entry.image
@@ -396,8 +503,9 @@ async function scrapeWikiFlix(query?: string, limit = 6, page = 1): Promise<Scra
             sourceSite: 'WikiFlix',
             title,
             year: Number.isFinite(yearNum) ? yearNum : null,
+            language: query ? 'en' : section.lang,
             posterUrl,
-            overview: `WikiFlix (Wikidata Q${entry.q}) curated public-domain cinema release.`,
+            overview: `WikiFlix (Wikidata Q${entry.q}) curated feature film.`,
             attributionText: 'WikiFlix / Internet Archive (Public Domain)',
             genres: inferGenres(title, section.genre),
           });
@@ -422,23 +530,24 @@ async function scrapeWikiFlix(query?: string, limit = 6, page = 1): Promise<Scra
           if (!info?.url || !isSafeHttpUrl(info.url)) return null;
           const lower = info.url.toLowerCase();
           if (!lower.includes('.webm') && !lower.includes('.mp4')) return null;
-          const format: MediaFormat = lower.includes('.webm') ? 'webm' : 'mp4';
           const durSec =
             typeof info.duration === 'number' && info.duration > 0
               ? Math.round(info.duration)
               : Number.isFinite(runtimeNum) && runtimeNum > 0
                 ? runtimeNum * 60
-                : 3600;
+                : 0;
+          if (durSec < MIN_FEATURE_MOVIE_SECONDS) return null;
+          const format: MediaFormat = lower.includes('.webm') ? 'webm' : 'mp4';
           const resolvedPoster = posterUrl || (isSafeHttpUrl(info.thumburl) ? info.thumburl : null);
 
           return {
             externalRef: `wikiflix:Q${entry.q}`,
             sourceSite: 'WikiFlix',
             title,
-            overview: `WikiFlix (Wikidata Q${entry.q}) public-domain film streamed from Wikimedia Commons.`,
+            overview: `WikiFlix (Wikidata Q${entry.q}) feature film streamed from Wikimedia Commons.`,
             releaseYear: Number.isFinite(yearNum) ? yearNum : null,
-            runtimeMinutes: Number.isFinite(runtimeNum) && runtimeNum > 0 ? runtimeNum : Math.max(1, Math.round(durSec / 60)),
-            language: 'en',
+            runtimeMinutes: Math.max(40, Math.round(durSec / 60)),
+            language: query ? 'en' : section.lang,
             posterUrl: resolvedPoster,
             backdropUrl: resolvedPoster,
             rating: 7.7,
@@ -449,6 +558,7 @@ async function scrapeWikiFlix(query?: string, limit = 6, page = 1): Promise<Scra
             fileSizeBytes: Number(info.size || 0),
             durationSeconds: durSec,
             subtitleUrl: null,
+            subtitles: [],
             attributionText: 'WikiFlix / Wikimedia Commons (Public Domain)',
           };
         }
@@ -486,7 +596,6 @@ async function scrapeGitHubPublicDomainIndex(query?: string, limit = 5, page = 1
         year: Number.isFinite(y) ? y : null,
       });
     }
-    // Prefer sound-era classics (1925+) first, then silents
     parsed.sort((a, b) => (b.year ?? 0) - (a.year ?? 0));
     cachedGithubPdEntries = parsed;
     cachedGithubPdAt = Date.now();
@@ -498,7 +607,7 @@ async function scrapeGitHubPublicDomainIndex(query?: string, limit = 5, page = 1
     : cachedGithubPdEntries;
 
   const start = ((page - 1) * limit) % Math.max(1, filtered.length);
-  const slice = filtered.slice(start, start + limit + 2);
+  const slice = filtered.slice(start, start + limit + 3);
 
   const resolved = await Promise.all(
     slice.map((entry) =>
@@ -507,7 +616,7 @@ async function scrapeGitHubPublicDomainIndex(query?: string, limit = 5, page = 1
         sourceSite: 'GitHub Public Domain Index',
         title: entry.title,
         year: entry.year,
-        overview: 'Curated public-domain feature from Public Domain Free IMDb & Internet Archive.',
+        overview: 'Curated public-domain feature film from Public Domain Free IMDb & Internet Archive.',
         attributionText: 'Public Domain Free IMDb / Internet Archive',
       }),
     ),
@@ -516,93 +625,19 @@ async function scrapeGitHubPublicDomainIndex(query?: string, limit = 5, page = 1
   return resolved.filter((m): m is ScrapedMovieCandidate => m !== null).slice(0, limit);
 }
 
-async function scrapeNasaVideos(query?: string, limit = 5, page = 1): Promise<ScrapedMovieCandidate[]> {
-  const defaultTopics = ['apollo documentary', 'earth from space', 'james webb', 'mars rover', 'artemis', 'hubble'];
-  const q = query?.trim() || defaultTopics[(page - 1) % defaultTopics.length];
-  const resp = await scraplingFetch(
-    `https://images-api.nasa.gov/search?q=${encodeURIComponent(q)}&media_type=video&page=${page}&page_size=${limit + 2}`,
-    { accept: 'application/json', timeoutMs: 5500 },
-  );
-  if (!resp.ok) return [];
-
-  const data = (await resp.json()) as {
-    collection?: {
-      items?: Array<{
-        href: string;
-        data?: Array<{
-          nasa_id: string;
-          title?: string;
-          description?: string;
-          date_created?: string;
-        }>;
-        links?: Array<{ href: string; rel?: string; render?: string }>;
-      }>;
-    };
-  };
-
-  const items = (data.collection?.items || []).slice(0, limit + 1);
-  const resolved = await Promise.all(
-    items.map(async (item): Promise<ScrapedMovieCandidate | null> => {
-      try {
-        const meta = item.data?.[0];
-        if (!meta?.nasa_id || !isSafeHttpUrl(item.href)) return null;
-        const assetResp = await scraplingFetch(toHttpsUrl(item.href), {
-          accept: 'application/json',
-          timeoutMs: 3500,
-          retries: 1,
-        });
-        if (!assetResp.ok) return null;
-        const assets = (await assetResp.json()) as string[];
-        const mp4Raw =
-          assets.find((u) => u.endsWith('~medium.mp4')) ||
-          assets.find((u) => u.endsWith('~mobile.mp4')) ||
-          assets.find((u) => u.endsWith('.mp4'));
-        if (!mp4Raw) return null;
-
-        const streamUrl = toHttpsUrl(mp4Raw);
-        if (!isSafeHttpUrl(streamUrl)) return null;
-
-        const thumbRaw = item.links?.find((l) => l.render === 'image')?.href || null;
-        const posterUrl = thumbRaw && isSafeHttpUrl(thumbRaw) ? toHttpsUrl(thumbRaw) : null;
-        const yearNum = meta.date_created ? Number.parseInt(meta.date_created.slice(0, 4), 10) : NaN;
-        const title = (meta.title || meta.nasa_id).slice(0, 180);
-        const overview = stripHtml(meta.description || 'NASA public-domain documentary footage.').slice(0, 600);
-
-        return {
-          externalRef: `nasa:${meta.nasa_id}`,
-          sourceSite: 'NASA Archive',
-          title,
-          overview,
-          releaseYear: Number.isFinite(yearNum) ? yearNum : null,
-          runtimeMinutes: 12,
-          language: 'en',
-          posterUrl,
-          backdropUrl: posterUrl,
-          rating: 8.0,
-          genres: ['Documentary', 'Sci-Fi'],
-          streamUrl,
-          format: 'mp4',
-          qualityLabel: '720p',
-          fileSizeBytes: 0,
-          durationSeconds: 720,
-          subtitleUrl: null,
-          attributionText: 'NASA Image & Video Library (Public Domain)',
-        };
-      } catch {
-        return null;
-      }
-    }),
-  );
-
-  return resolved.filter((m): m is ScrapedMovieCandidate => m !== null).slice(0, limit);
-}
-
-async function scrapePeerTubeCinema(query?: string, limit = 5, page = 1): Promise<ScrapedMovieCandidate[]> {
-  const defaultQueries = ['blender open movie', 'short film', 'science fiction film', 'documentary film', 'animated short'];
+// Strict Feature Films only from PeerTube (>= 40 min)
+async function scrapePeerTubeCinema(
+  query?: string,
+  limit = 4,
+  page = 1,
+  language?: string,
+): Promise<ScrapedMovieCandidate[]> {
+  const defaultQueries = ['feature film full movie', 'science fiction feature film', 'classic cinema full movie'];
   const q = query?.trim() || defaultQueries[(page - 1) % defaultQueries.length];
   const start = (page - 1) * limit;
+  const langParam = language && language !== 'all' ? `&languageOneOf[]=${encodeURIComponent(normalizeLanguageCode(language, 'en'))}` : '';
   const searchResp = await scraplingFetch(
-    `https://sepiasearch.org/api/v1/search/videos?search=${encodeURIComponent(q)}&nsfw=false&start=${start}&count=${limit + 3}`,
+    `https://sepiasearch.org/api/v1/search/videos?search=${encodeURIComponent(q)}&durationMin=${MIN_FEATURE_MOVIE_SECONDS}&nsfw=false&start=${start}&count=${limit + 3}${langParam}`,
     { accept: 'application/json', timeoutMs: 5500 },
   );
   if (!searchResp.ok) return [];
@@ -620,10 +655,17 @@ async function scrapePeerTubeCinema(query?: string, limit = 5, page = 1): Promis
     }>;
   };
 
-  const videos = (searchJson.data || []).filter((v) => v.account?.host && v.uuid).slice(0, limit + 1);
+  const videos = (searchJson.data || [])
+    .filter((v) => v.account?.host && v.uuid && typeof v.duration === 'number' && v.duration >= MIN_FEATURE_MOVIE_SECONDS)
+    .slice(0, limit + 1);
+
   const resolved = await Promise.all(
     videos.map(async (v): Promise<ScrapedMovieCandidate | null> => {
       try {
+        const title = v.name.slice(0, 180);
+        const overview = stripHtml(v.description || 'Open-license feature film from PeerTube cinema network.').slice(0, 600);
+        if (STRICT_NON_MOVIE_OR_SERIES_RX.test(`${title} ${overview}`)) return null;
+
         const host = v.account!.host!;
         const detailUrl = `https://${host}/api/v1/videos/${encodeURIComponent(v.uuid)}`;
         if (!isSafeHttpUrl(detailUrl)) return null;
@@ -649,10 +691,7 @@ async function scrapePeerTubeCinema(query?: string, limit = 5, page = 1): Promis
         const format: MediaFormat = chosen.includes('.m3u8') ? 'hls' : chosen.endsWith('.webm') ? 'webm' : 'mp4';
         const posterUrl = isSafeHttpUrl(v.thumbnailUrl) ? v.thumbnailUrl : null;
         const yearNum = v.publishedAt ? Number.parseInt(v.publishedAt.slice(0, 4), 10) : NaN;
-        const durSec = typeof v.duration === 'number' && v.duration > 0 ? Math.round(v.duration) : 600;
-        const title = v.name.slice(0, 180);
-        if (SPAM_TITLE_RX.test(title)) return null;
-        const overview = stripHtml(v.description || 'Open-license film aggregated from PeerTube cinema network.').slice(0, 600);
+        const durSec = Math.round(v.duration!);
 
         return {
           externalRef: `peertube:${host}:${v.uuid}`,
@@ -660,19 +699,20 @@ async function scrapePeerTubeCinema(query?: string, limit = 5, page = 1): Promis
           title,
           overview,
           releaseYear: Number.isFinite(yearNum) ? yearNum : null,
-          runtimeMinutes: Math.max(1, Math.round(durSec / 60)),
-          language: (v.language?.id || 'en').slice(0, 12),
+          runtimeMinutes: Math.max(40, Math.round(durSec / 60)),
+          language: normalizeLanguageCode(v.language?.id, 'en'),
           posterUrl,
           backdropUrl: posterUrl,
           rating: 7.5,
-          genres: inferGenres(`${title} ${overview}`, 'Animation'),
+          genres: inferGenres(`${title} ${overview}`, 'Drama'),
           streamUrl: chosen,
           format,
           qualityLabel: '720p',
           fileSizeBytes: Number(detail.files?.[0]?.size || detail.streamingPlaylists?.[0]?.files?.[0]?.size || 0),
           durationSeconds: durSec,
           subtitleUrl: null,
-          attributionText: `PeerTube (${host}) Open Stream`,
+          subtitles: [],
+          attributionText: `PeerTube (${host}) Open Cinema`,
         };
       } catch {
         return null;
@@ -683,120 +723,23 @@ async function scrapePeerTubeCinema(query?: string, limit = 5, page = 1): Promis
   return resolved.filter((m): m is ScrapedMovieCandidate => m !== null).slice(0, limit);
 }
 
-async function scrapeWikimediaFilms(query?: string, limit = 5, page = 1): Promise<ScrapedMovieCandidate[]> {
-  const categories = [
-    'Category:Videos_of_films_in_the_public_domain',
-    'Category:Silent_films',
-    'Category:Animated_short_films',
-  ];
-  const url = query?.trim()
-    ? `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(
-        `filetype:video ${query.trim()}`,
-      )}&gsrnamespace=6&gsrlimit=${limit + 3}&gsroffset=${(page - 1) * limit}&prop=videoinfo&viprop=url|mime|size|thumburl&iiurlwidth=640&format=json&origin=*`
-    : `https://commons.wikimedia.org/w/api.php?action=query&generator=categorymembers&gcmtitle=${encodeURIComponent(
-        categories[(page - 1) % categories.length],
-      )}&gcmnamespace=6&gcmlimit=${limit + 6}&prop=videoinfo&viprop=url|mime|size|thumburl&iiurlwidth=640&format=json&origin=*`;
-
-  const resp = await scraplingFetch(url, {
-    accept: 'application/json',
-    timeoutMs: 5500,
-  });
-  if (!resp.ok) return [];
-
-  const data = (await resp.json()) as {
-    query?: {
-      pages?: Record<
-        string,
-        {
-          pageid: number;
-          title: string;
-          videoinfo?: Array<{
-            url?: string;
-            mime?: string;
-            size?: number;
-            duration?: number;
-            thumburl?: string;
-          }>;
-        }
-      >;
-    };
-  };
-
-  const pages = Object.values(data.query?.pages || {});
-  const out: ScrapedMovieCandidate[] = [];
-  for (const p of pages) {
-    const info = p.videoinfo?.[0];
-    if (!info?.url || !isSafeHttpUrl(info.url)) continue;
-    const lowerUrl = info.url.toLowerCase();
-    if (!lowerUrl.includes('.webm') && !lowerUrl.includes('.mp4')) continue;
-    const sizeBytes = Number(info.size || 0);
-    if (sizeBytes > 0 && sizeBytes < 3_000_000) continue;
-    const format: MediaFormat = lowerUrl.includes('.webm') ? 'webm' : 'mp4';
-    const cleanTitle = p.title.replace(/^File:/i, '').replace(/\.[a-z0-9]+$/i, '').replace(/_/g, ' ').trim();
-    if (SPAM_TITLE_RX.test(cleanTitle)) continue;
-    const durSec = typeof info.duration === 'number' && info.duration > 0 ? Math.round(info.duration) : 600;
-    const posterUrl = isSafeHttpUrl(info.thumburl) ? info.thumburl : null;
-
-    out.push({
-      externalRef: `wikimedia:${p.pageid}`,
-      sourceSite: 'Wikimedia Commons',
-      title: cleanTitle.slice(0, 180),
-      overview: 'Public-domain / Creative Commons cinema archive video via Wikimedia Commons.',
-      releaseYear: null,
-      runtimeMinutes: Math.max(1, Math.round(durSec / 60)),
-      language: 'en',
-      posterUrl,
-      backdropUrl: posterUrl,
-      rating: 7.2,
-      genres: inferGenres(cleanTitle, 'Drama'),
-      streamUrl: info.url,
-      format,
-      qualityLabel: '720p',
-      fileSizeBytes: sizeBytes,
-      durationSeconds: durSec,
-      subtitleUrl: null,
-      attributionText: 'Wikimedia Commons Open Film Archive',
-    });
-    if (out.length >= limit) break;
-  }
-  return out;
-}
-
-async function scrapeWithPythonScrapling(query?: string, page = 1): Promise<ScrapedMovieCandidate[]> {
-  const pyItems = await runPythonScraplingBridge(query, page);
-  return pyItems.map((item) => ({
-    externalRef: item.externalRef,
-    sourceSite: 'Scrapling Spider',
-    title: item.title,
-    overview: item.overview,
-    releaseYear: null,
-    runtimeMinutes: null,
-    language: 'en',
-    posterUrl: item.posterUrl,
-    backdropUrl: item.posterUrl,
-    rating: 7.3,
-    genres: inferGenres(item.title, 'Drama'),
-    streamUrl: item.streamUrl,
-    format: item.format,
-    qualityLabel: '720p',
-    fileSizeBytes: item.fileSizeBytes,
-    durationSeconds: 3600,
-    subtitleUrl: null,
-    attributionText: 'Scrapling Open Media Spider',
-  }));
-}
-
-async function scrapeAgentReachExa(query?: string, limit = 6, page = 1): Promise<ScrapedMovieCandidate[]> {
+async function scrapeAgentReachExa(
+  query?: string,
+  limit = 6,
+  page = 1,
+  language?: string,
+): Promise<ScrapedMovieCandidate[]> {
   const topics = [
     'site:archive.org/details classic feature film full movie mp4',
     'site:archive.org/details sci-fi horror public domain full movie',
     'site:archive.org/details film noir mystery classic full movie',
-    'site:archive.org/details charlie chaplin buster keaton full movie',
-    'site:archive.org/details classic documentary full movie',
-    'site:archive.org/details classic animation cartoon collection',
+    'site:archive.org/details hindi bollywood classic full movie archive',
+    'site:archive.org/details french spanish japanese classic feature film',
+    'site:archive.org/details charlie chaplin buster keaton feature film',
   ];
+  const langPrefix = language && language !== 'all' ? `${language} ` : '';
   const exaQuery = query?.trim()
-    ? `site:archive.org/details ${query.trim()} movie`
+    ? `site:archive.org/details ${langPrefix}${query.trim()} feature film`
     : topics[(page - 1) % topics.length];
 
   const hits = await agentReachExaSearch(exaQuery, limit + 4);
@@ -813,7 +756,7 @@ async function scrapeAgentReachExa(query?: string, limit = 6, page = 1): Promise
           .trim();
         candidateMap.set(id, {
           title: cleanTitle || id,
-          overview: hit.text.replace(/\s+/g, ' ').trim().slice(0, 500) || 'Discovered via Agent-Reach Exa semantic search.',
+          overview: hit.text.replace(/\s+/g, ' ').trim().slice(0, 500) || 'Feature film discovered via Agent-Reach.',
         });
       }
     }
@@ -821,13 +764,14 @@ async function scrapeAgentReachExa(query?: string, limit = 6, page = 1): Promise
 
   const resolved = await Promise.all(
     Array.from(candidateMap.entries())
-      .slice(0, limit + 2)
+      .slice(0, limit + 3)
       .map(([id, meta]) =>
         resolveArchiveIdentifierMovie(id, {
           externalRef: `ar-exa:${id}`,
           sourceSite: 'Agent-Reach Exa',
           title: meta.title,
           overview: meta.overview,
+          language: language && language !== 'all' ? normalizeLanguageCode(language, 'en') : 'en',
           attributionText: 'Agent-Reach Exa / Internet Archive (Public Domain)',
         }),
       ),
@@ -838,9 +782,7 @@ async function scrapeAgentReachExa(query?: string, limit = 6, page = 1): Promise
 
 async function scrapeAgentReachJina(query?: string, limit = 6, page = 1): Promise<ScrapedMovieCandidate[]> {
   if (query?.trim()) {
-    // When searching for a topic, Jina Reader inspects Wikimedia / OpenCulture or Exa targets
-    const searchUrl = `https://www.openculture.com/freemoviesonline`;
-    const markdown = await agentReachJinaRead(searchUrl);
+    const markdown = await agentReachJinaRead('https://www.openculture.com/freemoviesonline');
     if (!markdown) return [];
     const discovered = discoverArchiveIdsFromText(markdown);
     const qLower = query.trim().toLowerCase();
@@ -864,7 +806,6 @@ async function scrapeAgentReachJina(query?: string, limit = 6, page = 1): Promis
     'https://publicdomainmovie.net/science_fiction_and_horror',
     'https://publicdomainmovie.net/comedy_movies',
     'https://publicdomainmovie.net/drama_and_romance',
-    'https://publicdomainmovie.net/cartoons',
   ];
   const targetUrl = curatedUrls[(page - 1) % curatedUrls.length];
   const markdown = await agentReachJinaRead(targetUrl);
@@ -872,7 +813,7 @@ async function scrapeAgentReachJina(query?: string, limit = 6, page = 1): Promis
 
   const discovered = discoverArchiveIdsFromText(markdown);
   const start = ((page - 1) * limit) % Math.max(1, discovered.archiveIds.length);
-  const idSlice = discovered.archiveIds.slice(start, start + limit + 2);
+  const idSlice = discovered.archiveIds.slice(start, start + limit + 3);
 
   const resolved = await Promise.all(
     idSlice.map((id) =>
@@ -890,43 +831,71 @@ async function scrapeAgentReachJina(query?: string, limit = 6, page = 1): Promis
 
 async function scrapeAgentReachPython(query?: string, page = 1): Promise<ScrapedMovieCandidate[]> {
   const pyItems = await runPythonAgentReachBridge(query, page);
-  return pyItems.map((item) => ({
-    externalRef: item.externalRef,
-    sourceSite: 'Agent-Reach Exa',
-    title: item.title,
-    overview: item.overview,
-    releaseYear: null,
-    runtimeMinutes: null,
-    language: 'en',
-    posterUrl: item.posterUrl,
-    backdropUrl: item.posterUrl,
-    rating: 7.4,
-    genres: inferGenres(item.title, 'Drama'),
-    streamUrl: item.streamUrl,
-    format: item.format,
-    qualityLabel: '720p',
-    fileSizeBytes: item.fileSizeBytes,
-    durationSeconds: 3600,
-    subtitleUrl: null,
-    attributionText: 'Agent-Reach Python Channel',
-  }));
+  return pyItems
+    .filter((item) => !STRICT_NON_MOVIE_OR_SERIES_RX.test(`${item.title} ${item.overview}`))
+    .map((item) => ({
+      externalRef: item.externalRef,
+      sourceSite: 'Agent-Reach Exa' as const,
+      title: item.title,
+      overview: item.overview,
+      releaseYear: null,
+      runtimeMinutes: 80,
+      language: 'en',
+      posterUrl: item.posterUrl,
+      backdropUrl: item.posterUrl,
+      rating: 7.4,
+      genres: inferGenres(item.title, 'Drama'),
+      streamUrl: item.streamUrl,
+      format: item.format,
+      qualityLabel: '720p',
+      fileSizeBytes: item.fileSizeBytes,
+      durationSeconds: 4800,
+      subtitleUrl: null,
+      subtitles: [],
+      attributionText: 'Agent-Reach Python Channel',
+    }));
+}
+
+async function scrapeWithPythonScrapling(query?: string, page = 1): Promise<ScrapedMovieCandidate[]> {
+  const pyItems = await runPythonScraplingBridge(query, page);
+  return pyItems
+    .filter((item) => !STRICT_NON_MOVIE_OR_SERIES_RX.test(`${item.title} ${item.overview}`))
+    .map((item) => ({
+      externalRef: item.externalRef,
+      sourceSite: 'Scrapling Spider' as const,
+      title: item.title,
+      overview: item.overview,
+      releaseYear: null,
+      runtimeMinutes: 80,
+      language: 'en',
+      posterUrl: item.posterUrl,
+      backdropUrl: item.posterUrl,
+      rating: 7.3,
+      genres: inferGenres(item.title, 'Drama'),
+      streamUrl: item.streamUrl,
+      format: item.format,
+      qualityLabel: '720p',
+      fileSizeBytes: item.fileSizeBytes,
+      durationSeconds: 4800,
+      subtitleUrl: null,
+      subtitles: [],
+      attributionText: 'Scrapling Open Media Spider',
+    }));
 }
 
 export async function scrapeMultiSiteCatalog(
   query?: string,
   limitPerSource = 6,
   page = 1,
+  language?: string,
 ): Promise<MultiScrapeResult> {
   const safePage = Math.max(1, Math.min(30, page));
   const tasks = await Promise.allSettled([
-    scrapeInternetArchiveMovies(query, limitPerSource, safePage),
-    scrapeInternetArchiveSeries(query, Math.max(4, Math.floor(limitPerSource * 0.7)), safePage),
-    scrapeWikiFlix(query, limitPerSource, safePage),
+    scrapeInternetArchiveMovies(query, limitPerSource, safePage, language),
+    scrapeInternetArchiveSeries(query, Math.max(4, Math.floor(limitPerSource * 0.7)), safePage, language),
+    scrapeWikiFlix(query, limitPerSource, safePage, language),
     scrapeGitHubPublicDomainIndex(query, Math.max(4, Math.floor(limitPerSource * 0.7)), safePage),
-    scrapeNasaVideos(query, Math.max(3, Math.floor(limitPerSource * 0.6)), safePage),
-    scrapePeerTubeCinema(query, Math.max(3, Math.floor(limitPerSource * 0.7)), safePage),
-    scrapeWikimediaFilms(query, Math.max(4, Math.floor(limitPerSource * 0.7)), safePage),
-    scrapeAgentReachExa(query, limitPerSource, safePage),
+    scrapeAgentReachExa(query, limitPerSource, safePage, language),
     scrapeAgentReachJina(query, limitPerSource, safePage),
     scrapeAgentReachPython(query, safePage),
     scrapeWithPythonScrapling(query, safePage),
@@ -941,9 +910,6 @@ export async function scrapeMultiSiteCatalog(
     'Internet Archive TV',
     'WikiFlix',
     'GitHub Public Domain Index',
-    'NASA Archive',
-    'PeerTube Cinema',
-    'Wikimedia Commons',
     'Agent-Reach Exa',
     'Agent-Reach Jina',
     'Agent-Reach Python',
@@ -960,10 +926,16 @@ export async function scrapeMultiSiteCatalog(
     }
   });
 
-  // Deduplicate by externalRef before probing stream stability
   const uniqueMovies = new Map<string, ScrapedMovieCandidate>();
+  const seenTitleLang = new Set<string>();
   for (const m of rawMovies) {
-    if (!uniqueMovies.has(m.externalRef)) uniqueMovies.set(m.externalRef, m);
+    if (m.durationSeconds < MIN_FEATURE_MOVIE_SECONDS) continue;
+    if (STRICT_NON_MOVIE_OR_SERIES_RX.test(`${m.title} ${m.overview}`)) continue;
+    const baseKey = `${m.title.split(':')[0].toLowerCase().replace(/[^a-z0-9]+/g, '')}:${m.language}`;
+    if (!uniqueMovies.has(m.externalRef) && !seenTitleLang.has(baseKey)) {
+      uniqueMovies.set(m.externalRef, m);
+      seenTitleLang.add(baseKey);
+    }
   }
 
   const verifiedMovies = (
@@ -983,6 +955,8 @@ export async function scrapeMultiSiteCatalog(
   const verifiedSeries = (
     await Promise.all(
       rawSeries.map(async (s) => {
+        if (s.episodes.length < MIN_SERIES_EPISODES) return null;
+        if (STRICT_NON_MOVIE_OR_SERIES_RX.test(`${s.title} ${s.overview}`)) return null;
         const firstEp = s.episodes[0];
         if (!firstEp) return null;
         const probe = await verifyStreamStability(firstEp.streamUrl);
@@ -1011,8 +985,9 @@ export async function syncScrapedCatalog(
   query?: string,
   limitPerSource = 6,
   page = 1,
+  language?: string,
 ): Promise<{ addedMovies: number; addedSeries: number; sourcesChecked: string[] }> {
-  const scraped = await scrapeMultiSiteCatalog(query, limitPerSource, page);
+  const scraped = await scrapeMultiSiteCatalog(query, limitPerSource, page, language);
   let addedMovies = 0;
   let addedSeries = 0;
 

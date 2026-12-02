@@ -1,12 +1,14 @@
-import React, { useState } from 'react';
-import { Bookmark, Check, Download, Heart, Play, RotateCcw, Send, Share2, ShieldAlert, X } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Bookmark, Check, Download, Heart, Play, RotateCcw, Send, Share2, ShieldAlert, Subtitles, X } from 'lucide-react';
 import type {
   EpisodeItem,
   MovieItem,
   RecommendationRecord,
   SeriesItem,
+  SubtitleTrack,
   WatchProgressRecord,
 } from '../../packages/shared/src/types.ts';
+import { getLanguageLabel } from '../../services/metadata/src/language-utils.ts';
 import { cinemaApi } from '../lib/api.ts';
 import type { OfflineDownloadEntry } from '../lib/offline-downloads.ts';
 
@@ -52,6 +54,23 @@ export const DetailModal: React.FC<DetailModalProps> = ({
   const [shareNote, setShareNote] = useState('');
   const [shareStatus, setShareStatus] = useState<string | null>(null);
   const [sharing, setSharing] = useState(false);
+  const [fetchedMovieSubs, setFetchedMovieSubs] = useState<SubtitleTrack[] | null>(null);
+
+  useEffect(() => {
+    setSelectedSeasonIdx(0);
+    setFetchedMovieSubs(null);
+    if (!movie) return;
+    let active = true;
+    cinemaApi
+      .getMovieDetail(movie.id)
+      .then((res) => {
+        if (active) setFetchedMovieSubs(res.subtitles || []);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [movie?.id, series?.id]);
 
   if (!movie && !series) return null;
 
@@ -62,12 +81,20 @@ export const DetailModal: React.FC<DetailModalProps> = ({
   const posterUrl = movie?.posterUrl || series?.posterUrl || null;
   const year = movie?.releaseYear ?? series?.firstAirYear ?? null;
   const rating = movie?.rating ?? series?.rating ?? null;
+  const languageCode = movie?.language || series?.language || 'en';
   const genres = movie?.genres || series?.genres || [];
   const cast = movie?.cast || series?.cast || [];
   const contentType: 'movie' | 'series' = isMovie ? 'movie' : 'series';
   const contentId = (movie?.id || series?.id)!;
   const inWatchlist = watchlistKeys.has(`${contentType}:${contentId}`);
   const inFavorites = favoriteKeys.has(`${contentType}:${contentId}`);
+  const movieSubtitleLabels = Array.from(
+    new Set(
+      fetchedMovieSubs && fetchedMovieSubs.length > 0
+        ? fetchedMovieSubs.map((s) => s.label || getLanguageLabel(s.languageCode))
+        : (movie?.subtitleLanguages || []).map((c) => getLanguageLabel(c)),
+    ),
+  );
 
   const movieProgress = movie ? progressMap.get(`movie:${movie.id}`) : undefined;
   const movieOffline = movie
@@ -152,6 +179,14 @@ export const DetailModal: React.FC<DetailModalProps> = ({
           <p className="text-xs text-zinc-400 line-clamp-2 leading-relaxed">{ep.overview}</p>
           <div className="flex items-center gap-2 text-xs text-zinc-500 tabular-nums">
             {ep.runtimeMinutes && <span>{ep.runtimeMinutes} min</span>}
+            {ep.subtitleLanguages && ep.subtitleLanguages.length > 0 && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="text-zinc-300">
+                  Subtitles: {ep.subtitleLanguages.map((c) => getLanguageLabel(c)).join(', ')}
+                </span>
+              </>
+            )}
             {pct > 0 && !epProg?.completed && (
               <>
                 <span aria-hidden="true">·</span>
@@ -278,6 +313,8 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                     <span>{series.seasons.length} Season{series.seasons.length === 1 ? '' : 's'}</span>
                   </>
                 )}
+                <span aria-hidden="true">·</span>
+                <span className="text-zinc-200">{getLanguageLabel(languageCode)}</span>
                 {rating && (
                   <>
                     <span aria-hidden="true">·</span>
@@ -291,6 +328,13 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                   </>
                 )}
               </div>
+
+              {movieSubtitleLabels.length > 0 && (
+                <p className="inline-flex items-center gap-1.5 text-xs text-zinc-300">
+                  <Subtitles className="h-3.5 w-3.5 text-rose-400 shrink-0" aria-hidden="true" />
+                  <span>Subtitles: {movieSubtitleLabels.join(', ')}</span>
+                </p>
+              )}
 
               <p className="text-sm text-zinc-300 leading-relaxed max-w-2xl">{overview}</p>
 

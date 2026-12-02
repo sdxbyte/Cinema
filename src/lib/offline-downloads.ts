@@ -1,6 +1,7 @@
 import { openDB, type IDBPDatabase } from 'idb';
 import { getNativeMedia3Bridge } from '../../packages/playback/src/native-bridge.ts';
 import type { DownloadStatus, MediaFormat } from '../../packages/shared/src/types.ts';
+import { srtToVtt } from '../../services/metadata/src/language-utils.ts';
 
 export interface OfflineDownloadEntry {
   assetId: string;
@@ -547,10 +548,11 @@ export async function startOfflineDownload(params: {
       try {
         const subResp = await fetch(sub.url);
         if (subResp.ok) {
+          const rawSub = await subResp.text();
           cachedSubtitles.push({
             languageCode: sub.languageCode,
             label: sub.label,
-            vttText: await subResp.text(),
+            vttText: /^WEBVTT/i.test(rawSub.trim()) ? rawSub : srtToVtt(rawSub),
           });
         }
       } catch {

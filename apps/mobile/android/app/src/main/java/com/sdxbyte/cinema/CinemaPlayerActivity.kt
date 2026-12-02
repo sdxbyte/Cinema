@@ -20,6 +20,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaSession
 import androidx.media3.ui.PlayerView
+import org.json.JSONArray
 
 @OptIn(UnstableApi::class)
 class CinemaPlayerActivity : AppCompatActivity() {
@@ -63,10 +64,40 @@ class CinemaPlayerActivity : AppCompatActivity() {
             else -> MimeTypes.VIDEO_MP4
         }
 
-        val mediaItem = MediaItem.Builder()
+        val mediaItemBuilder = MediaItem.Builder()
             .setUri(Uri.parse(streamUrl))
             .setMimeType(mimeType)
-            .build()
+
+        val subsRaw = intent.getStringExtra(EXTRA_SUBTITLES_JSON)
+        if (!subsRaw.isNullOrBlank()) {
+            try {
+                val subsArray = JSONArray(subsRaw)
+                val configs = mutableListOf<MediaItem.SubtitleConfiguration>()
+                for (i in 0 until subsArray.length()) {
+                    val obj = subsArray.optJSONObject(i) ?: continue
+                    val subUrl = obj.optString("url")
+                    if (subUrl.isBlank()) continue
+                    val lang = obj.optString("languageCode", "en")
+                    val label = obj.optString("label", lang)
+                    val isSrt = subUrl.lowercase().contains(".srt")
+                    val subMime = if (isSrt) MimeTypes.APPLICATION_SUBRIP else MimeTypes.TEXT_VTT
+                    configs.add(
+                        MediaItem.SubtitleConfiguration.Builder(Uri.parse(subUrl))
+                            .setMimeType(subMime)
+                            .setLanguage(lang)
+                            .setLabel(label)
+                            .setSelectionFlags(if (i == 0) C.SELECTION_FLAG_DEFAULT else 0)
+                            .build()
+                    )
+                }
+                if (configs.isNotEmpty()) {
+                    mediaItemBuilder.setSubtitleConfigurations(configs)
+                }
+            } catch (_: Exception) {
+            }
+        }
+
+        val mediaItem = mediaItemBuilder.build()
 
         exoPlayer.setMediaItem(mediaItem)
         if (startMs > 0) exoPlayer.seekTo(startMs)
@@ -123,6 +154,7 @@ class CinemaPlayerActivity : AppCompatActivity() {
         const val EXTRA_STREAM_URL = "streamUrl"
         const val EXTRA_FORMAT = "format"
         const val EXTRA_START_SECONDS = "startSeconds"
+        const val EXTRA_SUBTITLES_JSON = "subtitlesJson"
         const val RESULT_POSITION_SECONDS = "lastPositionSeconds"
         const val RESULT_COMPLETED = "completed"
     }

@@ -14,6 +14,7 @@ import { isSupabaseConfigured } from '../packages/database/src/supabase-adapter.
 import type { AuthorizedPlaybackPayload, UserProfile } from '../packages/shared/src/types.ts';
 import { selectAuthorizedSource } from '../services/ingestion/src/validator.ts';
 import { searchFreePublicDomainMovies, searchFreeTvMetadata } from '../services/metadata/src/free-sources.ts';
+import { srtToVtt } from '../services/metadata/src/language-utils.ts';
 import { syncScrapedCatalog } from '../services/metadata/src/multi-scraper.ts';
 import { isTmdbConfigured, searchTmdbMetadata } from '../services/metadata/src/tmdb.ts';
 
@@ -391,9 +392,10 @@ export function createCinemaApp(db: CinemaDatabase) {
 
   app.post('/api/catalog/scrape', scrapeRateLimit, async (req, res) => {
     const q = typeof req.body?.query === 'string' ? req.body.query.trim() : undefined;
+    const language = typeof req.body?.language === 'string' ? req.body.language.trim() : undefined;
     const page = typeof req.body?.page === 'number' && Number.isFinite(req.body.page) ? Math.max(1, Math.round(req.body.page)) : 1;
     try {
-      const summary = await syncScrapedCatalog(db, q || undefined, 6, page);
+      const summary = await syncScrapedCatalog(db, q || undefined, 6, page, language || undefined);
       res.json({ ok: true, page, ...summary });
     } catch (err) {
       res.status(502).json({
@@ -418,10 +420,10 @@ export function createCinemaApp(db: CinemaDatabase) {
         ? req.query.sort
         : 'relevance';
 
-    // Trigger live multi-site scraping for search queries outside test mode
-    if (q.trim().length >= 2 && process.env.NODE_ENV !== 'test' && !process.env.VITEST) {
+    // Trigger live multi-site scraping for search or language filter queries outside test mode
+    if ((q.trim().length >= 2 || language) && process.env.NODE_ENV !== 'test' && !process.env.VITEST) {
       await Promise.race([
-        syncScrapedCatalog(db, q.trim(), 3),
+        syncScrapedCatalog(db, q.trim() || undefined, 4, 1, language),
         new Promise((resolve) => setTimeout(resolve, 4000)),
       ]).catch(() => {});
     }
@@ -540,7 +542,7 @@ export function createCinemaApp(db: CinemaDatabase) {
       isDefault: sub.isDefault,
       url: sub.urlOrKey.startsWith('local://fixtures/media/')
         ? `/api/subtitles/${encodeURIComponent(sub.id)}?token=${encodeURIComponent(token)}`
-        : sub.urlOrKey,
+        : `/api/subtitles/proxy?url=${encodeURIComponent(sub.urlOrKey)}`,
     }));
 
     const payload: AuthorizedPlaybackPayload = {
@@ -623,6 +625,45 @@ export function createCinemaApp(db: CinemaDatabase) {
       'Cache-Control': 'private, no-store',
     });
     return fs.createReadStream(filePath).pipe(res);
+  });
+
+  app.get('/api/subtitles/proxy', async (req, res) => {
+    const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+    if (!rawUrl || !isValidMediaOrAssetRef(rawUrl)) {
+      return res.status(400).json({ error: 'Invalid subtitle URL.' });
+    }
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL(rawUrl);
+    } catch {
+      return res.status(400).json({ error: 'Malformed subtitle URL.' });
+    }
+    const host = parsedUrl.hostname.toLowerCase();
+    const isAllowedSubtitleHost =
+      parsedUrl.protocol === 'https:' &&
+      (host === 'archive.org' || host.endsWith('.archive.org') || host === 'commons.wikimedia.org' || host === 'upload.wikimedia.org');
+    if (!isAllowedSubtitleHost) {
+      return res.status(403).json({ error: 'Subtitle host not in allowlist.' });
+    }
+    try {
+      const upstream = await fetch(parsedUrl.toString(), {
+        headers: { 'User-Agent': 'Mozilla/5.0 (compatible; CINEMA-Subtitles/1.0)' },
+        signal: AbortSignal.timeout(5000),
+      });
+      if (!upstream.ok) {
+        return res.status(502).json({ error: 'Subtitle upstream unavailable.' });
+      }
+      const text = await upstream.text();
+      if (text.length > 2_000_000) {
+        return res.status(413).json({ error: 'Subtitle file too large.' });
+      }
+      const vtt = parsedUrl.pathname.toLowerCase().endsWith('.vtt') && /^WEBVTT/i.test(text.trim()) ? text : srtToVtt(text);
+      res.setHeader('Content-Type', 'text/vtt; charset=utf-8');
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      return res.send(vtt);
+    } catch {
+      return res.status(502).json({ error: 'Failed to load subtitle track.' });
+    }
   });
 
   app.get('/api/subtitles/:subtitleId', (req, res) => {

@@ -1,8 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import { Search as SearchIcon } from 'lucide-react';
 import type { MovieItem, SeriesItem } from '../../packages/shared/src/types.ts';
+import { getLanguageLabel } from '../../services/metadata/src/language-utils.ts';
 import { cinemaApi } from '../lib/api.ts';
 import { MediaPosterCard } from './MediaPosterCard.tsx';
+
+const SEARCH_LANGUAGE_CODES = ['en', 'hi', 'es', 'fr', 'de', 'it', 'ja', 'ko', 'zh', 'pt', 'ru', 'ar', 'tr', 'sv'];
 
 interface SearchViewProps {
   offlineContentKeys: Set<string>;
@@ -60,7 +63,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
               type="search"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search any movie, series, or topic across sites..."
+              placeholder="Search any movie or series across languages..."
               aria-label="Search movies and series"
               className="w-full rounded-lg border border-white/10 bg-[#111319] pl-10 pr-4 py-2.5 text-sm text-white placeholder:text-zinc-500 focus:border-rose-500 focus:outline-none"
             />
@@ -90,12 +93,11 @@ export const SearchView: React.FC<SearchViewProps> = ({
             >
               <option value="all">All Genres</option>
               <option value="Sci-Fi">Sci-Fi</option>
-              <option value="Fantasy">Fantasy</option>
-              <option value="Documentary">Documentary</option>
               <option value="Thriller">Thriller</option>
               <option value="Animation">Animation</option>
+              <option value="Comedy">Comedy</option>
+              <option value="Documentary">Documentary</option>
               <option value="Drama">Drama</option>
-              <option value="Classic TV">Classic TV</option>
             </select>
 
             <input
@@ -116,9 +118,11 @@ export const SearchView: React.FC<SearchViewProps> = ({
               className="rounded-lg border border-white/10 bg-[#111319] px-3 py-2 text-xs text-white"
             >
               <option value="all">All Languages</option>
-              <option value="en">English (en)</option>
-              <option value="es">Spanish (es)</option>
-              <option value="fr">French (fr)</option>
+              {SEARCH_LANGUAGE_CODES.map((code) => (
+                <option key={code} value={code}>
+                  {getLanguageLabel(code)}
+                </option>
+              ))}
             </select>
 
             <select
@@ -149,23 +153,26 @@ export const SearchView: React.FC<SearchViewProps> = ({
         </div>
       ) : (
         <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-5">
-          {movies.map((m) => (
-            <MediaPosterCard
-              key={m.id}
-              title={m.title}
-              subtitle={`${m.releaseYear || 'Archive'} · Movie`}
-              posterUrl={m.posterUrl}
-              playable={m.availability.playable}
-              isOfflineCached={offlineContentKeys.has(`movie:${m.id}`)}
-              isTestFixture={m.isTestFixture}
-              onSelect={() => onSelectMovie(m)}
-            />
-          ))}
+          {movies.map((m) => {
+            const subHint = m.subtitleLanguages && m.subtitleLanguages.length > 0 ? ' · Subtitles' : '';
+            return (
+              <MediaPosterCard
+                key={m.id}
+                title={m.title}
+                subtitle={`${m.releaseYear || 'Cinema'} · ${getLanguageLabel(m.language)}${subHint}`}
+                posterUrl={m.posterUrl}
+                playable={m.availability.playable}
+                isOfflineCached={offlineContentKeys.has(`movie:${m.id}`)}
+                isTestFixture={m.isTestFixture}
+                onSelect={() => onSelectMovie(m)}
+              />
+            );
+          })}
           {series.map((s) => (
             <MediaPosterCard
               key={s.id}
               title={s.title}
-              subtitle={`${s.firstAirYear || 'Archive'} · Series`}
+              subtitle={`${s.firstAirYear || 'Series'} · ${getLanguageLabel(s.language)} · Series`}
               posterUrl={s.posterUrl}
               playable={s.seasons.some((sea) => sea.episodes.some((ep) => ep.availability.playable))}
               isOfflineCached={false}

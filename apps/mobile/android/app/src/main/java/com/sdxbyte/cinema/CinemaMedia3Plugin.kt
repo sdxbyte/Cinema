@@ -28,10 +28,12 @@ class CinemaMedia3Plugin : Plugin() {
             call.reject("streamUrl is required")
             return
         }
+        val subsJson = call.getArray("subtitles")?.toString() ?: "[]"
         val intent = Intent(context, CinemaPlayerActivity::class.java).apply {
             putExtra(CinemaPlayerActivity.EXTRA_STREAM_URL, streamUrl)
             putExtra(CinemaPlayerActivity.EXTRA_FORMAT, call.getString("format") ?: "mp4")
             putExtra(CinemaPlayerActivity.EXTRA_START_SECONDS, call.getDouble("startPositionSeconds") ?: 0.0)
+            putExtra(CinemaPlayerActivity.EXTRA_SUBTITLES_JSON, subsJson)
         }
         startActivityForResult(call, intent, "handlePlaybackResult")
     }

@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import type { MediaFormat, UserPreferences } from '../../packages/shared/src/types.ts';
+import { srtToVtt } from '../../services/metadata/src/language-utils.ts';
 import { cinemaApi } from '../lib/api.ts';
 
 export interface PlayerSessionInput {
@@ -40,6 +41,7 @@ interface VideoPlayerModalProps {
   onClose: () => void;
   onProgressSynced?: () => void;
   onPlayNextEpisode?: (episodeId: string) => void;
+  onSubtitleLanguageChange?: (languageCode: string) => void;
 }
 
 const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2];
@@ -60,19 +62,27 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   onClose,
   onProgressSynced,
   onPlayNextEpisode,
+  onSubtitleLanguageChange,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const hlsRef = useRef<Hls | null>(null);
+
+  const pickInitialSubtitle = useCallback(() => {
+    if (session.subtitles.length === 0) return 'off';
+    if (preferences.subtitleLanguage === 'off') return 'off';
+    const prefMatch = session.subtitles.find((s) => s.languageCode === preferences.subtitleLanguage);
+    if (prefMatch) return prefMatch.languageCode;
+    return session.subtitles.find((s) => s.isDefault)?.languageCode || session.subtitles[0]?.languageCode || 'off';
+  }, [session.subtitles, preferences.subtitleLanguage]);
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
   const [currentTime, setCurrentTime] = useState(session.startPositionSeconds || 0);
   const [duration, setDuration] = useState(0);
   const [playbackRate, setPlaybackRate] = useState(1);
-  const [activeSubtitle, setActiveSubtitle] = useState<string>(
-    preferences.subtitleLanguage || session.subtitles.find((s) => s.isDefault)?.languageCode || 'off',
-  );
+  const [activeSubtitle, setActiveSubtitle] = useState<string>(pickInitialSubtitle);
+  const [resolvedSubtitles, setResolvedSubtitles] = useState(session.subtitles);
   const [hlsLevels, setHlsLevels] = useState<Array<{ index: number; label: string }>>([]);
   const [selectedHlsLevel, setSelectedHlsLevel] = useState<number>(-1);
   const [audioTracks, setAudioTracks] = useState<Array<{ index: number; label: string }>>([]);
@@ -179,8 +189,40 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     };
   }, [session.streamUrl, session.format, session.startPositionSeconds, retryCount, useCors]);
 
-  // Apply subtitle textTracks selection
+  // Convert direct .srt subtitle URLs to browser-native WebVTT blob URLs when needed (e.g. standalone APK)
   useEffect(() => {
+    setActiveSubtitle(pickInitialSubtitle());
+    let active = true;
+    const createdBlobUrls: string[] = [];
+
+    Promise.all(
+      session.subtitles.map(async (sub) => {
+        if (sub.url.startsWith('blob:') || sub.url.includes('/api/subtitles/proxy')) {
+          return sub;
+        }
+        try {
+          const resp = await fetch(sub.url);
+          if (!resp.ok) return sub;
+          const raw = await resp.text();
+          const vtt = srtToVtt(raw);
+          const blobUrl = URL.createObjectURL(new Blob([vtt], { type: 'text/vtt' }));
+          createdBlobUrls.push(blobUrl);
+          return { ...sub, url: blobUrl };
+        } catch {
+          return sub;
+        }
+      }),
+    ).then((updated) => {
+      if (active) setResolvedSubtitles(updated);
+    });
+
+    return () => {
+      active = false;
+      for (const u of createdBlobUrls) URL.revokeObjectURL(u);
+    };
+  }, [session.contentId, session.subtitles, pickInitialSubtitle]);
+
+  const syncTextTracks = useCallback(() => {
     const vid = videoRef.current;
     if (!vid) return;
     const tracks = vid.textTracks;
@@ -188,7 +230,12 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
       const track = tracks[i];
       track.mode = track.language === activeSubtitle ? 'showing' : 'disabled';
     }
-  }, [activeSubtitle, session.subtitles]);
+  }, [activeSubtitle]);
+
+  // Apply subtitle textTracks selection
+  useEffect(() => {
+    syncTextTracks();
+  }, [syncTextTracks, resolvedSubtitles]);
 
   // Periodic sync + background visibilitychange + unmount save
   useEffect(() => {
@@ -334,6 +381,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
               vid.currentTime = session.startPositionSeconds;
             }
             vid.playbackRate = playbackRate;
+            syncTextTracks();
             vid.play().catch(() => {});
           }}
           onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
@@ -361,9 +409,9 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
             setError('Unable to play this media stream. Verify connectivity or retry.');
           }}
         >
-          {session.subtitles.map((sub) => (
+          {resolvedSubtitles.map((sub) => (
             <track
-              key={sub.languageCode}
+              key={`${sub.languageCode}:${sub.url}`}
               kind="subtitles"
               srcLang={sub.languageCode}
               label={sub.label}
@@ -544,17 +592,21 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
             </select>
 
             {/* Subtitles Selector (only shown when subtitle tracks exist) */}
-            {session.subtitles.length > 0 && (
+            {resolvedSubtitles.length > 0 && (
               <label className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-[#111319] px-2.5 py-1.5 text-xs">
                 <Subtitles className="h-3.5 w-3.5 text-zinc-400" aria-hidden="true" />
                 <select
                   aria-label="Subtitles"
                   value={activeSubtitle}
-                  onChange={(e) => setActiveSubtitle(e.target.value)}
+                  onChange={(e) => {
+                    const nextLang = e.target.value;
+                    setActiveSubtitle(nextLang);
+                    onSubtitleLanguageChange?.(nextLang);
+                  }}
                   className="bg-transparent text-xs text-white focus:outline-none"
                 >
                   <option value="off">Subtitles: Off</option>
-                  {session.subtitles.map((sub) => (
+                  {resolvedSubtitles.map((sub) => (
                     <option key={sub.languageCode} value={sub.languageCode}>
                       {sub.label}
                     </option>

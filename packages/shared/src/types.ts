@@ -113,6 +113,7 @@ export interface MovieItem {
     qualities: string[];
     maxFileSizeBytes: number;
   };
+  subtitleLanguages?: string[];
 }
 
 export interface EpisodeItem {
@@ -135,6 +136,7 @@ export interface EpisodeItem {
     qualities: string[];
     maxFileSizeBytes: number;
   };
+  subtitleLanguages?: string[];
 }
 
 export interface SeasonItem {
