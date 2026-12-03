@@ -9,9 +9,14 @@ test('CINEMA Netflix E2E: billboard, swimlanes, My List, search, offline playbac
   context,
 }) => {
   const errors: string[] = [];
+  let offlineSimulated = false;
   page.on('pageerror', (e) => errors.push(e.message));
   page.on('console', (msg) => {
-    if (msg.type() === 'error') errors.push(msg.text());
+    if (msg.type() === 'error') {
+      const text = msg.text();
+      if (offlineSimulated && text.includes('ERR_INTERNET_DISCONNECTED')) return;
+      errors.push(text);
+    }
   });
 
   // Intercept external video network requests during offline download test for deterministic CI execution
@@ -84,6 +89,7 @@ test('CINEMA Netflix E2E: billboard, swimlanes, My List, search, offline playbac
   await expect(page.getByRole('button', { name: 'Play Offline' }).first()).toBeVisible({ timeout: 15000 });
   await expect(page.getByRole('button', { name: 'Save File' }).first()).toBeVisible();
 
+  offlineSimulated = true;
   await context.setOffline(true);
   await expect(page.getByText(/Offline Mode/i)).toBeVisible({ timeout: 5000 });
 
@@ -93,8 +99,23 @@ test('CINEMA Netflix E2E: billboard, swimlanes, My List, search, offline playbac
   const src = await video.getAttribute('src');
   expect(src).toMatch(/^blob:/);
 
+  // Verify 200% Netflix Player HUD: Audio & Subtitles modal + Playback Speed popover
+  await page.getByRole('button', { name: 'Audio & Subtitles' }).click();
+  const audioSubDialog = page.getByRole('dialog', { name: 'Audio and Subtitles settings' });
+  await expect(audioSubDialog).toBeVisible();
+  await expect(audioSubDialog.getByText('Audio', { exact: true })).toBeVisible();
+  await expect(audioSubDialog.getByText('Subtitles', { exact: true })).toBeVisible();
+  await audioSubDialog.getByRole('button', { name: 'Close Audio and Subtitles' }).click();
+
+  await page.getByRole('button', { name: 'Playback speed' }).click();
+  await expect(page.getByRole('dialog', { name: 'Playback Speed' })).toBeVisible();
+  await page.getByRole('button', { name: '1.25x' }).click();
+  await expect(page.getByRole('button', { name: 'Playback speed' })).toContainText('1.25x');
+
   await page.getByRole('button', { name: 'Close player' }).click();
   await context.setOffline(false);
+  await page.waitForFunction(() => navigator.onLine);
+  offlineSimulated = false;
 
   // 5. Share a recommendation note directly WITHOUT signing in
   await page.getByRole('button', { name: 'Home', exact: true }).first().click();

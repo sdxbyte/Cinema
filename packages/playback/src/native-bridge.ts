@@ -4,11 +4,25 @@ export interface NativeMediaPlayOptions {
   contentType: 'movie' | 'episode';
   contentId: string;
   title: string;
+  subtitleText?: string;
   streamUrl: string;
   format: string;
+  qualityLabel?: string;
+  audioLanguage?: string;
+  preferredSubtitleLanguage?: string;
+  preferredSubtitleSize?: 'small' | 'medium' | 'large';
   startPositionSeconds: number;
-  subtitles: Array<{ languageCode: string; label: string; url: string }>;
+  subtitles: Array<{ languageCode: string; label: string; url: string; isDefault?: boolean }>;
   offlineLocalUri?: string;
+  nextEpisode?: { id: string; title: string } | null;
+  episodes?: Array<{
+    id: string;
+    seasonNumber: number;
+    episodeNumber: number;
+    title: string;
+    runtimeMinutes?: number | null;
+    streamUrl?: string;
+  }>;
 }
 
 export interface NativeDownloadRequest {
@@ -23,7 +37,9 @@ export interface NativeDownloadRequest {
 }
 
 export interface CinemaMedia3Plugin {
-  playMedia(options: NativeMediaPlayOptions): Promise<{ lastPositionSeconds: number; completed: boolean }>;
+  playMedia(
+    options: NativeMediaPlayOptions,
+  ): Promise<{ lastPositionSeconds: number; completed: boolean; selectedEpisodeId?: string }>;
   enqueueDownload(options: NativeDownloadRequest): Promise<{ queued: boolean }>;
   pauseDownload(options: { assetId: string }): Promise<void>;
   resumeDownload(options: { assetId: string }): Promise<void>;

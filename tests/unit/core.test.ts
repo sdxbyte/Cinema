@@ -24,6 +24,7 @@ import {
   isLowQualityThumbnailUrl,
   upgradeArtworkUrl,
 } from '../../services/metadata/src/hd-artwork.ts';
+import { findActiveCues, parseVttCues } from '../../src/lib/subtitle-cues.ts';
 import type { MediaSource, SourceAdapterConfig } from '../../packages/shared/src/types.ts';
 
 describe('Auth & Media Cryptography', () => {
@@ -294,5 +295,24 @@ describe('HD Artwork Resolver & Quality Guards', () => {
     );
     expect(extracted.coverUrl).toBe('https://archive.org/download/sample-id/cover-poster-hd.jpg');
     expect(extracted.frameBackdropUrl).toBe('https://archive.org/download/sample-id/film.thumbs/movie_000240.jpg');
+  });
+
+  it('parses SRT/WebVTT subtitle cues safely and matches active playback timestamps', () => {
+    const rawSrt = [
+      '1',
+      '00:00:02,500 --> 00:00:05,200',
+      '<i>First spoken line</i>',
+      '',
+      '2',
+      '00:00:06,000 --> 00:00:09,000',
+      'Second spoken line',
+    ].join('\n');
+
+    const cues = parseVttCues(rawSrt);
+    expect(cues).toHaveLength(2);
+    expect(cues[0]).toEqual({ start: 2.5, end: 5.2, text: 'First spoken line' });
+    expect(findActiveCues(cues, 1.0)).toEqual([]);
+    expect(findActiveCues(cues, 3.0)).toEqual(['First spoken line']);
+    expect(findActiveCues(cues, 7.5)).toEqual(['Second spoken line']);
   });
 });

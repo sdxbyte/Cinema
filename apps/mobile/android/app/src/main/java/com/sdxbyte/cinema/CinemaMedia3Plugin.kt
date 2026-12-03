@@ -1,6 +1,5 @@
 package com.sdxbyte.cinema
 
-import android.app.Activity
 import android.content.Intent
 import android.os.StatFs
 import androidx.activity.result.ActivityResult
@@ -29,11 +28,27 @@ class CinemaMedia3Plugin : Plugin() {
             return
         }
         val subsJson = call.getArray("subtitles")?.toString() ?: "[]"
+        val episodesJson = call.getArray("episodes")?.toString() ?: "[]"
+        val nextEpObj = call.getObject("nextEpisode")
+
         val intent = Intent(context, CinemaPlayerActivity::class.java).apply {
+            putExtra(CinemaPlayerActivity.EXTRA_CONTENT_TYPE, call.getString("contentType") ?: "movie")
+            putExtra(CinemaPlayerActivity.EXTRA_CONTENT_ID, call.getString("contentId") ?: "")
+            putExtra(CinemaPlayerActivity.EXTRA_TITLE, call.getString("title") ?: "CINEMA")
+            putExtra(CinemaPlayerActivity.EXTRA_SUBTITLE_TEXT, call.getString("subtitleText") ?: "")
             putExtra(CinemaPlayerActivity.EXTRA_STREAM_URL, streamUrl)
             putExtra(CinemaPlayerActivity.EXTRA_FORMAT, call.getString("format") ?: "mp4")
+            putExtra(CinemaPlayerActivity.EXTRA_QUALITY_LABEL, call.getString("qualityLabel") ?: "HD")
+            putExtra(CinemaPlayerActivity.EXTRA_AUDIO_LANGUAGE, call.getString("audioLanguage") ?: "en")
+            putExtra(CinemaPlayerActivity.EXTRA_PREFERRED_SUB_LANG, call.getString("preferredSubtitleLanguage") ?: "en")
+            putExtra(CinemaPlayerActivity.EXTRA_PREFERRED_SUB_SIZE, call.getString("preferredSubtitleSize") ?: "medium")
             putExtra(CinemaPlayerActivity.EXTRA_START_SECONDS, call.getDouble("startPositionSeconds") ?: 0.0)
             putExtra(CinemaPlayerActivity.EXTRA_SUBTITLES_JSON, subsJson)
+            putExtra(CinemaPlayerActivity.EXTRA_EPISODES_JSON, episodesJson)
+            if (nextEpObj != null) {
+                putExtra(CinemaPlayerActivity.EXTRA_NEXT_EPISODE_ID, nextEpObj.getString("id") ?: "")
+                putExtra(CinemaPlayerActivity.EXTRA_NEXT_EPISODE_TITLE, nextEpObj.getString("title") ?: "")
+            }
         }
         startActivityForResult(call, intent, "handlePlaybackResult")
     }
@@ -45,6 +60,10 @@ class CinemaMedia3Plugin : Plugin() {
         val ret = JSObject().apply {
             put("lastPositionSeconds", data?.getDoubleExtra(CinemaPlayerActivity.RESULT_POSITION_SECONDS, 0.0) ?: 0.0)
             put("completed", data?.getBooleanExtra(CinemaPlayerActivity.RESULT_COMPLETED, false) ?: false)
+            val nextEpId = data?.getStringExtra(CinemaPlayerActivity.RESULT_SELECTED_EPISODE_ID)
+            if (!nextEpId.isNullOrBlank()) {
+                put("selectedEpisodeId", nextEpId)
+            }
         }
         call.resolve(ret)
     }

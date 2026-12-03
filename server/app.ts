@@ -655,7 +655,12 @@ export function createCinemaApp(db: CinemaDatabase) {
     const host = parsedUrl.hostname.toLowerCase();
     const isAllowedSubtitleHost =
       parsedUrl.protocol === 'https:' &&
-      (host === 'archive.org' || host.endsWith('.archive.org') || host === 'commons.wikimedia.org' || host === 'upload.wikimedia.org');
+      (host === 'archive.org' ||
+        host.endsWith('.archive.org') ||
+        host === 'commons.wikimedia.org' ||
+        host === 'upload.wikimedia.org' ||
+        host === 'cinemata.org' ||
+        host.endsWith('.cinemata.org'));
     if (!isAllowedSubtitleHost) {
       return res.status(403).json({ error: 'Subtitle host not in allowlist.' });
     }

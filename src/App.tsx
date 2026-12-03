@@ -75,11 +75,31 @@ function readSavedSubtitleLang(): string {
   }
 }
 
+function readSavedSubtitleSize(): 'small' | 'medium' | 'large' {
+  try {
+    const val = window.localStorage.getItem('cinema_subtitle_size_v1');
+    if (val === 'small' || val === 'medium' || val === 'large') return val;
+  } catch {
+    // Ignore storage error
+  }
+  return 'medium';
+}
+
+function readSavedAudioLang(): string {
+  try {
+    return window.localStorage.getItem('cinema_audio_lang_v1') || 'en';
+  } catch {
+    return 'en';
+  }
+}
+
 export default function App() {
   const isOnline = useOnlineStatus();
   const [preferences, setPreferences] = useState<UserPreferences>(() => ({
     ...DEFAULT_PREFS,
     subtitleLanguage: typeof window !== 'undefined' ? readSavedSubtitleLang() : 'en',
+    subtitleSize: typeof window !== 'undefined' ? readSavedSubtitleSize() : 'medium',
+    audioLanguage: typeof window !== 'undefined' ? readSavedAudioLang() : 'en',
   }));
   const [activeTab, setActiveTab] = useState<MainTab>('home');
   const [selectedLanguage, setSelectedLanguage] = useState<string>('all');
@@ -251,11 +271,19 @@ export default function App() {
 
     let title = 'CINEMA Playback';
     let subtitleText: string | undefined;
+    let backdropUrl: string | null | undefined;
+    let audioLanguage = 'en';
+    let qualityLabel: string | undefined;
+    let seriesContext: PlayerSessionInput['seriesContext'] = null;
+
     if (contentType === 'movie') {
       const m = feed?.movies.find((mov) => mov.id === contentId);
       if (m) {
         title = m.title;
         subtitleText = m.releaseYear ? String(m.releaseYear) : undefined;
+        backdropUrl = m.backdropUrl || m.posterUrl;
+        audioLanguage = m.language || 'en';
+        qualityLabel = m.availability.qualities[0];
       }
     } else {
       for (const s of feed?.series || []) {
@@ -263,10 +291,31 @@ export default function App() {
         if (ep) {
           title = s.title;
           subtitleText = `S${ep.seasonNumber}E${ep.episodeNumber} · ${ep.title}`;
+          backdropUrl = ep.stillUrl || s.backdropUrl || s.posterUrl;
+          audioLanguage = s.language || 'en';
+          qualityLabel = ep.availability.qualities[0];
+          seriesContext = {
+            seriesId: s.id,
+            seriesTitle: s.title,
+            seasons: s.seasons,
+          };
           break;
         }
       }
     }
+
+    const nextEp = contentType === 'episode' ? findNextEpisode(contentId) : null;
+    const flatSeriesEpisodes = seriesContext
+      ? seriesContext.seasons.flatMap((sea) =>
+          sea.episodes.map((ep) => ({
+            id: ep.id,
+            seasonNumber: ep.seasonNumber,
+            episodeNumber: ep.episodeNumber,
+            title: ep.title,
+            runtimeMinutes: ep.runtimeMinutes,
+          })),
+        )
+      : undefined;
 
     if (!isOnline) {
       const offline = await getOfflinePlayableByContent(contentType, contentId);
@@ -277,11 +326,18 @@ export default function App() {
             contentType,
             contentId,
             title,
+            subtitleText,
             streamUrl: offline.nativeLocalUri,
             offlineLocalUri: offline.nativeLocalUri,
             format: offline.format,
+            qualityLabel,
+            audioLanguage,
+            preferredSubtitleLanguage: preferences.subtitleLanguage,
+            preferredSubtitleSize: preferences.subtitleSize,
             startPositionSeconds,
             subtitles: offline.subtitles,
+            nextEpisode: nextEp,
+            episodes: flatSeriesEpisodes,
           });
           await cinemaApi.syncProgress({
             contentType,
@@ -292,6 +348,9 @@ export default function App() {
             lastPlaybackAt: new Date().toISOString(),
           });
           await loadFeed();
+          if (res.selectedEpisodeId) {
+            await handlePlay('episode', res.selectedEpisodeId, false);
+          }
           return;
         }
         setPlayerSession({
@@ -299,12 +358,17 @@ export default function App() {
           contentId,
           title,
           subtitleText,
+          backdropUrl,
           streamUrl: offline.objectUrl,
           format: offline.format,
+          qualityLabel,
+          audioLanguage,
+          audioTracks: [audioLanguage],
           startPositionSeconds,
           subtitles: offline.subtitles,
           isOfflinePlayback: true,
-          nextEpisode: contentType === 'episode' ? findNextEpisode(contentId) : null,
+          nextEpisode: nextEp,
+          seriesContext,
         });
         return;
       }
@@ -326,10 +390,17 @@ export default function App() {
           contentType,
           contentId,
           title,
+          subtitleText,
           streamUrl: auth.streamUrl,
           format: auth.format,
+          qualityLabel: auth.qualityLabel || qualityLabel,
+          audioLanguage: auth.audioTracks[0] || audioLanguage,
+          preferredSubtitleLanguage: preferences.subtitleLanguage,
+          preferredSubtitleSize: preferences.subtitleSize,
           startPositionSeconds,
           subtitles: auth.subtitles,
+          nextEpisode: nextEp,
+          episodes: flatSeriesEpisodes,
         });
         await cinemaApi.syncProgress({
           contentType,
@@ -340,6 +411,9 @@ export default function App() {
           lastPlaybackAt: new Date().toISOString(),
         });
         await loadFeed();
+        if (res.selectedEpisodeId) {
+          await handlePlay('episode', res.selectedEpisodeId, true);
+        }
         return;
       }
 
@@ -348,12 +422,17 @@ export default function App() {
         contentId,
         title,
         subtitleText,
+        backdropUrl,
         streamUrl: auth.streamUrl,
         format: auth.format,
+        qualityLabel: auth.qualityLabel || qualityLabel,
+        audioLanguage: auth.audioTracks[0] || audioLanguage,
+        audioTracks: auth.audioTracks.length > 0 ? auth.audioTracks : [audioLanguage],
         startPositionSeconds,
         subtitles: auth.subtitles,
         attributionText: auth.attributionText,
-        nextEpisode: contentType === 'episode' ? findNextEpisode(contentId) : null,
+        nextEpisode: nextEp,
+        seriesContext,
       });
     } catch (err) {
       setBannerNotice(err instanceof Error ? err.message : 'Unable to start playback.');
@@ -374,6 +453,28 @@ export default function App() {
     const existingProg = progressMap.get(`${contentType}:${contentId}`);
     const startPositionSeconds = existingProg && !existingProg.completed ? existingProg.positionSeconds : 0;
 
+    let audioLanguage = 'en';
+    let backdropUrl: string | null | undefined;
+    let seriesContext: PlayerSessionInput['seriesContext'] = null;
+    if (contentType === 'movie') {
+      const m = feed?.movies.find((mov) => mov.id === contentId);
+      if (m) {
+        audioLanguage = m.language || 'en';
+        backdropUrl = m.backdropUrl || m.posterUrl;
+      }
+    } else {
+      for (const s of feed?.series || []) {
+        const ep = s.seasons.flatMap((sea) => sea.episodes).find((e) => e.id === contentId);
+        if (ep) {
+          audioLanguage = s.language || 'en';
+          backdropUrl = ep.stillUrl || s.backdropUrl || s.posterUrl;
+          seriesContext = { seriesId: s.id, seriesTitle: s.title, seasons: s.seasons };
+          break;
+        }
+      }
+    }
+
+    const nextEp = contentType === 'episode' ? findNextEpisode(contentId) : null;
     const nativeBridge = getNativeMedia3Bridge();
     if (nativeBridge && media.nativeLocalUri) {
       const res = await nativeBridge.playMedia({
@@ -383,8 +484,12 @@ export default function App() {
         streamUrl: media.nativeLocalUri,
         offlineLocalUri: media.nativeLocalUri,
         format: media.format,
+        audioLanguage,
+        preferredSubtitleLanguage: preferences.subtitleLanguage,
+        preferredSubtitleSize: preferences.subtitleSize,
         startPositionSeconds,
         subtitles: media.subtitles,
+        nextEpisode: nextEp,
       });
       await cinemaApi.syncProgress({
         contentType,
@@ -395,6 +500,9 @@ export default function App() {
         lastPlaybackAt: new Date().toISOString(),
       });
       await loadFeed();
+      if (res.selectedEpisodeId) {
+        await handlePlay('episode', res.selectedEpisodeId, false);
+      }
       return;
     }
 
@@ -402,12 +510,16 @@ export default function App() {
       contentType,
       contentId,
       title,
+      backdropUrl,
       streamUrl: media.objectUrl,
       format: media.format,
+      audioLanguage,
+      audioTracks: [audioLanguage],
       startPositionSeconds,
       subtitles: media.subtitles,
       isOfflinePlayback: true,
-      nextEpisode: contentType === 'episode' ? findNextEpisode(contentId) : null,
+      nextEpisode: nextEp,
+      seriesContext,
     });
   };
 
@@ -1529,6 +1641,7 @@ export default function App() {
         <VideoPlayerModal
           session={playerSession}
           preferences={preferences}
+          progressMap={progressMap}
           onClose={() => setPlayerSession(null)}
           onProgressSynced={() => {
             if (isOnline) loadFeed();
@@ -1538,6 +1651,22 @@ export default function App() {
             setPreferences((prev) => ({ ...prev, subtitleLanguage: lang }));
             try {
               window.localStorage.setItem('cinema_subtitle_lang_v1', lang);
+            } catch {
+              // Ignore storage error
+            }
+          }}
+          onSubtitleSizeChange={(size) => {
+            setPreferences((prev) => ({ ...prev, subtitleSize: size }));
+            try {
+              window.localStorage.setItem('cinema_subtitle_size_v1', size);
+            } catch {
+              // Ignore storage error
+            }
+          }}
+          onAudioLanguageChange={(lang) => {
+            setPreferences((prev) => ({ ...prev, audioLanguage: lang }));
+            try {
+              window.localStorage.setItem('cinema_audio_lang_v1', lang);
             } catch {
               // Ignore storage error
             }
