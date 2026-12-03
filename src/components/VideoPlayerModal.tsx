@@ -67,6 +67,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   const containerRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const hlsRef = useRef<Hls | null>(null);
+  const hudTimerRef = useRef<number | null>(null);
 
   const pickInitialSubtitle = useCallback(() => {
     if (session.subtitles.length === 0) return 'off';
@@ -89,13 +90,30 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   const [selectedAudioTrack, setSelectedAudioTrack] = useState<number>(0);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [pipSupported, setPipSupported] = useState(false);
+  const [hudVisible, setHudVisible] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [retryCount, setRetryCount] = useState(0);
   const [useCors, setUseCors] = useState(session.subtitles.length > 0);
   const [nextCountdown, setNextCountdown] = useState<number | null>(null);
   const hlsRecoveredRef = useRef(0);
-
   const lastSavedRef = useRef<number>(0);
+
+  const wakeHud = useCallback(() => {
+    setHudVisible(true);
+    if (hudTimerRef.current) window.clearTimeout(hudTimerRef.current);
+    hudTimerRef.current = window.setTimeout(() => {
+      if (videoRef.current && !videoRef.current.paused) {
+        setHudVisible(false);
+      }
+    }, 3200);
+  }, []);
+
+  useEffect(() => {
+    wakeHud();
+    return () => {
+      if (hudTimerRef.current) window.clearTimeout(hudTimerRef.current);
+    };
+  }, [wakeHud]);
 
   const persistProgress = useCallback(
     async (explicitCompleted = false) => {
@@ -189,7 +207,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     };
   }, [session.streamUrl, session.format, session.startPositionSeconds, retryCount, useCors]);
 
-  // Convert direct .srt subtitle URLs to browser-native WebVTT blob URLs when needed (e.g. standalone APK)
+  // Convert direct .srt subtitle URLs to browser-native WebVTT blob URLs when needed
   useEffect(() => {
     setActiveSubtitle(pickInitialSubtitle());
     let active = true;
@@ -232,7 +250,6 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     }
   }, [activeSubtitle]);
 
-  // Apply subtitle textTracks selection
   useEffect(() => {
     syncTextTracks();
   }, [syncTextTracks, resolvedSubtitles]);
@@ -268,6 +285,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
       if (tag === 'INPUT' || tag === 'SELECT') return;
       const vid = videoRef.current;
       if (!vid) return;
+      wakeHud();
 
       switch (e.key.toLowerCase()) {
         case ' ':
@@ -308,7 +326,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onClose]);
+  }, [onClose, wakeHud]);
 
   // Next-episode countdown timer
   useEffect(() => {
@@ -322,12 +340,14 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   }, [nextCountdown, session.nextEpisode, onPlayNextEpisode]);
 
   const seekBy = (delta: number) => {
+    wakeHud();
     const vid = videoRef.current;
     if (!vid) return;
     vid.currentTime = Math.max(0, Math.min(vid.duration || 0, vid.currentTime + delta));
   };
 
   const togglePlay = () => {
+    wakeHud();
     const vid = videoRef.current;
     if (!vid) return;
     if (vid.paused) vid.play().catch(() => {});
@@ -345,13 +365,79 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-label={`Playing ${session.title}`}
-      className="fixed inset-0 z-50 flex flex-col bg-black text-white"
+      onMouseMove={wakeHud}
+      onTouchStart={wakeHud}
+      className="fixed inset-0 z-50 bg-black text-white select-none"
     >
-      {/* Top Bar */}
-      <div className="flex items-center justify-between gap-4 px-5 py-3.5 bg-gradient-to-b from-black/90 to-transparent z-10">
+      {/* Fullscreen Video Layer */}
+      <video
+        ref={videoRef}
+        onClick={togglePlay}
+        className="h-full w-full object-contain"
+        playsInline
+        preload="auto"
+        crossOrigin={useCors ? 'anonymous' : undefined}
+        onLoadedMetadata={(e) => {
+          const vid = e.currentTarget;
+          setDuration(vid.duration || 0);
+          if (session.startPositionSeconds > 0 && session.startPositionSeconds < (vid.duration || 0)) {
+            vid.currentTime = session.startPositionSeconds;
+          }
+          vid.playbackRate = playbackRate;
+          syncTextTracks();
+          vid.play().catch(() => {});
+        }}
+        onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
+        onPlay={() => {
+          setIsPlaying(true);
+          wakeHud();
+        }}
+        onPause={() => {
+          setIsPlaying(false);
+          setHudVisible(true);
+          persistProgress(false).catch(() => {});
+        }}
+        onEnded={() => {
+          setIsPlaying(false);
+          setHudVisible(true);
+          persistProgress(true).catch(() => {});
+          if (session.nextEpisode && preferences.autoplayNext && onPlayNextEpisode) {
+            setNextCountdown(5);
+          }
+        }}
+        onError={() => {
+          if (useCors) {
+            setUseCors(false);
+            return;
+          }
+          if (retryCount < 2) {
+            window.setTimeout(() => setRetryCount((c) => c + 1), 600);
+            return;
+          }
+          setError('Unable to play this media stream. Verify connectivity or retry.');
+        }}
+      >
+        {resolvedSubtitles.map((sub) => (
+          <track
+            key={`${sub.languageCode}:${sub.url}`}
+            kind="subtitles"
+            srcLang={sub.languageCode}
+            label={sub.label}
+            src={sub.url}
+            default={sub.languageCode === activeSubtitle}
+          />
+        ))}
+      </video>
+
+      {/* Top Overlay Bar */}
+      <div
+        className={`absolute top-0 left-0 right-0 flex items-center justify-between gap-4 px-5 py-4 bg-gradient-to-b from-black/90 via-black/45 to-transparent transition-opacity duration-200 ${
+          hudVisible || !isPlaying ? 'opacity-100' : 'opacity-0 pointer-events-none'
+        }`}
+      >
         <div className="min-w-0">
-          <h2 className="font-display text-base font-semibold truncate">{session.title}</h2>
-          <p className="text-xs text-zinc-400 truncate">
+          <h2 className="font-display text-base sm:text-lg font-bold truncate">{session.title}</h2>
+          <p className="text-xs text-zinc-300 truncate">
             {session.isOfflinePlayback ? 'Playing Offline Copy' : session.format.toUpperCase()}
             {session.subtitleText ? ` · ${session.subtitleText}` : ''}
           </p>
@@ -360,121 +446,69 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
           type="button"
           onClick={handleClose}
           aria-label="Close player"
-          className="flex h-10 w-10 items-center justify-center rounded-lg bg-white/10 hover:bg-white/20 transition-colors shrink-0"
+          className="flex h-10 w-10 items-center justify-center rounded-full bg-black/70 border border-white/20 hover:bg-white/20 transition-colors shrink-0"
         >
           <X className="h-5 w-5" />
         </button>
       </div>
 
-      {/* Video Surface */}
-      <div className="relative flex-1 flex items-center justify-center overflow-hidden bg-black">
-        <video
-          ref={videoRef}
-          className="max-h-full max-w-full w-full h-full object-contain"
-          playsInline
-          preload="auto"
-          crossOrigin={useCors ? 'anonymous' : undefined}
-          onLoadedMetadata={(e) => {
-            const vid = e.currentTarget;
-            setDuration(vid.duration || 0);
-            if (session.startPositionSeconds > 0 && session.startPositionSeconds < (vid.duration || 0)) {
-              vid.currentTime = session.startPositionSeconds;
-            }
-            vid.playbackRate = playbackRate;
-            syncTextTracks();
-            vid.play().catch(() => {});
-          }}
-          onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
-          onPlay={() => setIsPlaying(true)}
-          onPause={() => {
-            setIsPlaying(false);
-            persistProgress(false).catch(() => {});
-          }}
-          onEnded={() => {
-            setIsPlaying(false);
-            persistProgress(true).catch(() => {});
-            if (session.nextEpisode && preferences.autoplayNext && onPlayNextEpisode) {
-              setNextCountdown(5);
-            }
-          }}
-          onError={() => {
-            if (useCors) {
-              setUseCors(false);
-              return;
-            }
-            if (retryCount < 2) {
-              window.setTimeout(() => setRetryCount((c) => c + 1), 600);
-              return;
-            }
-            setError('Unable to play this media stream. Verify connectivity or retry.');
-          }}
-        >
-          {resolvedSubtitles.map((sub) => (
-            <track
-              key={`${sub.languageCode}:${sub.url}`}
-              kind="subtitles"
-              srcLang={sub.languageCode}
-              label={sub.label}
-              src={sub.url}
-              default={sub.languageCode === activeSubtitle}
-            />
-          ))}
-        </video>
-
-        {error && (
-          <div className="absolute inset-x-4 max-w-md mx-auto rounded-xl border border-rose-500/40 bg-black/90 p-5 text-center">
-            <p className="text-sm text-rose-200">{error}</p>
-            <div className="mt-4 flex items-center justify-center gap-2.5">
-              <button
-                type="button"
-                onClick={() => {
-                  setError(null);
-                  setRetryCount((c) => c + 1);
-                }}
-                className="rounded-lg bg-rose-600 px-4 py-2 text-xs font-medium text-white hover:bg-rose-500"
-              >
-                Retry Stream
-              </button>
-              <button
-                type="button"
-                onClick={handleClose}
-                className="rounded-lg bg-white/10 px-4 py-2 text-xs font-medium hover:bg-white/20"
-              >
-                Return to Catalogue
-              </button>
-            </div>
+      {error && (
+        <div className="absolute inset-x-4 top-1/2 -translate-y-1/2 max-w-md mx-auto rounded-xl border border-[#e50914]/40 bg-[#181818]/95 p-5 text-center shadow-2xl">
+          <p className="text-sm text-zinc-200">{error}</p>
+          <div className="mt-4 flex items-center justify-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => {
+                setError(null);
+                setRetryCount((c) => c + 1);
+              }}
+              className="rounded-md bg-[#e50914] px-4 py-2 text-xs font-semibold text-white hover:bg-[#f40612]"
+            >
+              Retry Stream
+            </button>
+            <button
+              type="button"
+              onClick={handleClose}
+              className="rounded-md bg-white/10 px-4 py-2 text-xs font-medium hover:bg-white/20"
+            >
+              Back to Browse
+            </button>
           </div>
-        )}
+        </div>
+      )}
 
-        {nextCountdown !== null && session.nextEpisode && onPlayNextEpisode && (
-          <div className="absolute bottom-8 right-6 rounded-xl border border-white/15 bg-[#111319]/95 p-4 shadow-2xl max-w-xs">
-            <p className="text-xs text-zinc-400">Up Next in {nextCountdown}s</p>
-            <p className="mt-1 text-sm font-semibold text-white truncate">{session.nextEpisode.title}</p>
-            <div className="mt-3 flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => onPlayNextEpisode(session.nextEpisode!.id)}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-rose-500"
-              >
-                <SkipForward className="h-3.5 w-3.5" />
-                Play Now
-              </button>
-              <button
-                type="button"
-                onClick={() => setNextCountdown(null)}
-                className="rounded-lg bg-white/10 px-3 py-1.5 text-xs text-zinc-300 hover:bg-white/20"
-              >
-                Cancel
-              </button>
-            </div>
+      {nextCountdown !== null && session.nextEpisode && onPlayNextEpisode && (
+        <div className="absolute bottom-24 right-6 rounded-lg border border-white/15 bg-[#181818]/95 p-4 shadow-2xl max-w-xs z-20">
+          <p className="text-xs text-[#b3b3b3]">Next Episode in {nextCountdown}s</p>
+          <p className="mt-1 text-sm font-semibold text-white truncate">{session.nextEpisode.title}</p>
+          <div className="mt-3 flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => onPlayNextEpisode(session.nextEpisode!.id)}
+              className="inline-flex items-center gap-1.5 rounded-md bg-white px-3.5 py-1.5 text-xs font-bold text-black hover:bg-white/90"
+            >
+              <SkipForward className="h-3.5 w-3.5" />
+              Play Now
+            </button>
+            <button
+              type="button"
+              onClick={() => setNextCountdown(null)}
+              className="rounded-md bg-white/15 px-3 py-1.5 text-xs text-zinc-200 hover:bg-white/25"
+            >
+              Cancel
+            </button>
           </div>
-        )}
-      </div>
+        </div>
+      )}
 
-      {/* Controls Bar */}
-      <div className="bg-gradient-to-t from-black/95 via-black/85 to-transparent px-4 py-4 space-y-3 z-10">
-        {/* Seek Scrubber */}
-        <div className="flex items-center gap-3 text-xs font-mono tabular-nums text-zinc-300">
+      {/* Bottom Netflix HUD Controls */}
+      <div
+        className={`absolute bottom-0 left-0 right-0 bg-gradient-to-t from-black/95 via-black/75 to-transparent px-4 sm:px-6 pb-5 pt-10 space-y-3 transition-opacity duration-200 ${
+          hudVisible || !isPlaying ? 'opacity-100' : 'opacity-0 pointer-events-none'
+        }`}
+      >
+        {/* Scrubber */}
+        <div className="flex items-center gap-3 text-xs font-mono tabular-nums text-zinc-200">
           <span>{formatClock(currentTime)}</span>
           <input
             type="range"
@@ -484,11 +518,12 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
             step={0.1}
             value={Math.min(currentTime, duration || 1)}
             onChange={(e) => {
+              wakeHud();
               const val = Number(e.target.value);
               if (videoRef.current) videoRef.current.currentTime = val;
               setCurrentTime(val);
             }}
-            className="flex-1 accent-rose-500 cursor-pointer h-1.5"
+            className="flex-1 accent-[#e50914] cursor-pointer h-1.5"
           />
           <span>{formatClock(duration)}</span>
         </div>
@@ -500,89 +535,56 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
               type="button"
               onClick={togglePlay}
               aria-label={isPlaying ? 'Pause' : 'Play'}
-              className="flex h-10 w-10 items-center justify-center rounded-lg bg-rose-600 text-white hover:bg-rose-500 transition-colors"
+              className="flex h-10 w-10 items-center justify-center rounded-full bg-white text-black hover:bg-white/90 transition-colors"
             >
-              {isPlaying ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4 fill-current" />}
+              {isPlaying ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4 fill-current ml-0.5" />}
             </button>
 
             <button
               type="button"
-              onClick={() => seekBy(-30)}
-              aria-label="Seek back 30 seconds"
-              className="hidden sm:inline-flex items-center gap-1 rounded-lg bg-white/10 px-2.5 py-2 text-xs font-mono hover:bg-white/20"
-            >
-              <RotateCcw className="h-3.5 w-3.5" />
-              30s
-            </button>
-            <button
-              type="button"
               onClick={() => seekBy(-10)}
               aria-label="Seek back 10 seconds"
-              className="inline-flex items-center gap-1 rounded-lg bg-white/10 px-2.5 py-2 text-xs font-mono hover:bg-white/20"
+              className="inline-flex h-10 items-center gap-1 rounded-md bg-white/10 px-2.5 text-xs font-mono hover:bg-white/20"
             >
               <RotateCcw className="h-3.5 w-3.5" />
               10s
-            </button>
-            <button
-              type="button"
-              onClick={() => seekBy(-5)}
-              aria-label="Seek back 5 seconds"
-              className="hidden md:inline-flex items-center gap-1 rounded-lg bg-white/10 px-2.5 py-2 text-xs font-mono hover:bg-white/20"
-            >
-              -5s
-            </button>
-            <button
-              type="button"
-              onClick={() => seekBy(5)}
-              aria-label="Seek forward 5 seconds"
-              className="hidden md:inline-flex items-center gap-1 rounded-lg bg-white/10 px-2.5 py-2 text-xs font-mono hover:bg-white/20"
-            >
-              +5s
             </button>
             <button
               type="button"
               onClick={() => seekBy(10)}
               aria-label="Seek forward 10 seconds"
-              className="inline-flex items-center gap-1 rounded-lg bg-white/10 px-2.5 py-2 text-xs font-mono hover:bg-white/20"
+              className="inline-flex h-10 items-center gap-1 rounded-md bg-white/10 px-2.5 text-xs font-mono hover:bg-white/20"
             >
               10s
-              <RotateCw className="h-3.5 w-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => seekBy(30)}
-              aria-label="Seek forward 30 seconds"
-              className="hidden sm:inline-flex items-center gap-1 rounded-lg bg-white/10 px-2.5 py-2 text-xs font-mono hover:bg-white/20"
-            >
-              30s
               <RotateCw className="h-3.5 w-3.5" />
             </button>
 
             <button
               type="button"
               onClick={() => {
+                wakeHud();
                 if (!videoRef.current) return;
                 videoRef.current.muted = !videoRef.current.muted;
                 setIsMuted(videoRef.current.muted);
               }}
               aria-label={isMuted ? 'Unmute' : 'Mute'}
-              className="flex h-10 w-10 items-center justify-center rounded-lg bg-white/10 hover:bg-white/20"
+              className="flex h-10 w-10 items-center justify-center rounded-md bg-white/10 hover:bg-white/20"
             >
               {isMuted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
             </button>
           </div>
 
           <div className="flex items-center gap-2 flex-wrap">
-            {/* Speed Selector */}
             <select
               aria-label="Playback speed"
               value={playbackRate}
               onChange={(e) => {
+                wakeHud();
                 const rate = Number(e.target.value);
                 setPlaybackRate(rate);
                 if (videoRef.current) videoRef.current.playbackRate = rate;
               }}
-              className="rounded-lg border border-white/15 bg-[#111319] px-2.5 py-2 text-xs font-mono text-white"
+              className="rounded-md border border-white/20 bg-[#181818] px-2.5 py-2 text-xs font-mono text-white"
             >
               {SPEEDS.map((s) => (
                 <option key={s} value={s}>
@@ -591,14 +593,14 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
               ))}
             </select>
 
-            {/* Subtitles Selector (only shown when subtitle tracks exist) */}
             {resolvedSubtitles.length > 0 && (
-              <label className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-[#111319] px-2.5 py-1.5 text-xs">
-                <Subtitles className="h-3.5 w-3.5 text-zinc-400" aria-hidden="true" />
+              <label className="inline-flex items-center gap-1.5 rounded-md border border-white/20 bg-[#181818] px-2.5 py-1.5 text-xs">
+                <Subtitles className="h-3.5 w-3.5 text-[#e50914]" aria-hidden="true" />
                 <select
                   aria-label="Subtitles"
                   value={activeSubtitle}
                   onChange={(e) => {
+                    wakeHud();
                     const nextLang = e.target.value;
                     setActiveSubtitle(nextLang);
                     onSubtitleLanguageChange?.(nextLang);
@@ -615,7 +617,6 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
               </label>
             )}
 
-            {/* HLS Adaptive Quality Selector (only shown when HLS provides multiple levels) */}
             {hlsLevels.length > 1 && (
               <select
                 aria-label="Video quality"
@@ -625,7 +626,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                   setSelectedHlsLevel(lvl);
                   if (hlsRef.current) hlsRef.current.currentLevel = lvl;
                 }}
-                className="rounded-lg border border-white/15 bg-[#111319] px-2.5 py-2 text-xs text-white"
+                className="rounded-md border border-white/20 bg-[#181818] px-2.5 py-2 text-xs text-white"
               >
                 <option value={-1}>Quality: Auto</option>
                 {hlsLevels.map((l) => (
@@ -636,7 +637,6 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
               </select>
             )}
 
-            {/* Audio Track Selector (only shown when multiple audio tracks exist) */}
             {audioTracks.length > 1 && (
               <select
                 aria-label="Audio track"
@@ -646,7 +646,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                   setSelectedAudioTrack(idx);
                   if (hlsRef.current) hlsRef.current.audioTrack = idx;
                 }}
-                className="rounded-lg border border-white/15 bg-[#111319] px-2.5 py-2 text-xs text-white"
+                className="rounded-md border border-white/20 bg-[#181818] px-2.5 py-2 text-xs text-white"
               >
                 {audioTracks.map((a) => (
                   <option key={a.index} value={a.index}>
@@ -660,7 +660,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
               <button
                 type="button"
                 onClick={() => onPlayNextEpisode(session.nextEpisode!.id)}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-white/10 px-3 py-2 text-xs font-medium hover:bg-white/20 whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 rounded-md bg-white/15 px-3 py-2 text-xs font-medium hover:bg-white/25 whitespace-nowrap"
               >
                 <SkipForward className="h-3.5 w-3.5" />
                 Next Episode
@@ -676,7 +676,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                   else videoRef.current.requestPictureInPicture().catch(() => {});
                 }}
                 aria-label="Picture in picture"
-                className="flex h-10 w-10 items-center justify-center rounded-lg bg-white/10 hover:bg-white/20"
+                className="flex h-10 w-10 items-center justify-center rounded-md bg-white/10 hover:bg-white/20"
               >
                 <PictureInPicture2 className="h-4 w-4" />
               </button>
@@ -694,7 +694,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                 }
               }}
               aria-label="Toggle fullscreen"
-              className="flex h-10 w-10 items-center justify-center rounded-lg bg-white/10 hover:bg-white/20"
+              className="flex h-10 w-10 items-center justify-center rounded-md bg-white/10 hover:bg-white/20"
             >
               {isFullscreen ? <Minimize className="h-4 w-4" /> : <Maximize className="h-4 w-4" />}
             </button>

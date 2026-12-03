@@ -1,5 +1,17 @@
 import React, { useEffect, useState } from 'react';
-import { Bookmark, Check, Download, Heart, Play, RotateCcw, Send, Share2, ShieldAlert, Subtitles, X } from 'lucide-react';
+import {
+  Bookmark,
+  Check,
+  Download,
+  Heart,
+  Play,
+  RotateCcw,
+  Send,
+  Share2,
+  ShieldAlert,
+  Subtitles,
+  X,
+} from 'lucide-react';
 import type {
   EpisodeItem,
   MovieItem,
@@ -15,11 +27,15 @@ import type { OfflineDownloadEntry } from '../lib/offline-downloads.ts';
 interface DetailModalProps {
   movie?: MovieItem | null;
   series?: SeriesItem | null;
+  relatedMovies?: MovieItem[];
+  relatedSeries?: SeriesItem[];
   progressMap: Map<string, WatchProgressRecord>;
   watchlistKeys: Set<string>;
   favoriteKeys: Set<string>;
   offlineEntries: OfflineDownloadEntry[];
   onClose: () => void;
+  onSelectMovie?: (movie: MovieItem) => void;
+  onSelectSeries?: (series: SeriesItem) => void;
   onPlay: (contentType: 'movie' | 'episode', contentId: string, startAtZero?: boolean) => void;
   onPlayOffline: (assetId: string, contentType: 'movie' | 'episode', contentId: string, title: string) => void;
   onDownload: (contentType: 'movie' | 'episode', contentId: string, title: string, posterUrl: string | null) => void;
@@ -38,11 +54,15 @@ function formatBytes(bytes: number): string {
 export const DetailModal: React.FC<DetailModalProps> = ({
   movie,
   series,
+  relatedMovies = [],
+  relatedSeries = [],
   progressMap,
   watchlistKeys,
   favoriteKeys,
   offlineEntries,
   onClose,
+  onSelectMovie,
+  onSelectSeries,
   onPlay,
   onPlayOffline,
   onDownload,
@@ -116,7 +136,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
         return;
       }
     } catch {
-      // Fall back to showing URL status if user cancels share sheet
+      // Ignore user share cancellation
     }
     setShareStatus(`Share link ready: ${url}`);
   };
@@ -167,22 +187,22 @@ export const DetailModal: React.FC<DetailModalProps> = ({
     return (
       <div
         key={ep.id}
-        className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-white/[0.06] py-4 last:border-b-0"
+        className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-white/[0.08] py-4 last:border-b-0"
       >
         <div className="min-w-0 space-y-1">
-          <div className="flex items-center gap-2 text-sm font-medium text-white">
-            <span className="font-mono text-xs text-zinc-400 tabular-nums">
-              E{String(ep.episodeNumber).padStart(2, '0')}
+          <div className="flex items-center gap-2.5 text-sm font-semibold text-white">
+            <span className="font-mono text-xs text-[#b3b3b3] tabular-nums">
+              {String(ep.episodeNumber).padStart(2, '0')}
             </span>
             <span className="truncate">{ep.title}</span>
           </div>
-          <p className="text-xs text-zinc-400 line-clamp-2 leading-relaxed">{ep.overview}</p>
-          <div className="flex items-center gap-2 text-xs text-zinc-500 tabular-nums">
+          <p className="text-xs text-[#b3b3b3] line-clamp-2 leading-relaxed">{ep.overview}</p>
+          <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-400 tabular-nums">
             {ep.runtimeMinutes && <span>{ep.runtimeMinutes} min</span>}
             {ep.subtitleLanguages && ep.subtitleLanguages.length > 0 && (
               <>
                 <span aria-hidden="true">·</span>
-                <span className="text-zinc-300">
+                <span className="text-zinc-200">
                   Subtitles: {ep.subtitleLanguages.map((c) => getLanguageLabel(c)).join(', ')}
                 </span>
               </>
@@ -190,7 +210,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
             {pct > 0 && !epProg?.completed && (
               <>
                 <span aria-hidden="true">·</span>
-                <span className="text-rose-400">{pct}% watched</span>
+                <span className="text-[#e50914]">{pct}% watched</span>
               </>
             )}
             {epOffline && (
@@ -207,7 +227,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
             <button
               type="button"
               onClick={() => onPlayOffline(epOffline.assetId, 'episode', ep.id, `${series!.title} · ${ep.title}`)}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-medium text-white hover:bg-emerald-500 whitespace-nowrap"
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-md bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-500 whitespace-nowrap"
             >
               <Play className="h-3.5 w-3.5 fill-current" />
               Play Offline
@@ -216,7 +236,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
             <button
               type="button"
               onClick={() => onPlay('episode', ep.id, false)}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3 py-2 text-xs font-medium text-white hover:bg-rose-500 whitespace-nowrap"
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-md bg-white px-3.5 py-2 text-xs font-bold text-black hover:bg-white/90 whitespace-nowrap"
             >
               <Play className="h-3.5 w-3.5 fill-current" />
               {epProg && !epProg.completed && epProg.positionSeconds > 0 ? 'Resume' : 'Play'}
@@ -237,7 +257,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                 )
               }
               aria-label={`Download ${ep.title}`}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-white/5 px-3 py-2 text-xs font-medium text-zinc-200 hover:bg-white/10 whitespace-nowrap"
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-md border border-white/20 bg-white/5 px-3 py-2 text-xs font-medium text-zinc-200 hover:bg-white/10 whitespace-nowrap"
             >
               <Download className="h-3.5 w-3.5" />
               {ep.availability.maxFileSizeBytes > 0
@@ -255,52 +275,52 @@ export const DetailModal: React.FC<DetailModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-label={title}
-      className="fixed inset-0 z-50 overflow-y-auto bg-black/80 backdrop-blur-sm p-4 sm:p-8 flex items-start justify-center"
+      className="fixed inset-0 z-50 overflow-y-auto bg-black/80 backdrop-blur-sm sm:p-6 flex items-end sm:items-start justify-center"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="relative w-full max-w-4xl overflow-hidden rounded-2xl border border-white/10 bg-[#111319] shadow-2xl my-auto">
-        {/* Hero Backdrop */}
-        <div className="relative h-64 sm:h-80 w-full bg-[#08090c]">
+      <div className="relative w-full max-w-4xl overflow-hidden rounded-t-2xl sm:rounded-2xl border border-white/10 bg-[#181818] shadow-2xl sm:my-auto max-h-[92vh] sm:max-h-none overflow-y-auto">
+        {/* Netflix Modal Backdrop */}
+        <div className="relative h-60 sm:h-80 w-full bg-[#141414]">
           {backdropUrl && (
             <img
               src={backdropUrl}
               alt={title}
               referrerPolicy="no-referrer"
-              className="h-full w-full object-cover opacity-75"
+              className="h-full w-full object-cover opacity-80"
             />
           )}
-          <div className="absolute inset-0 bg-gradient-to-t from-[#111319] via-[#111319]/40 to-transparent" />
+          <div className="absolute inset-0 bg-gradient-to-t from-[#181818] via-[#181818]/45 to-transparent" />
           <button
             type="button"
             onClick={onClose}
             aria-label="Close details"
-            className="absolute top-4 right-4 flex h-10 w-10 items-center justify-center rounded-full bg-black/70 text-white hover:bg-black transition-colors"
+            className="absolute top-4 right-4 flex h-10 w-10 items-center justify-center rounded-full bg-[#141414]/85 text-white hover:bg-[#141414] border border-white/15 transition-colors"
           >
             <X className="h-5 w-5" />
           </button>
         </div>
 
         {/* Content Body */}
-        <div className="relative -mt-20 px-6 pb-8 sm:px-8 space-y-6">
+        <div className="relative -mt-20 px-5 pb-8 sm:px-8 space-y-6">
           <div className="flex flex-col sm:flex-row gap-6 items-start">
             {posterUrl && (
               <img
                 src={posterUrl}
                 alt={title}
                 referrerPolicy="no-referrer"
-                className="hidden sm:block w-36 aspect-[3/4] rounded-xl border border-white/15 object-cover shadow-xl shrink-0"
+                className="hidden sm:block w-36 aspect-[2/3] rounded-md border border-white/15 object-cover shadow-2xl shrink-0"
               />
             )}
 
             <div className="flex-1 min-w-0 space-y-3 pt-2">
-              <h2 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-white">
+              <h2 className="font-display text-2xl sm:text-3xl font-extrabold tracking-tight text-white">
                 {title}
               </h2>
 
-              <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-400 tabular-nums">
-                {year && <span>{year}</span>}
+              <div className="flex flex-wrap items-center gap-2 text-xs text-[#b3b3b3] tabular-nums">
+                {year && <span className="font-semibold text-white">{year}</span>}
                 {movie?.runtimeMinutes && (
                   <>
                     <span aria-hidden="true">·</span>
@@ -314,7 +334,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                   </>
                 )}
                 <span aria-hidden="true">·</span>
-                <span className="text-zinc-200">{getLanguageLabel(languageCode)}</span>
+                <span className="text-white">{getLanguageLabel(languageCode)}</span>
                 {rating && (
                   <>
                     <span aria-hidden="true">·</span>
@@ -330,22 +350,22 @@ export const DetailModal: React.FC<DetailModalProps> = ({
               </div>
 
               {movieSubtitleLabels.length > 0 && (
-                <p className="inline-flex items-center gap-1.5 text-xs text-zinc-300">
-                  <Subtitles className="h-3.5 w-3.5 text-rose-400 shrink-0" aria-hidden="true" />
+                <p className="inline-flex items-center gap-1.5 text-xs text-zinc-200">
+                  <Subtitles className="h-3.5 w-3.5 text-[#e50914] shrink-0" aria-hidden="true" />
                   <span>Subtitles: {movieSubtitleLabels.join(', ')}</span>
                 </p>
               )}
 
-              <p className="text-sm text-zinc-300 leading-relaxed max-w-2xl">{overview}</p>
+              <p className="text-sm text-zinc-200 leading-relaxed max-w-2xl">{overview}</p>
 
               {cast.length > 0 && (
-                <p className="text-xs text-zinc-400">
+                <p className="text-xs text-[#b3b3b3]">
                   <span className="text-zinc-500">Cast: </span>
                   {cast.map((c) => `${c.name} (${c.character})`).join(' · ')}
                 </p>
               )}
 
-              {/* Primary Actions */}
+              {/* Primary Netflix Actions */}
               <div className="pt-2 flex flex-wrap items-center gap-2.5">
                 {movie && (
                   <>
@@ -353,7 +373,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                       <button
                         type="button"
                         onClick={() => onPlayOffline(movieOffline.assetId, 'movie', movie.id, movie.title)}
-                        className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-emerald-500 transition-colors whitespace-nowrap"
+                        className="inline-flex min-h-[44px] items-center gap-2 rounded-md bg-emerald-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-emerald-500 transition-colors whitespace-nowrap"
                       >
                         <Play className="h-4 w-4 fill-current" />
                         Play Offline
@@ -365,7 +385,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                         <button
                           type="button"
                           onClick={() => onPlay('movie', movie.id, false)}
-                          className="inline-flex items-center gap-2 rounded-lg bg-rose-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-rose-500 transition-colors whitespace-nowrap"
+                          className="inline-flex min-h-[44px] items-center gap-2 rounded-md bg-white px-6 py-2.5 text-sm font-bold text-black hover:bg-white/90 transition-colors whitespace-nowrap"
                         >
                           <Play className="h-4 w-4 fill-current" />
                           {movieProgress && !movieProgress.completed && movieProgress.positionSeconds > 0
@@ -377,7 +397,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                           <button
                             type="button"
                             onClick={() => onPlay('movie', movie.id, true)}
-                            className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-white/5 px-4 py-2.5 text-sm font-medium text-zinc-200 hover:bg-white/10 whitespace-nowrap"
+                            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-md border border-white/25 bg-white/5 px-4 py-2.5 text-sm font-medium text-white hover:bg-white/10 whitespace-nowrap"
                           >
                             <RotateCcw className="h-4 w-4" />
                             Restart
@@ -385,7 +405,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                         )}
                       </>
                     ) : (
-                      <div className="inline-flex items-center gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-2 text-xs text-amber-200">
+                      <div className="inline-flex items-center gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 px-4 py-2 text-xs text-amber-200">
                         <ShieldAlert className="h-4 w-4 text-amber-400 shrink-0" />
                         <span>Metadata only — no stream attached</span>
                       </div>
@@ -395,7 +415,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                       <button
                         type="button"
                         onClick={() => onDownload('movie', movie.id, movie.title, movie.posterUrl)}
-                        className="inline-flex items-center gap-2 rounded-lg border border-white/15 bg-white/5 px-4 py-2.5 text-sm font-medium text-white hover:bg-white/10 whitespace-nowrap"
+                        className="inline-flex min-h-[44px] items-center gap-2 rounded-md border border-white/25 bg-white/5 px-4 py-2.5 text-sm font-medium text-white hover:bg-white/10 whitespace-nowrap"
                       >
                         <Download className="h-4 w-4" />
                         {movie.availability.maxFileSizeBytes > 0
@@ -409,25 +429,25 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                 <button
                   type="button"
                   onClick={() => onToggleWatchlist(contentType, contentId)}
-                  className="inline-flex items-center gap-2 rounded-lg border border-white/15 bg-white/5 px-4 py-2.5 text-sm font-medium text-zinc-200 hover:bg-white/10 whitespace-nowrap"
+                  className="inline-flex min-h-[44px] items-center gap-2 rounded-md border border-white/25 bg-white/5 px-4 py-2.5 text-sm font-medium text-white hover:bg-white/10 whitespace-nowrap"
                 >
                   {inWatchlist ? <Check className="h-4 w-4 text-emerald-400" /> : <Bookmark className="h-4 w-4" />}
-                  {inWatchlist ? 'In Watchlist' : 'Watchlist'}
+                  {inWatchlist ? 'In My List' : 'My List'}
                 </button>
 
                 <button
                   type="button"
                   onClick={() => onToggleFavorite(contentType, contentId)}
                   aria-label={inFavorites ? 'Remove from favorites' : 'Add to favorites'}
-                  className="inline-flex items-center gap-2 rounded-lg border border-white/15 bg-white/5 px-3.5 py-2.5 text-sm font-medium text-zinc-200 hover:bg-white/10 whitespace-nowrap"
+                  className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-md border border-white/25 bg-white/5 px-3.5 py-2.5 text-sm font-medium text-white hover:bg-white/10 whitespace-nowrap"
                 >
-                  <Heart className={`h-4 w-4 ${inFavorites ? 'fill-rose-500 text-rose-500' : ''}`} />
+                  <Heart className={`h-4 w-4 ${inFavorites ? 'fill-[#e50914] text-[#e50914]' : ''}`} />
                 </button>
 
                 <button
                   type="button"
                   onClick={handleQuickShare}
-                  className="inline-flex items-center gap-2 rounded-lg border border-white/15 bg-white/5 px-4 py-2.5 text-sm font-medium text-zinc-200 hover:bg-white/10 whitespace-nowrap"
+                  className="inline-flex min-h-[44px] items-center gap-2 rounded-md border border-white/25 bg-white/5 px-4 py-2.5 text-sm font-medium text-white hover:bg-white/10 whitespace-nowrap"
                 >
                   <Share2 className="h-4 w-4" />
                   Share
@@ -443,45 +463,19 @@ export const DetailModal: React.FC<DetailModalProps> = ({
             </div>
           </div>
 
-          {/* Share Recommendation Box */}
-          <div className="rounded-xl border border-white/[0.08] bg-[#08090c]/80 p-4 space-y-2.5">
-            <div className="flex items-center justify-between gap-3">
-              <p className="text-xs font-semibold text-zinc-200">Recommend to friends</p>
-              {shareStatus && <span className="text-xs text-emerald-400">{shareStatus}</span>}
-            </div>
-            <form onSubmit={handlePublishRecommendation} className="flex flex-col sm:flex-row gap-2.5">
-              <input
-                type="text"
-                maxLength={400}
-                value={shareNote}
-                onChange={(e) => setShareNote(e.target.value)}
-                placeholder="Write why people should watch this..."
-                className="flex-1 rounded-lg border border-white/10 bg-[#111319] px-3 py-2 text-xs text-white placeholder:text-zinc-500 focus:border-rose-500 focus:outline-none"
-              />
-              <button
-                type="submit"
-                disabled={sharing || !shareNote.trim()}
-                className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-white/10 px-4 py-2 text-xs font-semibold text-white hover:bg-white/15 disabled:opacity-50 whitespace-nowrap"
-              >
-                <Send className="h-3.5 w-3.5" />
-                Share Recommendation
-              </button>
-            </form>
-          </div>
-
           {/* Series Seasons & Episodes */}
           {series && series.seasons.length > 0 && (
             <div className="border-t border-white/[0.08] pt-6 space-y-4">
               <div className="flex items-center justify-between gap-4 flex-wrap">
-                <h3 className="font-display text-lg font-semibold text-white">Episodes</h3>
-                <div className="flex items-center gap-1 rounded-lg bg-black/40 p-1 border border-white/[0.06]">
+                <h3 className="font-display text-lg font-bold text-white">Episodes</h3>
+                <div className="flex flex-wrap items-center gap-1 rounded-md bg-[#141414] p-1 border border-white/[0.08]">
                   {series.seasons.map((sea, idx) => (
                     <button
                       key={sea.id}
                       type="button"
                       onClick={() => setSelectedSeasonIdx(idx)}
-                      className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
-                        selectedSeasonIdx === idx ? 'bg-white/12 text-white' : 'text-zinc-400 hover:text-white'
+                      className={`rounded px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                        selectedSeasonIdx === idx ? 'bg-white text-black' : 'text-[#b3b3b3] hover:text-white'
                       }`}
                     >
                       Season {sea.seasonNumber}
@@ -493,6 +487,91 @@ export const DetailModal: React.FC<DetailModalProps> = ({
               <div>{currentSeason?.episodes.map(renderEpisodeRow)}</div>
             </div>
           )}
+
+          {/* More Like This (Netflix staple) */}
+          {(relatedMovies.length > 0 || relatedSeries.length > 0) && (
+            <div className="border-t border-white/[0.08] pt-6 space-y-3">
+              <h3 className="font-display text-lg font-bold text-white">More Like This</h3>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                {relatedMovies.slice(0, 3).map((rm) => (
+                  <button
+                    key={rm.id}
+                    type="button"
+                    onClick={() => onSelectMovie?.(rm)}
+                    className="group overflow-hidden rounded-md bg-[#1f1f23] text-left border border-white/[0.06] hover:border-white/25 transition-colors"
+                  >
+                    <div className="aspect-video w-full bg-[#141414] overflow-hidden">
+                      {rm.posterUrl && (
+                        <img
+                          src={rm.posterUrl}
+                          alt={rm.title}
+                          referrerPolicy="no-referrer"
+                          className="h-full w-full object-cover group-hover:scale-105 transition-transform duration-200"
+                        />
+                      )}
+                    </div>
+                    <div className="p-3 space-y-1">
+                      <p className="text-xs font-semibold text-white truncate">{rm.title}</p>
+                      <p className="text-[11px] text-[#b3b3b3] truncate tabular-nums">
+                        {rm.releaseYear || 'Cinema'} · {getLanguageLabel(rm.language)}
+                      </p>
+                    </div>
+                  </button>
+                ))}
+                {relatedSeries.slice(0, 3).map((rs) => (
+                  <button
+                    key={rs.id}
+                    type="button"
+                    onClick={() => onSelectSeries?.(rs)}
+                    className="group overflow-hidden rounded-md bg-[#1f1f23] text-left border border-white/[0.06] hover:border-white/25 transition-colors"
+                  >
+                    <div className="aspect-video w-full bg-[#141414] overflow-hidden">
+                      {rs.posterUrl && (
+                        <img
+                          src={rs.posterUrl}
+                          alt={rs.title}
+                          referrerPolicy="no-referrer"
+                          className="h-full w-full object-cover group-hover:scale-105 transition-transform duration-200"
+                        />
+                      )}
+                    </div>
+                    <div className="p-3 space-y-1">
+                      <p className="text-xs font-semibold text-white truncate">{rs.title}</p>
+                      <p className="text-[11px] text-[#b3b3b3] truncate tabular-nums">
+                        {rs.firstAirYear || 'Series'} · {rs.seasons.length} Season{rs.seasons.length === 1 ? '' : 's'}
+                      </p>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Share Recommendation Box */}
+          <div className="rounded-lg border border-white/[0.08] bg-[#141414] p-4 space-y-2.5">
+            <div className="flex items-center justify-between gap-3">
+              <p className="text-xs font-semibold text-zinc-200">Recommend to friends</p>
+              {shareStatus && <span className="text-xs text-emerald-400">{shareStatus}</span>}
+            </div>
+            <form onSubmit={handlePublishRecommendation} className="flex flex-col sm:flex-row gap-2.5">
+              <input
+                type="text"
+                maxLength={400}
+                value={shareNote}
+                onChange={(e) => setShareNote(e.target.value)}
+                placeholder="Write why people should watch this..."
+                className="flex-1 rounded-md border border-white/15 bg-[#181818] px-3 py-2 text-xs text-white placeholder:text-zinc-500 focus:border-white focus:outline-none"
+              />
+              <button
+                type="submit"
+                disabled={sharing || !shareNote.trim()}
+                className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-md bg-white/15 px-4 py-2 text-xs font-semibold text-white hover:bg-white/25 disabled:opacity-50 whitespace-nowrap"
+              >
+                <Send className="h-3.5 w-3.5" />
+                Share Recommendation
+              </button>
+            </form>
+          </div>
         </div>
       </div>
     </div>
