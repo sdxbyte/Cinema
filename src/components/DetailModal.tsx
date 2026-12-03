@@ -22,6 +22,7 @@ import type {
 } from '../../packages/shared/src/types.ts';
 import { getLanguageLabel } from '../../services/metadata/src/language-utils.ts';
 import { cinemaApi } from '../lib/api.ts';
+import { upgradeHdImageUrl } from '../lib/image-utils.ts';
 import type { OfflineDownloadEntry } from '../lib/offline-downloads.ts';
 
 interface DetailModalProps {
@@ -97,8 +98,8 @@ export const DetailModal: React.FC<DetailModalProps> = ({
   const isMovie = Boolean(movie);
   const title = movie?.title || series?.title || '';
   const overview = movie?.overview || series?.overview || '';
-  const backdropUrl = movie?.backdropUrl || series?.backdropUrl || movie?.posterUrl || series?.posterUrl || null;
-  const posterUrl = movie?.posterUrl || series?.posterUrl || null;
+  const backdropUrl = upgradeHdImageUrl(movie?.backdropUrl || series?.backdropUrl || movie?.posterUrl || series?.posterUrl);
+  const posterUrl = upgradeHdImageUrl(movie?.posterUrl || series?.posterUrl);
   const year = movie?.releaseYear ?? series?.firstAirYear ?? null;
   const rating = movie?.rating ?? series?.rating ?? null;
   const languageCode = movie?.language || series?.language || 'en';

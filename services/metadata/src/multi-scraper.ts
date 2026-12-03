@@ -17,6 +17,7 @@ import {
   normalizeLanguageCode,
   STRICT_NON_MOVIE_OR_SERIES_RX,
 } from './language-utils.ts';
+import { resolveHdArtwork, upgradeArtworkUrl } from './hd-artwork.ts';
 import {
   isSafeHttpUrl,
   runPythonScraplingBridge,
@@ -35,7 +36,10 @@ export interface ScrapedMovieCandidate {
     | 'GitHub Public Domain Index'
     | 'Agent-Reach Exa'
     | 'Agent-Reach Jina'
-    | 'Scrapling Spider';
+    | 'Scrapling Spider'
+    | 'Cinemata'
+    | 'RetroFlix'
+    | 'FMHY Archives';
   title: string;
   overview: string;
   releaseYear: number | null;
@@ -57,7 +61,7 @@ export interface ScrapedMovieCandidate {
 
 export interface ScrapedSeriesCandidate {
   externalRef: string;
-  sourceSite: 'Internet Archive TV' | 'Archive Movie Serials' | 'PeerTube Series';
+  sourceSite: 'Internet Archive TV' | 'Archive Movie Serials' | 'PeerTube Series' | 'FMHY Series';
   title: string;
   overview: string;
   firstAirYear: number | null;
@@ -205,12 +209,20 @@ async function resolveArchiveIdentifierMovie(
     const normLang = normalizeLanguageCode(meta.language, 'en');
     const subtitles = extractArchiveSubtitleTracks(files, identifier, normLang);
     const preferredSub = subtitles.find((s) => s.languageCode === 'en') || subtitles[0] || null;
-    const posterUrl = meta.posterUrl || `https://archive.org/services/img/${encodeURIComponent(identifier)}`;
 
     const titleYear = extractYearFromText(title);
     const overviewFilmYear = /\b(?:is|was)\s+an?\s+(19[2-9]\d)\b/i.exec(overview)?.[1];
     const parsedYear =
       titleYear ?? (overviewFilmYear ? Number.parseInt(overviewFilmYear, 10) : extractYearFromText(meta.year, overview));
+
+    const artwork = await resolveHdArtwork({
+      title,
+      year: parsedYear,
+      mediaType: 'movie',
+      identifier,
+      archiveFiles: files,
+      existingPosterUrl: meta.posterUrl,
+    });
 
     return {
       externalRef: meta.externalRef || `ia-movie:${identifier}`,
@@ -220,13 +232,13 @@ async function resolveArchiveIdentifierMovie(
       releaseYear: parsedYear,
       runtimeMinutes: Math.max(40, Math.round(lengthSec / 60)),
       language: normLang,
-      posterUrl,
-      backdropUrl: posterUrl,
+      posterUrl: artwork.posterUrl,
+      backdropUrl: artwork.backdropUrl,
       rating: 7.5,
       genres: meta.genres || inferGenres(`${title} ${overview}`, 'Drama'),
       streamUrl,
       format: 'mp4',
-      qualityLabel: '720p',
+      qualityLabel: /1080p|2160p|4k|bluray/i.test(mp4.name) ? '1080p' : '720p',
       fileSizeBytes: Number.isFinite(sizeBytes) ? sizeBytes : 0,
       durationSeconds: Math.round(lengthSec),
       subtitleUrl: preferredSub && isSafeHttpUrl(preferredSub.url) ? preferredSub.url : null,
@@ -383,7 +395,13 @@ async function scrapeInternetArchiveSeries(
         const parsedSeriesYear = extractYearFromText(showTitle, doc.year, overview);
         const rawLang = Array.isArray(doc.language) ? doc.language[0] : doc.language || targetLang || 'en';
         const normLang = normalizeLanguageCode(String(rawLang), targetLang || 'en');
-        const posterUrl = `https://archive.org/services/img/${encodeURIComponent(doc.identifier)}`;
+        const artwork = await resolveHdArtwork({
+          title: showTitle,
+          year: parsedSeriesYear,
+          mediaType: 'series',
+          identifier: doc.identifier,
+          archiveFiles: allFiles,
+        });
 
         const seasonEpCounters = new Map<number, number>();
         const episodes = mp4s
@@ -419,7 +437,7 @@ async function scrapeInternetArchiveSeries(
               format: 'mp4' as const,
               fileSizeBytes: Number.isFinite(sizeBytes) ? sizeBytes : 0,
               durationSeconds: Math.round(lengthSec),
-              stillUrl: posterUrl,
+              stillUrl: artwork.backdropUrl || artwork.posterUrl,
               subtitles: epSubtitles,
             };
           })
@@ -444,9 +462,9 @@ async function scrapeInternetArchiveSeries(
           overview,
           firstAirYear: parsedSeriesYear && parsedSeriesYear >= 1920 ? parsedSeriesYear : null,
           language: normLang,
-          posterUrl,
-          backdropUrl: posterUrl,
-          rating: 7.7,
+          posterUrl: artwork.posterUrl,
+          backdropUrl: artwork.backdropUrl,
+          rating: 7.8,
           genres: inferGenres(`${showTitle} ${overview}`, 'Drama'),
           episodes: dedupedEps,
         };
@@ -524,7 +542,7 @@ async function scrapeWikiFlix(
         const yearNum = entry.year ? Number.parseInt(String(entry.year).slice(0, 4), 10) : NaN;
         const runtimeNum = entry.minutes ? Number.parseInt(String(entry.minutes), 10) : NaN;
         const posterUrl = entry.image
-          ? `https://commons.wikimedia.org/wiki/Special:FilePath/${encodeURIComponent(entry.image)}?width=500`
+          ? `https://commons.wikimedia.org/wiki/Special:FilePath/${encodeURIComponent(entry.image)}?width=1280`
           : null;
 
         const iaFile = entry.files?.find((f) => f.property === 724 && f.key);
@@ -926,9 +944,256 @@ async function scrapeWithPythonScrapling(query?: string, page = 1): Promise<Scra
     }));
 }
 
+// Cinemata (https://cinemata.org) — Listed on FMHY Film Archives (Asia-Pacific & world cinema with HD MP4/HLS streams)
+async function scrapeCinemataMovies(
+  query?: string,
+  limit = 6,
+  page = 1,
+  language?: string,
+): Promise<ScrapedMovieCandidate[]> {
+  try {
+    const startPage = Math.max(1, ((page - 1) * 2) + 1);
+    const urls = query?.trim()
+      ? [`https://cinemata.org/api/v1/search?q=${encodeURIComponent(query.trim())}&page=${page}`]
+      : [
+          `https://cinemata.org/api/v1/media?page=${startPage + 2}`,
+          `https://cinemata.org/api/v1/media?page=${startPage + 3}`,
+        ];
+
+    const listResponses = await Promise.all(
+      urls.map(async (u) => {
+        const resp = await scraplingFetch(u, { accept: 'application/json', timeoutMs: 6000, retries: 1 });
+        if (!resp.ok) return [];
+        const json = (await resp.json()) as {
+          results?: Array<{
+            friendly_token: string;
+            title?: string;
+            duration?: number;
+            thumbnail_url?: string | null;
+            add_date?: string;
+          }>;
+        };
+        return json.results || [];
+      }),
+    );
+
+    const candidates = listResponses
+      .flat()
+      .filter(
+        (r) =>
+          r.friendly_token &&
+          r.title &&
+          typeof r.duration === 'number' &&
+          r.duration >= MIN_FEATURE_MOVIE_SECONDS &&
+          !STRICT_NON_MOVIE_OR_SERIES_RX.test(r.title),
+      )
+      .slice(0, limit + 3);
+
+    const resolved = await Promise.all(
+      candidates.map(async (c): Promise<ScrapedMovieCandidate | null> => {
+        try {
+          const detailResp = await scraplingFetch(
+            `https://cinemata.org/api/v1/media/${encodeURIComponent(c.friendly_token)}`,
+            { accept: 'application/json', timeoutMs: 4500, retries: 1 },
+          );
+          if (!detailResp.ok) return null;
+          const detail = (await detailResp.json()) as {
+            title?: string;
+            description?: string;
+            duration?: number;
+            add_date?: string;
+            media_language?: Array<{ title?: string }> | string;
+            poster_url?: string | null;
+            thumbnail_url?: string | null;
+            hls_info?: { master_file?: string };
+            encodings_info?: Record<string, { h264?: { url?: string; size?: string } }>;
+          };
+
+          const title = (detail.title || c.title || '').trim().slice(0, 180);
+          const overview = stripHtml(detail.description || 'Feature film from Cinemata open cinema archive.').slice(0, 600);
+          if (title.length < 3 || STRICT_NON_MOVIE_OR_SERIES_RX.test(`${title} ${overview}`)) return null;
+
+          const toAbs = (p?: string | null) => {
+            if (!p) return null;
+            return p.startsWith('http') ? p : `https://cinemata.org${p.startsWith('/') ? '' : '/'}${p}`;
+          };
+
+          const mp4Url =
+            toAbs(detail.encodings_info?.['1080']?.h264?.url) ||
+            toAbs(detail.encodings_info?.['720']?.h264?.url) ||
+            toAbs(detail.encodings_info?.['480']?.h264?.url);
+          const hlsUrl = toAbs(detail.hls_info?.master_file);
+          const streamUrl = mp4Url || hlsUrl;
+          if (!isSafeHttpUrl(streamUrl)) return null;
+
+          const rawLang = Array.isArray(detail.media_language)
+            ? detail.media_language[0]?.title
+            : typeof detail.media_language === 'string'
+              ? detail.media_language
+              : 'en';
+          const normLang = normalizeLanguageCode(rawLang, 'en');
+          if (language && language !== 'all' && normLang !== normalizeLanguageCode(language, 'en')) {
+            return null;
+          }
+
+          const rawYear = extractYearFromText(title, detail.add_date);
+          const thumb = toAbs(detail.poster_url) || toAbs(detail.thumbnail_url) || upgradeArtworkUrl(c.thumbnail_url);
+          const hdArt = await resolveHdArtwork({
+            title,
+            year: rawYear,
+            mediaType: 'movie',
+            existingPosterUrl: thumb,
+            existingBackdropUrl: thumb,
+          });
+          const durSec = Math.round(detail.duration || c.duration || MIN_FEATURE_MOVIE_SECONDS);
+
+          return {
+            externalRef: `cinemata:${c.friendly_token}`,
+            sourceSite: 'Cinemata',
+            title,
+            overview,
+            releaseYear: rawYear,
+            runtimeMinutes: Math.max(40, Math.round(durSec / 60)),
+            language: normLang,
+            posterUrl: hdArt.posterUrl,
+            backdropUrl: hdArt.backdropUrl,
+            rating: 7.6,
+            genres: inferGenres(`${title} ${overview}`, 'Documentary'),
+            streamUrl,
+            format: mp4Url ? 'mp4' : 'hls',
+            qualityLabel: detail.encodings_info?.['1080']?.h264?.url ? '1080p' : '720p',
+            fileSizeBytes: 0,
+            durationSeconds: durSec,
+            subtitleUrl: null,
+            subtitles: [],
+            attributionText: 'Cinemata Open Cinema Archive (FMHY)',
+          };
+        } catch {
+          return null;
+        }
+      }),
+    );
+
+    return resolved.filter((m): m is ScrapedMovieCandidate => m !== null).slice(0, limit);
+  } catch {
+    return [];
+  }
+}
+
+// RetroFlix (https://retroflix.org) — Listed on FMHY Classics / Public Domain
+async function scrapeRetroFlixArchives(
+  query?: string,
+  limit = 6,
+  page = 1,
+): Promise<ScrapedMovieCandidate[]> {
+  try {
+    const qParam = query?.trim() ? `&search=${encodeURIComponent(query.trim())}` : '';
+    const resp = await scraplingFetch(
+      `https://retroflix.org/wp-json/wp/v2/watch?per_page=18&page=${Math.max(1, page)}${qParam}`,
+      { accept: 'application/json', timeoutMs: 6000, retries: 1 },
+    );
+    if (!resp.ok) return [];
+    const posts = (await resp.json()) as Array<{
+      link?: string;
+      title?: { rendered?: string };
+      excerpt?: { rendered?: string };
+    }>;
+    if (!Array.isArray(posts)) return [];
+
+    const candidates = posts.slice(0, limit + 6);
+    const resolved = await Promise.all(
+      candidates.map(async (post): Promise<ScrapedMovieCandidate | null> => {
+        if (!post.link || !isSafeHttpUrl(post.link)) return null;
+        try {
+          const pageResp = await scraplingFetch(post.link, { accept: 'text/html', timeoutMs: 4500, retries: 0 });
+          if (!pageResp.ok) return null;
+          const html = await pageResp.text();
+          const discovered = discoverArchiveIdsFromText(html);
+          const iaId = discovered.archiveIds[0];
+          if (!iaId) return null;
+          const cleanTitle = stripHtml(post.title?.rendered || iaId.replace(/[_-]+/g, ' '));
+          const overview = stripHtml(post.excerpt?.rendered || '') || 'Classic public-domain film indexed on RetroFlix (FMHY).';
+          return resolveArchiveIdentifierMovie(iaId, {
+            externalRef: `retroflix:${iaId}`,
+            sourceSite: 'RetroFlix',
+            title: cleanTitle,
+            year: extractYearFromText(cleanTitle, overview),
+            overview,
+            attributionText: 'RetroFlix / Internet Archive (FMHY)',
+          });
+        } catch {
+          return null;
+        }
+      }),
+    );
+
+    return resolved.filter((m): m is ScrapedMovieCandidate => m !== null).slice(0, limit);
+  } catch {
+    return [];
+  }
+}
+
+// FMHY Live Directory Crawler (https://raw.githubusercontent.com/fmhy/edit/main/docs/video.md + publicdomainmovie.net / cinetimes)
+let cachedFmhyArchiveUrls: string[] | null = null;
+let cachedFmhyFetchedAt = 0;
+
+async function scrapeFmhyOpenArchives(query?: string, limit = 6, page = 1): Promise<ScrapedMovieCandidate[]> {
+  try {
+    if (!cachedFmhyArchiveUrls || Date.now() - cachedFmhyFetchedAt > 1000 * 60 * 30) {
+      const mdResp = await scraplingFetch(
+        'https://raw.githubusercontent.com/fmhy/edit/main/docs/video.md',
+        { accept: 'text/plain', timeoutMs: 6000, retries: 1 },
+      );
+      if (mdResp.ok) {
+        const md = await mdResp.text();
+        const sectionStart = md.indexOf('## ▷ Classics / Public Domain');
+        const sectionEnd = md.indexOf('# ► Live TV', sectionStart);
+        const slice = sectionStart >= 0 ? md.slice(sectionStart, sectionEnd > sectionStart ? sectionEnd : sectionStart + 8000) : md;
+        const urls = Array.from(new Set(slice.match(/https?:\/\/[^\s)]+/g) || [])).filter((u) =>
+          /archive\.org|publicdomainmovie\.net|cinetimes\.org|retroflix\.org|cinemata\.org/i.test(u),
+        );
+        cachedFmhyArchiveUrls = urls;
+        cachedFmhyFetchedAt = Date.now();
+      }
+    }
+
+    const targets = [
+      'https://publicdomainmovie.net/',
+      'https://publicdomainmovie.net/feature_movies?page=' + Math.max(0, (page - 1) % 10),
+      'https://cinetimes.org/en/',
+      ...(cachedFmhyArchiveUrls || []).filter((u) => u.includes('archive.org/details/')),
+    ];
+    const pickedUrl = targets[(page - 1) % targets.length];
+    if (!pickedUrl || !isSafeHttpUrl(pickedUrl)) return [];
+
+    const pageResp = await scraplingFetch(pickedUrl, { accept: 'text/html', timeoutMs: 5500, retries: 1 });
+    if (!pageResp.ok) return [];
+    const html = await pageResp.text();
+    const discovered = discoverArchiveIdsFromText(html);
+    const ids = query?.trim()
+      ? discovered.archiveIds.filter((id) => id.toLowerCase().includes(query.trim().toLowerCase()))
+      : discovered.archiveIds;
+
+    const sliceIds = ids.slice(0, limit + 4);
+    const resolved = await Promise.all(
+      sliceIds.map((id) =>
+        resolveArchiveIdentifierMovie(id, {
+          externalRef: `fmhy:${id}`,
+          sourceSite: 'FMHY Archives',
+          title: id.replace(/[_-]+/g, ' '),
+          attributionText: 'FMHY Classics / Internet Archive',
+        }),
+      ),
+    );
+    return resolved.filter((m): m is ScrapedMovieCandidate => m !== null).slice(0, limit);
+  } catch {
+    return [];
+  }
+}
+
 export async function scrapeMultiSiteCatalog(
   query?: string,
-  limitPerSource = 6,
+  limitPerSource = 8,
   page = 1,
   language?: string,
   yearRange?: string,
@@ -936,9 +1201,12 @@ export async function scrapeMultiSiteCatalog(
   const safePage = Math.max(1, Math.min(30, page));
   const tasks = await Promise.allSettled([
     scrapeInternetArchiveMovies(query, limitPerSource, safePage, language, yearRange),
-    scrapeInternetArchiveSeries(query, Math.max(4, Math.floor(limitPerSource * 0.7)), safePage, language, yearRange),
+    scrapeInternetArchiveSeries(query, Math.max(5, Math.floor(limitPerSource * 0.75)), safePage, language, yearRange),
     scrapeWikiFlix(query, limitPerSource, safePage, language),
-    scrapeGitHubPublicDomainIndex(query, Math.max(4, Math.floor(limitPerSource * 0.7)), safePage),
+    scrapeGitHubPublicDomainIndex(query, Math.max(5, Math.floor(limitPerSource * 0.75)), safePage),
+    scrapeCinemataMovies(query, limitPerSource, safePage, language),
+    scrapeRetroFlixArchives(query, Math.max(4, Math.floor(limitPerSource * 0.6)), safePage),
+    scrapeFmhyOpenArchives(query, Math.max(4, Math.floor(limitPerSource * 0.6)), safePage),
     scrapeAgentReachExa(query, limitPerSource, safePage, language, yearRange),
     scrapeAgentReachJina(query, limitPerSource, safePage),
     scrapeAgentReachPython(query, safePage),
@@ -954,6 +1222,9 @@ export async function scrapeMultiSiteCatalog(
     'Internet Archive TV',
     'WikiFlix',
     'GitHub Public Domain Index',
+    'Cinemata',
+    'RetroFlix',
+    'FMHY Archives',
     'Agent-Reach Exa',
     'Agent-Reach Jina',
     'Agent-Reach Python',

@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Check, ChevronLeft, ChevronRight, Info, Play, Plus } from 'lucide-react';
 import type { MovieItem } from '../../packages/shared/src/types.ts';
 import { getLanguageLabel } from '../../services/metadata/src/language-utils.ts';
+import { upgradeHdImageUrl } from '../lib/image-utils.ts';
 
 interface HeroBillboardProps {
   items: MovieItem[];
@@ -25,7 +26,10 @@ export const HeroBillboard: React.FC<HeroBillboardProps> = ({
   const safeIndex = index % items.length;
   const current = items[safeIndex];
   const inWatchlist = watchlistKeys.has(`movie:${current.id}`);
-  const backdrop = current.backdropUrl || current.posterUrl;
+  const hdPoster = upgradeHdImageUrl(current.posterUrl);
+  const hdBackdrop = upgradeHdImageUrl(current.backdropUrl);
+  const backdrop = hdBackdrop || hdPoster;
+  const isDistinctLandscape = Boolean(hdBackdrop && hdPoster && hdBackdrop !== hdPoster);
   const showBackdrop = Boolean(backdrop && !imgFailedMap[current.id]);
 
   return (
@@ -38,11 +42,13 @@ export const HeroBillboard: React.FC<HeroBillboardProps> = ({
         <div className="relative overflow-hidden rounded-2xl border border-white/15 bg-[#181818] min-h-[430px] flex flex-col justify-end shadow-2xl">
           {showBackdrop ? (
             <img
-              src={backdrop!}
+              src={(hdPoster || backdrop)!}
               alt={current.title}
+              decoding="async"
+              fetchPriority="high"
               referrerPolicy="no-referrer"
               onError={() => setImgFailedMap((m) => ({ ...m, [current.id]: true }))}
-              className="absolute inset-0 h-full w-full object-cover"
+              className="absolute inset-0 h-full w-full object-cover object-top"
             />
           ) : (
             <div className="absolute inset-0 bg-gradient-to-br from-[#2a1215] via-[#181818] to-[#141414]" />
@@ -119,13 +125,41 @@ export const HeroBillboard: React.FC<HeroBillboardProps> = ({
       {/* Desktop Edge-to-Edge Netflix Billboard (>= md) */}
       <div className="hidden md:flex relative min-h-[520px] lg:min-h-[600px] items-end pb-14 pt-24">
         {showBackdrop ? (
-          <img
-            src={backdrop!}
-            alt={current.title}
-            referrerPolicy="no-referrer"
-            onError={() => setImgFailedMap((m) => ({ ...m, [current.id]: true }))}
-            className="absolute inset-0 h-full w-full object-cover object-center"
-          />
+          isDistinctLandscape ? (
+            <img
+              src={backdrop!}
+              alt={current.title}
+              decoding="async"
+              fetchPriority="high"
+              referrerPolicy="no-referrer"
+              onError={() => setImgFailedMap((m) => ({ ...m, [current.id]: true }))}
+              className="absolute inset-0 h-full w-full object-cover object-center"
+            />
+          ) : (
+            <>
+              <img
+                src={backdrop!}
+                alt=""
+                aria-hidden="true"
+                decoding="async"
+                referrerPolicy="no-referrer"
+                onError={() => setImgFailedMap((m) => ({ ...m, [current.id]: true }))}
+                className="absolute inset-0 h-full w-full object-cover object-center scale-110 blur-2xl opacity-45"
+              />
+              {hdPoster && (
+                <div className="pointer-events-none absolute right-12 lg:right-24 top-1/2 -translate-y-1/2 z-[5] hidden lg:block">
+                  <img
+                    src={hdPoster}
+                    alt={current.title}
+                    decoding="async"
+                    fetchPriority="high"
+                    referrerPolicy="no-referrer"
+                    className="h-[420px] w-[280px] rounded-lg object-cover shadow-[0_24px_60px_rgba(0,0,0,0.85)] border border-white/15"
+                  />
+                </div>
+              )}
+            </>
+          )
         ) : (
           <div className="absolute inset-0 bg-gradient-to-br from-[#2a1215] via-[#181818] to-[#141414]" />
         )}

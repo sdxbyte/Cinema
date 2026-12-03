@@ -368,7 +368,7 @@ export class CinemaDatabase {
 
   private seedFixturesIfEmpty(): void {
     const isTestEnv = Boolean(process.env.VITEST || process.env.NODE_ENV === 'test');
-    const targetSeedVersion = isTestEnv ? 'test-v1' : 'strict-movies-series-v4';
+    const targetSeedVersion = isTestEnv ? 'test-v1' : 'strict-movies-series-hd-v6';
     const verRow = this.db
       .prepare('SELECT value FROM catalog_meta WHERE key = ?')
       .get('seed_version') as { value: string } | undefined;
@@ -519,12 +519,23 @@ export class CinemaDatabase {
     // Populate pre-scraped verified feature movies and series immediately on fresh DB startup
     this.db.exec('BEGIN IMMEDIATE');
     try {
-      const featuredIndex = Math.max(
-        0,
-        SCRAPED_SEED.movies.findIndex(
-          (m) => (m.releaseYear || 0) >= 2020 && ((m.subtitles?.length || 0) > 0 || Boolean(m.subtitleUrl)),
-        ),
+      const featuredWithSubs2020 = SCRAPED_SEED.movies.findIndex(
+        (m) => (m.releaseYear || 0) >= 2020 && ((m.subtitles?.length || 0) > 0 || Boolean(m.subtitleUrl)),
       );
+      const featuredWithSubsModern = SCRAPED_SEED.movies.findIndex(
+        (m) => (m.releaseYear || 0) >= 2000 && ((m.subtitles?.length || 0) > 0 || Boolean(m.subtitleUrl)),
+      );
+      const featuredWithAnySubs = SCRAPED_SEED.movies.findIndex(
+        (m) => (m.subtitles?.length || 0) > 0 || Boolean(m.subtitleUrl),
+      );
+      const featuredIndex =
+        featuredWithSubs2020 >= 0
+          ? featuredWithSubs2020
+          : featuredWithSubsModern >= 0
+            ? featuredWithSubsModern
+            : featuredWithAnySubs >= 0
+              ? featuredWithAnySubs
+              : 0;
       for (let i = 0; i < SCRAPED_SEED.movies.length; i += 1) {
         this.insertScrapedMovieTx(SCRAPED_SEED.movies[i], i === featuredIndex);
       }

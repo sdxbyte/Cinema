@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Check, Film, Play, Plus } from 'lucide-react';
+import { upgradeHdImageUrl } from '../lib/image-utils.ts';
 
 interface MediaPosterCardProps {
   title: string;
@@ -35,6 +36,7 @@ export const MediaPosterCard: React.FC<MediaPosterCardProps> = ({
   onSelect,
 }) => {
   const [imgFailed, setImgFailed] = useState(false);
+  const resolvedPoster = upgradeHdImageUrl(posterUrl);
 
   const aspectClass = variant === 'landscape' ? 'aspect-video' : 'aspect-[2/3]';
 
@@ -71,11 +73,12 @@ export const MediaPosterCard: React.FC<MediaPosterCardProps> = ({
           aria-label={title}
           className="block h-full w-full text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-white"
         >
-          {posterUrl && !imgFailed ? (
+          {resolvedPoster && !imgFailed ? (
             <img
-              src={posterUrl}
+              src={resolvedPoster}
               alt={title}
               loading="lazy"
+              decoding="async"
               referrerPolicy="no-referrer"
               onError={() => setImgFailed(true)}
               className="h-full w-full object-cover"

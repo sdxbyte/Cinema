@@ -18,6 +18,12 @@ import {
   parseExaSearchText,
 } from '../../services/metadata/src/agent-reach.ts';
 import { extractVideoCandidatesFromHtml, isSafeHttpUrl } from '../../services/metadata/src/scrapling-engine.ts';
+import {
+  cleanArtworkTitle,
+  extractArchiveHighResImages,
+  isLowQualityThumbnailUrl,
+  upgradeArtworkUrl,
+} from '../../services/metadata/src/hd-artwork.ts';
 import type { MediaSource, SourceAdapterConfig } from '../../packages/shared/src/types.ts';
 
 describe('Auth & Media Cryptography', () => {
@@ -261,5 +267,32 @@ describe('Agent-Reach Semantic Discovery, Anti-Bot Guard & Subtitle Parser', () 
       'Hello world',
     ].join('\n');
     expect(cleanVttToText(vtt)).toBe('Hello world');
+  });
+});
+
+describe('HD Artwork Resolver & Quality Guards', () => {
+  it('cleans edition/codec suffixes, detects low-res URLs, and upgrades CDN dimensions to HD', () => {
+    expect(cleanArtworkTitle('Samurai Champloo - Complete Series (2004) [1080p BluRay]')).toBe('Samurai Champloo');
+    expect(isLowQualityThumbnailUrl('https://archive.org/services/img/sample-film')).toBe(true);
+    expect(isLowQualityThumbnailUrl('https://commons.wikimedia.org/wiki/Special:FilePath/Poster.jpg?width=500')).toBe(true);
+
+    const upgradedWiki = upgradeArtworkUrl('https://commons.wikimedia.org/wiki/Special:FilePath/Poster.jpg?width=500');
+    expect(upgradedWiki).toBe('https://commons.wikimedia.org/wiki/Special:FilePath/Poster.jpg?width=1280');
+    expect(isLowQualityThumbnailUrl(upgradedWiki)).toBe(false);
+
+    expect(
+      upgradeArtworkUrl('https://m.media-amazon.com/images/M/MV5BTest@._V1_UX182_CR0,0,182,268_AL_.jpg'),
+    ).toBe('https://m.media-amazon.com/images/M/MV5BTest@._V1_SX1000.jpg');
+
+    const extracted = extractArchiveHighResImages(
+      [
+        { name: '__ia_thumb.jpg', size: '17639' },
+        { name: 'cover-poster-hd.jpg', size: '1420000' },
+        { name: 'film.thumbs/movie_000240.jpg', size: '68000' },
+      ],
+      'sample-id',
+    );
+    expect(extracted.coverUrl).toBe('https://archive.org/download/sample-id/cover-poster-hd.jpg');
+    expect(extracted.frameBackdropUrl).toBe('https://archive.org/download/sample-id/film.thumbs/movie_000240.jpg');
   });
 });
