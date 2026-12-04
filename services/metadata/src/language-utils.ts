@@ -183,6 +183,46 @@ const LANGUAGE_ALIASES: Record<string, string> = {
   georgian: 'ka',
 };
 
+const ISO1_TO_ISO2: Record<string, string> = {
+  en: 'eng',
+  hi: 'hin',
+  es: 'spa',
+  fr: 'fra',
+  de: 'deu',
+  it: 'ita',
+  ja: 'jpn',
+  ko: 'kor',
+  zh: 'zho',
+  pt: 'por',
+  ru: 'rus',
+  ar: 'ara',
+  sv: 'swe',
+  bn: 'ben',
+  ta: 'tam',
+  te: 'tel',
+  ml: 'mal',
+  mr: 'mar',
+  pa: 'pan',
+  ur: 'urd',
+  nl: 'nld',
+  pl: 'pol',
+  tr: 'tur',
+  uk: 'ukr',
+  fa: 'fas',
+  da: 'dan',
+  fi: 'fin',
+  no: 'nor',
+  cs: 'ces',
+  el: 'ell',
+  he: 'heb',
+  th: 'tha',
+  vi: 'vie',
+  id: 'ind',
+  hu: 'hun',
+  ro: 'ron',
+  ka: 'kat',
+};
+
 export function normalizeLanguageCode(raw?: string | null, fallback = 'en'): string {
   if (!raw || typeof raw !== 'string') return fallback;
   const cleaned = raw
@@ -202,11 +242,96 @@ export function normalizeLanguageCode(raw?: string | null, fallback = 'en'): str
   const base = cleaned.split(/[-_\s]+/)[0];
   if (base && LANGUAGE_ALIASES[base]) return LANGUAGE_ALIASES[base];
 
-  for (const [alias, iso] of Object.entries(LANGUAGE_ALIASES)) {
-    if (alias.length >= 4 && cleaned.includes(alias)) return iso;
+  const tokens = cleaned.split(/[^a-z]+/).filter(Boolean);
+  for (const tok of tokens) {
+    if (LANGUAGE_ALIASES[tok]) return LANGUAGE_ALIASES[tok];
   }
 
   return /^[a-z]{2}$/.test(base) ? base : fallback;
+}
+
+export function toIso639_1(raw?: string | null, fallback = 'en'): string {
+  return normalizeLanguageCode(raw, fallback);
+}
+
+export function toIso639_2(raw?: string | null, fallback = 'eng'): string {
+  const iso1 = normalizeLanguageCode(raw, '');
+  if (!iso1) return fallback;
+  return ISO1_TO_ISO2[iso1] || fallback;
+}
+
+export function languageCodesMatch(a?: string | null, b?: string | null): boolean {
+  if (!a || !b) return false;
+  return normalizeLanguageCode(a, '') === normalizeLanguageCode(b, '');
+}
+
+const MULTI_LANG_KEYWORDS: Array<[RegExp, string]> = [
+  [/\b(?:hindi|hin)\b/i, 'hi'],
+  [/\b(?:english|eng)\b/i, 'en'],
+  [/\b(?:spanish|espanol|spa|castellano)\b/i, 'es'],
+  [/\b(?:french|francais|fra|fre)\b/i, 'fr'],
+  [/\b(?:german|deutsch|deu|ger)\b/i, 'de'],
+  [/\b(?:japanese|jpn|jap)\b/i, 'ja'],
+  [/\b(?:korean|kor)\b/i, 'ko'],
+  [/\b(?:chinese|mandarin|cantonese|zho|chi)\b/i, 'zh'],
+  [/\b(?:tamil|tam)\b/i, 'ta'],
+  [/\b(?:telugu|tel)\b/i, 'te'],
+  [/\b(?:malayalam|mal)\b/i, 'ml'],
+  [/\b(?:marathi|mar)\b/i, 'mr'],
+  [/\b(?:bengali|bangla|ben)\b/i, 'bn'],
+  [/\b(?:punjabi|pan)\b/i, 'pa'],
+  [/\b(?:urdu|urd)\b/i, 'ur'],
+  [/\b(?:italian|italiano|ita)\b/i, 'it'],
+  [/\b(?:portuguese|portugues|por)\b/i, 'pt'],
+  [/\b(?:russian|rus)\b/i, 'ru'],
+  [/\b(?:arabic|ara)\b/i, 'ar'],
+  [/\b(?:turkish|tur)\b/i, 'tr'],
+];
+
+export function parseAudioLanguagesFromText(
+  inputs: Array<string | string[] | null | undefined> | string,
+  fallbackLang = 'en',
+): string[] {
+  const list = Array.isArray(inputs) ? inputs : [inputs];
+  const found: string[] = [];
+  const add = (code: string) => {
+    if (code && !found.includes(code)) found.push(code);
+  };
+
+  for (const item of list) {
+    if (!item) continue;
+    if (Array.isArray(item)) {
+      for (const entry of item) {
+        if (entry) {
+          const parsed = normalizeLanguageCode(String(entry), '');
+          if (parsed) add(parsed);
+          for (const [rx, code] of MULTI_LANG_KEYWORDS) {
+            if (rx.test(String(entry))) add(code);
+          }
+        }
+      }
+      continue;
+    }
+    const raw = String(item).trim();
+    if (LANGUAGE_ALIASES[raw.toLowerCase()]) {
+      add(LANGUAGE_ALIASES[raw.toLowerCase()]);
+    }
+    // Split structured metadata lists like "Hindi; English" or "hin, eng"
+    const segments = raw.split(/[\/,;:|{}()[\]]+/).map((s) => s.trim()).filter(Boolean);
+    if (segments.length > 1) {
+      for (const seg of segments) {
+        if (LANGUAGE_ALIASES[seg.toLowerCase()]) add(LANGUAGE_ALIASES[seg.toLowerCase()]);
+      }
+    }
+    for (const [rx, code] of MULTI_LANG_KEYWORDS) {
+      if (rx.test(raw)) add(code);
+    }
+  }
+
+  if (found.length === 0 && fallbackLang) {
+    add(normalizeLanguageCode(fallbackLang, fallbackLang));
+  }
+  return found;
 }
 
 export function getLanguageLabel(code: string): string {

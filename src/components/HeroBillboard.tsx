@@ -37,86 +37,134 @@ export const HeroBillboard: React.FC<HeroBillboardProps> = ({
       aria-label="Featured title"
       className="relative w-full overflow-hidden bg-[#141414]"
     >
-      {/* Mobile Netflix Hero Card (< md) */}
-      <div className="md:hidden px-4 pt-3 pb-2">
-        <div className="relative overflow-hidden rounded-2xl border border-white/15 bg-[#181818] min-h-[430px] flex flex-col justify-end shadow-2xl">
-          {showBackdrop ? (
+      {/* Mobile Netflix App Framed Poster Hero (< md) */}
+      <div className="md:hidden relative pt-3 pb-4 px-5 overflow-hidden">
+        {showBackdrop && (
+          <>
             <img
               src={(hdPoster || backdrop)!}
-              alt={current.title}
+              alt=""
+              aria-hidden="true"
               decoding="async"
-              fetchPriority="high"
               referrerPolicy="no-referrer"
-              onError={() => setImgFailedMap((m) => ({ ...m, [current.id]: true }))}
-              className="absolute inset-0 h-full w-full object-cover object-top"
+              className="pointer-events-none absolute inset-0 h-full w-full object-cover scale-125 blur-3xl opacity-45"
             />
-          ) : (
-            <div className="absolute inset-0 bg-gradient-to-br from-[#2a1215] via-[#181818] to-[#141414]" />
-          )}
-          <div className="absolute inset-0 bg-gradient-to-t from-[#141414] via-[#141414]/45 to-black/20" />
+            <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-black/45 via-[#141414]/60 to-[#141414]" />
+          </>
+        )}
 
-          <div className="relative z-10 p-5 text-center space-y-3">
-            <p className="text-[11px] font-semibold tracking-wide text-[#e50914]">
-              Featured Now
-            </p>
-            <h1 className="font-display text-2xl font-extrabold tracking-tight text-white text-balance">
-              {current.title}
-            </h1>
-            <div className="flex flex-wrap items-center justify-center gap-1.5 text-xs text-zinc-200 tabular-nums">
-              {current.releaseYear && <span>{current.releaseYear}</span>}
-              {current.runtimeMinutes && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span>{current.runtimeMinutes}m</span>
-                </>
-              )}
-              <span aria-hidden="true">·</span>
-              <span>{getLanguageLabel(current.language)}</span>
-              {current.subtitleLanguages && current.subtitleLanguages.length > 0 && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span>Subtitles</span>
-                </>
-              )}
-            </div>
+        <div className="relative z-10 mx-auto w-full max-w-[300px]">
+          <div className="relative aspect-[3/4] w-full overflow-hidden rounded-2xl border border-white/20 bg-[#181818] flex flex-col justify-end shadow-[0_24px_55px_rgba(0,0,0,0.85)]">
+            {showBackdrop ? (
+              <img
+                src={(hdPoster || backdrop)!}
+                alt={current.title}
+                decoding="async"
+                fetchPriority="high"
+                referrerPolicy="no-referrer"
+                onError={() => setImgFailedMap((m) => ({ ...m, [current.id]: true }))}
+                className="absolute inset-0 h-full w-full object-cover object-top"
+              />
+            ) : (
+              <div className="absolute inset-0 bg-gradient-to-br from-[#2a1215] via-[#181818] to-[#141414]" />
+            )}
+            <div className="absolute inset-0 bg-gradient-to-t from-black/95 via-black/35 to-transparent" />
 
-            <div className="grid grid-cols-3 gap-2.5 pt-1">
-              <button
-                type="button"
-                onClick={() => onToggleWatchlist(current)}
-                className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-md bg-white/15 px-3 py-2 text-xs font-semibold text-white backdrop-blur-sm active:scale-95 transition-transform"
-              >
-                {inWatchlist ? <Check className="h-4 w-4 text-emerald-400" /> : <Plus className="h-4 w-4" />}
-                <span>My List</span>
-              </button>
-
-              {current.availability.playable ? (
+            {items.length > 1 && (
+              <div className="absolute top-3 left-3 right-3 z-20 flex items-center justify-between">
                 <button
                   type="button"
-                  onClick={() => onPlay(current)}
-                  className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-md bg-white px-4 py-2 text-sm font-bold text-black shadow-lg active:scale-95 transition-transform"
+                  aria-label="Previous featured title"
+                  onClick={() => setIndex((prev) => (prev - 1 + items.length) % items.length)}
+                  className="flex h-8 w-8 items-center justify-center rounded-full bg-black/55 border border-white/20 text-white active:scale-90 transition-transform"
                 >
-                  <Play className="h-4 w-4 fill-current" aria-hidden="true" />
-                  <span>Watch Now</span>
+                  <ChevronLeft className="h-4 w-4" />
                 </button>
-              ) : (
+                <div className="flex items-center gap-1.5 rounded-full bg-black/50 px-2.5 py-1 backdrop-blur-sm">
+                  {items.map((item, i) => (
+                    <span
+                      key={item.id}
+                      className={`h-1.5 rounded-full transition-all ${
+                        i === safeIndex ? 'w-4 bg-[#e50914]' : 'w-1.5 bg-white/40'
+                      }`}
+                    />
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  aria-label="Next featured title"
+                  onClick={() => setIndex((prev) => (prev + 1) % items.length)}
+                  className="flex h-8 w-8 items-center justify-center rounded-full bg-black/55 border border-white/20 text-white active:scale-90 transition-transform"
+                >
+                  <ChevronRight className="h-4 w-4" />
+                </button>
+              </div>
+            )}
+
+            <div className="relative z-10 p-4 text-center space-y-2.5">
+              <p className="text-[11px] font-semibold tracking-wide text-[#e50914]">
+                Featured Now
+              </p>
+              <h1 className="font-display text-xl font-extrabold tracking-tight text-white text-balance drop-shadow-md">
+                {current.title}
+              </h1>
+              <div className="flex flex-wrap items-center justify-center gap-1.5 text-[11px] text-zinc-200 tabular-nums">
+                {current.genres.slice(0, 2).map((g, i) => (
+                  <React.Fragment key={g}>
+                    {i > 0 && <span aria-hidden="true">·</span>}
+                    <span>{g}</span>
+                  </React.Fragment>
+                ))}
+                {current.genres.length > 0 && current.releaseYear && <span aria-hidden="true">·</span>}
+                {current.releaseYear && <span>{current.releaseYear}</span>}
+                <span aria-hidden="true">·</span>
+                <span>{getLanguageLabel(current.language)}</span>
+                {current.subtitleLanguages && current.subtitleLanguages.length > 0 && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span>Subtitles</span>
+                  </>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2 pt-1">
+                {current.availability.playable ? (
+                  <button
+                    type="button"
+                    onClick={() => onPlay(current)}
+                    className="flex-1 flex min-h-[42px] items-center justify-center gap-1.5 rounded-md bg-white px-3 py-2 text-xs font-bold text-black shadow-lg active:scale-95 transition-transform"
+                  >
+                    <Play className="h-4 w-4 fill-current" aria-hidden="true" />
+                    <span>Play</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => onMoreInfo(current)}
+                    className="flex-1 flex min-h-[42px] items-center justify-center gap-1.5 rounded-md bg-white px-3 py-2 text-xs font-bold text-black shadow-lg"
+                  >
+                    <span>Open</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => onToggleWatchlist(current)}
+                  className="flex-1 flex min-h-[42px] items-center justify-center gap-1.5 rounded-md bg-zinc-700/80 px-3 py-2 text-xs font-semibold text-white backdrop-blur-sm active:scale-95 transition-transform"
+                >
+                  {inWatchlist ? <Check className="h-4 w-4 text-emerald-400" /> : <Plus className="h-4 w-4" />}
+                  <span>My List</span>
+                </button>
+
                 <button
                   type="button"
                   onClick={() => onMoreInfo(current)}
-                  className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-md bg-white px-4 py-2 text-sm font-bold text-black shadow-lg"
+                  aria-label="Details"
+                  className="flex min-h-[42px] min-w-[42px] items-center justify-center rounded-md bg-zinc-700/80 text-white backdrop-blur-sm active:scale-95 transition-transform"
                 >
-                  <span>Open</span>
+                  <Info className="h-4 w-4" />
                 </button>
-              )}
-
-              <button
-                type="button"
-                onClick={() => onMoreInfo(current)}
-                className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-md bg-white/15 px-3 py-2 text-xs font-semibold text-white backdrop-blur-sm active:scale-95 transition-transform"
-              >
-                <Info className="h-4 w-4" />
-                <span>Details</span>
-              </button>
+              </div>
             </div>
           </div>
         </div>

@@ -33,6 +33,7 @@ import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
+import androidx.activity.OnBackPressedCallback
 import androidx.annotation.OptIn
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.WindowCompat
@@ -42,6 +43,7 @@ import androidx.media3.common.AudioAttributes as Media3AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
@@ -103,6 +105,9 @@ class CinemaPlayerActivity : AppCompatActivity() {
     private var currentContentId = ""
     private var currentStreamUrl = ""
     private var currentFormat = "mp4"
+    private var fallbackStreamUrl = ""
+    private var fallbackFormat = "mp4"
+    private var triedMkvFallback = false
     private var currentQualityLabel = "HD"
     private var primaryAudioLanguage = "en"
     private var audioTracksJson = "[]"
@@ -171,13 +176,15 @@ class CinemaPlayerActivity : AppCompatActivity() {
 
         currentStreamUrl = intent.getStringExtra(EXTRA_STREAM_URL) ?: return finish()
         currentFormat = intent.getStringExtra(EXTRA_FORMAT) ?: "mp4"
+        fallbackStreamUrl = currentStreamUrl
+        fallbackFormat = currentFormat
         val title = intent.getStringExtra(EXTRA_TITLE) ?: "CINEMA"
         val subtitleText = intent.getStringExtra(EXTRA_SUBTITLE_TEXT) ?: ""
         currentQualityLabel = intent.getStringExtra(EXTRA_QUALITY_LABEL) ?: "HD"
         val startMs = (intent.getDoubleExtra(EXTRA_START_SECONDS, 0.0) * 1000.0).toLong()
         contentType = intent.getStringExtra(EXTRA_CONTENT_TYPE) ?: "movie"
         currentContentId = intent.getStringExtra(EXTRA_CONTENT_ID) ?: ""
-        primaryAudioLanguage = intent.getStringExtra(EXTRA_AUDIO_LANGUAGE) ?: "en"
+        primaryAudioLanguage = normalizeLangCode(intent.getStringExtra(EXTRA_AUDIO_LANGUAGE) ?: "en")
         audioTracksJson = intent.getStringExtra(EXTRA_AUDIO_TRACKS_JSON) ?: "[]"
         availableStreamsJson = intent.getStringExtra(EXTRA_AVAILABLE_STREAMS_JSON) ?: "[]"
         subsRawJson = intent.getStringExtra(EXTRA_SUBTITLES_JSON) ?: "[]"
@@ -186,6 +193,26 @@ class CinemaPlayerActivity : AppCompatActivity() {
         nextEpisodeId = intent.getStringExtra(EXTRA_NEXT_EPISODE_ID) ?: ""
         nextEpisodeTitle = intent.getStringExtra(EXTRA_NEXT_EPISODE_TITLE) ?: ""
         episodesJson = intent.getStringExtra(EXTRA_EPISODES_JSON) ?: "[]"
+
+        // Prefer direct Matroska MKV in Media3 ExoPlayer when available so dual audio tracks switch natively
+        if (!currentFormat.equals("mkv", ignoreCase = true) && availableStreamsJson.isNotBlank()) {
+            try {
+                val streams = JSONArray(availableStreamsJson)
+                for (i in 0 until streams.length()) {
+                    val obj = streams.optJSONObject(i) ?: continue
+                    val fmt = obj.optString("format", "")
+                    val url = obj.optString("streamUrl", "")
+                    if (fmt.equals("mkv", ignoreCase = true) && url.isNotBlank() && !url.contains("/api/media/remux")) {
+                        currentStreamUrl = url
+                        currentFormat = "mkv"
+                        val qLabel = obj.optString("qualityLabel", "")
+                        if (qLabel.isNotBlank()) currentQualityLabel = qLabel
+                        break
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
 
         buildNetflixPlayerUi(title, subtitleText, currentQualityLabel)
 
@@ -202,7 +229,7 @@ class CinemaPlayerActivity : AppCompatActivity() {
             .setHandleAudioBecomingNoisy(true)
             .build()
 
-        applySubtitlePreferences(exoPlayer)
+        applyAudioAndSubtitlePreferences(exoPlayer)
 
         exoPlayer.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
@@ -226,12 +253,42 @@ class CinemaPlayerActivity : AppCompatActivity() {
             override fun onTracksChanged(tracks: Tracks) {
                 updateSubtitleStatusLabel(tracks)
             }
+
+            override fun onPlayerError(error: PlaybackException) {
+                if (!triedMkvFallback &&
+                    currentFormat.equals("mkv", ignoreCase = true) &&
+                    fallbackStreamUrl.isNotBlank() &&
+                    fallbackStreamUrl != currentStreamUrl
+                ) {
+                    triedMkvFallback = true
+                    val resumePos = max(0L, exoPlayer.currentPosition)
+                    showOsd("Switching to compatible stream...")
+                    loadStreamMediaItem(fallbackStreamUrl, fallbackFormat, resumePos)
+                } else {
+                    bufferingSpinner.visibility = View.GONE
+                    setHudVisibility(true)
+                    showOsd("Stream unavailable (${error.errorCodeName})")
+                }
+            }
         })
 
         player = exoPlayer
         playerView.player = exoPlayer
         applyCaptionStyle()
         mediaSession = MediaSession.Builder(this, exoPlayer).build()
+
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                when {
+                    modalContainer.visibility == View.VISIBLE -> closeModal()
+                    isLocked -> {
+                        lockBar.visibility = View.VISIBLE
+                        showOsd("Tap Unlock Controls to exit")
+                    }
+                    else -> finish()
+                }
+            }
+        })
 
         loadStreamMediaItem(currentStreamUrl, currentFormat, startMs)
 
@@ -244,6 +301,7 @@ class CinemaPlayerActivity : AppCompatActivity() {
             "hls" -> MimeTypes.APPLICATION_M3U8
             "dash" -> MimeTypes.APPLICATION_MPD
             "webm" -> MimeTypes.VIDEO_WEBM
+            "mkv" -> MimeTypes.VIDEO_MATROSKA
             else -> MimeTypes.VIDEO_MP4
         }
         val builder = MediaItem.Builder()
@@ -262,12 +320,14 @@ class CinemaPlayerActivity : AppCompatActivity() {
                     val label = obj.optString("label", languageDisplayName(lang))
                     val isSrt = subUrl.lowercase().contains(".srt")
                     val subMime = if (isSrt) MimeTypes.APPLICATION_SUBRIP else MimeTypes.TEXT_VTT
+                    val subMatches = preferredSubLang != "off" &&
+                        normalizeLangCode(lang) == normalizeLangCode(preferredSubLang)
                     configs.add(
                         MediaItem.SubtitleConfiguration.Builder(Uri.parse(subUrl))
                             .setMimeType(subMime)
-                            .setLanguage(lang)
+                            .setLanguage(normalizeLangCode(lang))
                             .setLabel(label)
-                            .setSelectionFlags(if (lang == preferredSubLang) C.SELECTION_FLAG_DEFAULT else 0)
+                            .setSelectionFlags(if (subMatches) C.SELECTION_FLAG_DEFAULT else 0)
                             .build()
                     )
                 }
@@ -871,11 +931,12 @@ class CinemaPlayerActivity : AppCompatActivity() {
         if (audioGroups.isNotEmpty()) {
             audioGroups.forEachIndexed { idx, group ->
                 val fmt = group.getTrackFormat(0)
-                val code = fmt.language ?: primaryAudioLanguage
-                shownAudioLangs.add(code.lowercase())
-                val label = fmt.label ?: "${languageDisplayName(code)}${if (idx == 0) " [Original]" else ""}"
+                val rawCode = fmt.language ?: primaryAudioLanguage
+                val normCode = normalizeLangCode(rawCode)
+                shownAudioLangs.add(normCode)
+                val label = fmt.label ?: "${languageDisplayName(normCode)}${if (idx == 0) " [Original]" else ""}"
                 audioCol.addView(optionRow(label, group.isSelected) {
-                    primaryAudioLanguage = code
+                    primaryAudioLanguage = normCode
                     exo.trackSelectionParameters = exo.trackSelectionParameters
                         .buildUpon()
                         .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, 0))
@@ -886,19 +947,21 @@ class CinemaPlayerActivity : AppCompatActivity() {
             }
         }
 
-        // Also include alternate stream variants / metadata audio tracks
+        // Also include alternate stream variants across every declared language
         try {
             val streams = JSONArray(availableStreamsJson)
             for (i in 0 until streams.length()) {
                 val obj = streams.optJSONObject(i) ?: continue
-                val langs = obj.optJSONArray("audioTracks")
-                val code = langs?.optString(0)?.takeIf { it.isNotBlank() } ?: continue
+                val langs = obj.optJSONArray("audioTracks") ?: continue
                 val url = obj.optString("streamUrl")
+                if (url.isBlank()) continue
                 val fmt = obj.optString("format", "mp4")
                 val qLabel = obj.optString("qualityLabel", "HD")
-                if (!shownAudioLangs.contains(code.lowercase()) && url.isNotBlank()) {
-                    shownAudioLangs.add(code.lowercase())
-                    val isSelected = url == currentStreamUrl
+                for (j in 0 until langs.length()) {
+                    val code = normalizeLangCode(langs.optString(j))
+                    if (code.isBlank() || shownAudioLangs.contains(code)) continue
+                    shownAudioLangs.add(code)
+                    val isSelected = url == currentStreamUrl && primaryAudioLanguage == code
                     audioCol.addView(optionRow("${languageDisplayName(code)} ($qLabel)", isSelected) {
                         primaryAudioLanguage = code
                         currentQualityLabel = qLabel
@@ -914,12 +977,13 @@ class CinemaPlayerActivity : AppCompatActivity() {
         try {
             val arr = JSONArray(audioTracksJson)
             for (i in 0 until arr.length()) {
-                val code = arr.optString(i)
-                if (code.isNotBlank() && !shownAudioLangs.contains(code.lowercase())) {
-                    shownAudioLangs.add(code.lowercase())
-                    val isSelected = primaryAudioLanguage.equals(code, ignoreCase = true)
+                val code = normalizeLangCode(arr.optString(i))
+                if (code.isNotBlank() && !shownAudioLangs.contains(code)) {
+                    shownAudioLangs.add(code)
+                    val isSelected = primaryAudioLanguage == code
                     audioCol.addView(optionRow("${languageDisplayName(code)}${if (i == 0) " [Original]" else ""}", isSelected) {
                         primaryAudioLanguage = code
+                        applyAudioAndSubtitlePreferences(exo)
                         updateSubtitleStatusLabel(exo.currentTracks)
                         closeModal()
                     })
@@ -1225,14 +1289,20 @@ class CinemaPlayerActivity : AppCompatActivity() {
         scheduleHudAutoHide()
     }
 
-    private fun applySubtitlePreferences(exo: ExoPlayer) {
+    private fun applyAudioAndSubtitlePreferences(exo: ExoPlayer) {
         val disabled = preferredSubLang == "off"
+        val normAudio = normalizeLangCode(primaryAudioLanguage)
+        val audioCodes = listOfNotNull(normAudio, toIso639Two(normAudio)).toTypedArray()
+        val normSub = normalizeLangCode(preferredSubLang)
+        val subCodes = listOfNotNull(normSub, toIso639Two(normSub)).toTypedArray()
+
         exo.trackSelectionParameters = exo.trackSelectionParameters
             .buildUpon()
+            .setPreferredAudioLanguages(*audioCodes)
             .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, disabled)
             .apply {
                 if (!disabled && preferredSubLang.isNotBlank()) {
-                    setPreferredTextLanguage(preferredSubLang)
+                    setPreferredTextLanguages(*subCodes)
                 }
             }
             .build()
@@ -1431,8 +1501,71 @@ class CinemaPlayerActivity : AppCompatActivity() {
         else String.format(Locale.US, "%d:%02d", m, s)
     }
 
+    private fun normalizeLangCode(raw: String?): String {
+        val clean = (raw ?: "").trim().lowercase(Locale.US)
+        if (clean.isBlank()) return "en"
+        val map = mapOf(
+            "eng" to "en", "english" to "en",
+            "hin" to "hi", "hindi" to "hi",
+            "spa" to "es", "spanish" to "es",
+            "fre" to "fr", "fra" to "fr", "french" to "fr",
+            "ger" to "de", "deu" to "de", "german" to "de",
+            "jpn" to "ja", "japanese" to "ja",
+            "kor" to "ko", "korean" to "ko",
+            "chi" to "zh", "zho" to "zh", "chinese" to "zh",
+            "ita" to "it", "italian" to "it",
+            "rus" to "ru", "russian" to "ru",
+            "por" to "pt", "portuguese" to "pt",
+            "vie" to "vi", "vietnamese" to "vi",
+            "ara" to "ar", "arabic" to "ar",
+            "mar" to "mr", "marathi" to "mr",
+            "pan" to "pa", "punjabi" to "pa",
+            "tha" to "th", "thai" to "th",
+            "hun" to "hu", "hungarian" to "hu",
+            "nor" to "no", "norwegian" to "no",
+            "tam" to "ta", "tamil" to "ta",
+            "tel" to "te", "telugu" to "te",
+            "mal" to "ml", "malayalam" to "ml",
+            "kan" to "kn", "kannada" to "kn",
+            "ben" to "bn", "bengali" to "bn",
+            "urd" to "ur", "urdu" to "ur"
+        )
+        val short = clean.substringBefore("-").substringBefore("_")
+        return map[clean] ?: map[short] ?: short
+    }
+
+    private fun toIso639Two(raw: String?): String? {
+        return when (normalizeLangCode(raw)) {
+            "en" -> "eng"
+            "hi" -> "hin"
+            "es" -> "spa"
+            "fr" -> "fra"
+            "de" -> "deu"
+            "ja" -> "jpn"
+            "ko" -> "kor"
+            "zh" -> "zho"
+            "it" -> "ita"
+            "ru" -> "rus"
+            "pt" -> "por"
+            "vi" -> "vie"
+            "ar" -> "ara"
+            "mr" -> "mar"
+            "pa" -> "pan"
+            "th" -> "tha"
+            "hu" -> "hun"
+            "no" -> "nor"
+            "ta" -> "tam"
+            "te" -> "tel"
+            "ml" -> "mal"
+            "kn" -> "kan"
+            "bn" -> "ben"
+            "ur" -> "urd"
+            else -> null
+        }
+    }
+
     private fun languageDisplayName(code: String): String {
-        return when (code.lowercase()) {
+        return when (normalizeLangCode(code)) {
             "en" -> "English"
             "hi" -> "Hindi"
             "es" -> "Spanish"
@@ -1451,6 +1584,12 @@ class CinemaPlayerActivity : AppCompatActivity() {
             "th" -> "Thai"
             "hu" -> "Hungarian"
             "no" -> "Norwegian"
+            "ta" -> "Tamil"
+            "te" -> "Telugu"
+            "ml" -> "Malayalam"
+            "kn" -> "Kannada"
+            "bn" -> "Bengali"
+            "ur" -> "Urdu"
             else -> code.uppercase()
         }
     }

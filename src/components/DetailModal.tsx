@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  ArrowLeft,
   Bookmark,
   Check,
   Download,
@@ -276,12 +277,12 @@ export const DetailModal: React.FC<DetailModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-label={title}
-      className="fixed inset-0 z-50 overflow-y-auto bg-black/80 backdrop-blur-sm sm:p-6 flex items-end sm:items-start justify-center"
+      className="fixed inset-0 z-50 overflow-y-auto bg-black/80 backdrop-blur-sm sm:p-6 flex items-end sm:items-start justify-center cinema-fade-in"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="relative w-full max-w-4xl overflow-hidden rounded-t-2xl sm:rounded-2xl border border-white/10 bg-[#181818] shadow-2xl sm:my-auto max-h-[92vh] sm:max-h-none overflow-y-auto">
+      <div className="relative w-full max-w-4xl overflow-hidden rounded-t-2xl sm:rounded-2xl border border-white/10 bg-[#181818] shadow-2xl sm:my-auto max-h-[92vh] sm:max-h-none overflow-y-auto cinema-sheet-up sm:cinema-modal-pop">
         {/* Netflix Modal Backdrop */}
         <div className="relative h-60 sm:h-80 w-full bg-[#141414]">
           {backdropUrl && (
@@ -296,8 +297,16 @@ export const DetailModal: React.FC<DetailModalProps> = ({
           <button
             type="button"
             onClick={onClose}
+            aria-label="Go back"
+            className="sm:hidden absolute top-4 left-4 flex h-10 w-10 items-center justify-center rounded-full bg-[#141414]/85 text-white hover:bg-[#141414] border border-white/15 active:scale-95 transition-all"
+          >
+            <ArrowLeft className="h-5 w-5" />
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
             aria-label="Close details"
-            className="absolute top-4 right-4 flex h-10 w-10 items-center justify-center rounded-full bg-[#141414]/85 text-white hover:bg-[#141414] border border-white/15 transition-colors"
+            className="absolute top-4 right-4 flex h-10 w-10 items-center justify-center rounded-full bg-[#141414]/85 text-white hover:bg-[#141414] border border-white/15 active:scale-95 transition-all"
           >
             <X className="h-5 w-5" />
           </button>

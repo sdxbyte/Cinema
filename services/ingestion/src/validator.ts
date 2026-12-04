@@ -36,7 +36,18 @@ export function selectAuthorizedSource(
     }
 
     const adapter = getSourceAdapter(adapterConfig.adapterType);
+    const FORMAT_WEB_PRIORITY: Record<string, number> = {
+      hls: 0,
+      mp4: 1,
+      webm: 2,
+      dash: 3,
+      mkv: 4,
+    };
     const orderedAssets = [...source.assets].sort((a, b) => {
+      if (action === 'stream') {
+        const fmtDiff = (FORMAT_WEB_PRIORITY[a.format] ?? 5) - (FORMAT_WEB_PRIORITY[b.format] ?? 5);
+        if (fmtDiff !== 0) return fmtDiff;
+      }
       if (preferredQuality && a.qualityLabel === preferredQuality && b.qualityLabel !== preferredQuality) {
         return -1;
       }

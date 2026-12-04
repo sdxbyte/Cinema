@@ -10,6 +10,7 @@ import {
   MIN_SERIES_EPISODE_SECONDS,
   MIN_SERIES_EPISODES,
   normalizeLanguageCode,
+  parseAudioLanguagesFromText,
   STRICT_NON_MOVIE_OR_SERIES_RX,
 } from '../../services/metadata/src/language-utils.ts';
 
@@ -19,6 +20,7 @@ interface StandaloneMediaEntry {
   durationSeconds: number;
   fileSizeBytes: number;
   attributionText: string;
+  audioTracks: string[];
   subtitles: ExtractedSubtitleTrack[];
 }
 
@@ -41,12 +43,17 @@ function hydrateBundledSeedCatalog(): { movies: MovieItem[]; series: SeriesItem[
         : m.subtitleUrl
           ? [{ languageCode: 'en', label: 'English', format: m.subtitleUrl.endsWith('.srt') ? 'srt' : 'vtt', url: m.subtitleUrl }]
           : [];
+    const detectedAudio = parseAudioLanguagesFromText(
+      [m.language, m.title, m.streamUrl],
+      normalizeLanguageCode(m.language, 'en'),
+    );
     standaloneMediaIndex.set(`movie:${id}`, {
       streamUrl: m.streamUrl,
       format: m.format,
       durationSeconds: m.durationSeconds,
       fileSizeBytes: m.fileSizeBytes,
       attributionText: m.attributionText,
+      audioTracks: detectedAudio,
       subtitles: subs,
     });
     return {
@@ -110,6 +117,7 @@ function hydrateBundledSeedCatalog(): { movies: MovieItem[]; series: SeriesItem[
               durationSeconds: ep.durationSeconds,
               fileSizeBytes: ep.fileSizeBytes,
               attributionText: `${s.sourceSite} (Public Domain)`,
+              audioTracks: [normalizeLanguageCode(s.language, 'en')],
               subtitles: ep.subtitles || [],
             });
             return {
@@ -267,6 +275,7 @@ async function fetchArchiveMovies(
           durationSeconds: durSec,
           fileSizeBytes: Number.isFinite(sizeBytes) ? sizeBytes : 0,
           attributionText: 'Internet Archive (Open Cinema)',
+          audioTracks: parseAudioLanguagesFromText([doc.language, title, mp4.name], lang),
           subtitles,
         });
 
@@ -384,6 +393,7 @@ async function fetchArchiveSeries(
               durationSeconds: durSec,
               fileSizeBytes: Number.isFinite(sizeBytes) ? sizeBytes : 0,
               attributionText: 'Internet Archive TV (Public Domain)',
+              audioTracks: parseAudioLanguagesFromText([doc.language, showTitle, f.name], lang),
               subtitles: epSubtitles,
             });
             return {
@@ -522,6 +532,7 @@ async function fetchWikiFlixMovies(query?: string, limit = 5, page = 1, language
           durationSeconds: durSec,
           fileSizeBytes: Number.isFinite(sizeBytes) ? sizeBytes : 0,
           attributionText: 'WikiFlix / Internet Archive (Public Domain)',
+          audioTracks: parseAudioLanguagesFromText([title, mp4.name], lang),
           subtitles,
         });
         return {
@@ -642,6 +653,7 @@ async function fetchAgentReachExaMovies(
             durationSeconds: durSec,
             fileSizeBytes: Number.isFinite(sizeBytes) ? sizeBytes : 0,
             attributionText: 'Agent-Reach Exa / Internet Archive',
+            audioTracks: parseAudioLanguagesFromText([cleanTitle, mp4.name], lang),
             subtitles,
           });
           return {
@@ -763,7 +775,7 @@ export function authorizeStandalonePlayback(
     durationSeconds: entry.durationSeconds,
     fileSizeBytes: entry.fileSizeBytes,
     checksumSha256: null,
-    audioTracks: ['en'],
+    audioTracks: entry.audioTracks.length > 0 ? entry.audioTracks : ['en'],
     subtitles: entry.subtitles.map((sub, idx) => ({
       id: `sub-${contentId}-${sub.languageCode}`,
       languageCode: sub.languageCode,

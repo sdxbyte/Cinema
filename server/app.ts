@@ -14,9 +14,22 @@ import { isSupabaseConfigured } from '../packages/database/src/supabase-adapter.
 import type { AuthorizedPlaybackPayload, UserProfile } from '../packages/shared/src/types.ts';
 import { listAuthorizedAssets, selectAuthorizedSource } from '../services/ingestion/src/validator.ts';
 import { searchFreePublicDomainMovies, searchFreeTvMetadata } from '../services/metadata/src/free-sources.ts';
-import { srtToVtt } from '../services/metadata/src/language-utils.ts';
+import {
+  languageCodesMatch,
+  normalizeLanguageCode,
+  srtToVtt,
+} from '../services/metadata/src/language-utils.ts';
 import { syncScrapedCatalog } from '../services/metadata/src/multi-scraper.ts';
 import { isTmdbConfigured, searchTmdbMetadata } from '../services/metadata/src/tmdb.ts';
+import {
+  extractArchiveIdentifierFromUrl,
+  extractSubtitleTrackAsVtt,
+  fetchArchiveFilesMetadata,
+  hasFfmpegBinaries,
+  isAllowedRemoteMediaHost,
+  probeRemoteStreams,
+  spawnRemuxStream,
+} from './media-probe.ts';
 
 interface AuthenticatedRequest extends Request {
   user?: UserProfile;
@@ -515,7 +528,7 @@ export function createCinemaApp(db: CinemaDatabase) {
   });
 
   // ---------------- PLAYBACK & DOWNLOAD AUTHORIZATION ----------------
-  app.post('/api/playback/authorize', (req: AuthenticatedRequest, res) => {
+  app.post('/api/playback/authorize', async (req: AuthenticatedRequest, res) => {
     const user = resolveOptionalUser(req);
     const actorId = user?.id || 'guest';
 
@@ -531,9 +544,18 @@ export function createCinemaApp(db: CinemaDatabase) {
     }
 
     const { contentType, contentId, preferredQuality, action } = parsed.data;
-    const sources = db.getSourcesForContent(contentType, contentId);
+    const isTestEnv = Boolean(process.env.VITEST || process.env.NODE_ENV === 'test');
+    const contentLang =
+      contentType === 'movie'
+        ? db.getMovieById(contentId)?.language || 'en'
+        : (() => {
+            const ep = db.getEpisodeById(contentId);
+            return ep ? db.getSeriesById(ep.seriesId)?.language || 'en' : 'en';
+          })();
+
+    let sources = db.getSourcesForContent(contentType, contentId);
     const adaptersById = new Map(db.listAdapters().map((a) => [a.id, a]));
-    const selection = selectAuthorizedSource(sources, adaptersById, action, preferredQuality);
+    let selection = selectAuthorizedSource(sources, adaptersById, action, preferredQuality);
 
     if (!selection.ok || !selection.selected) {
       return res.status(403).json({
@@ -542,15 +564,77 @@ export function createCinemaApp(db: CinemaDatabase) {
       });
     }
 
+    // Best-effort discovery of companion Archive.org .mkv (dual audio) & subtitle files if missing
+    if (!isTestEnv && action === 'stream') {
+      const existingAssets = sources.flatMap((s) => s.assets);
+      const hasMkvAlready = existingAssets.some((a) => a.format === 'mkv');
+      const existingSubs = db.getSubtitlesForContent(contentType, contentId);
+      if (!hasMkvAlready || existingSubs.length === 0) {
+        const archiveAsset = existingAssets.find((a) => extractArchiveIdentifierFromUrl(a.storageKeyOrUrl));
+        const archiveId = archiveAsset ? extractArchiveIdentifierFromUrl(archiveAsset.storageKeyOrUrl) : null;
+        if (archiveId) {
+          const videoLeaf = archiveAsset?.storageKeyOrUrl.split('/').pop()?.split('?')[0];
+          const discovered = await fetchArchiveFilesMetadata(archiveId, contentLang, videoLeaf).catch(() => null);
+          if (discovered) {
+            let changed = false;
+            if (discovered.mkvFile && !hasMkvAlready) {
+              const targetSource = sources[0];
+              if (targetSource) {
+                const added = db.addAssetToSourceIfMissing(targetSource.id, {
+                  storageKeyOrUrl: discovered.mkvFile.url,
+                  format: 'mkv',
+                  qualityLabel: discovered.mkvFile.qualityLabel,
+                  fileSizeBytes: discovered.mkvFile.fileSizeBytes,
+                  durationSeconds: discovered.mkvFile.durationSeconds || archiveAsset?.durationSeconds || 0,
+                  audioTracks: discovered.mkvFile.audioTracks,
+                });
+                if (added) changed = true;
+              }
+            }
+            if (discovered.subtitleTracks.length > 0 && existingSubs.length === 0) {
+              db.addSubtitlesIfMissing(
+                contentType,
+                contentId,
+                discovered.subtitleTracks.map((t) => ({
+                  languageCode: t.languageCode,
+                  label: t.label,
+                  format: t.format,
+                  urlOrKey: t.url,
+                })),
+              );
+            }
+            if (changed) {
+              sources = db.getSourcesForContent(contentType, contentId);
+              const refreshed = selectAuthorizedSource(sources, adaptersById, action, preferredQuality);
+              if (refreshed.ok && refreshed.selected) {
+                selection = refreshed;
+              }
+            }
+          }
+        }
+      }
+    }
+
+    if (!selection.selected) {
+      res.status(403).json({ error: 'No authorized media source available for this title.' });
+      return;
+    }
+
     const { source, asset } = selection.selected;
     const { token, expiresAt } = signMediaAccessToken(asset.id, actorId, action, 900);
     const isLocalFixture = asset.storageKeyOrUrl.startsWith('local://fixtures/media/');
-    const streamUrl = isLocalFixture
+    let primaryAssetId = asset.id;
+    let primaryStreamUrl = isLocalFixture
       ? `/api/media-stream/${encodeURIComponent(asset.id)}?token=${encodeURIComponent(token)}`
       : buildSignedRemoteUrl(asset.storageKeyOrUrl, token, expiresAt);
+    let primaryFormat = asset.format;
+    let primaryQualityLabel = asset.qualityLabel;
+    let primaryDurationSeconds = asset.durationSeconds;
+    let primaryFileSizeBytes = asset.fileSizeBytes;
+    let primaryAudioTracks = [...asset.audioTracks];
 
     const eligibleAssets = listAuthorizedAssets(sources, adaptersById, action);
-    const availableStreams = eligibleAssets.map((item) => {
+    const availableStreams: NonNullable<AuthorizedPlaybackPayload['availableStreams']> = eligibleAssets.map((item) => {
       const signed = signMediaAccessToken(item.asset.id, actorId, action, 900);
       const localFix = item.asset.storageKeyOrUrl.startsWith('local://fixtures/media/');
       return {
@@ -565,7 +649,7 @@ export function createCinemaApp(db: CinemaDatabase) {
       };
     });
 
-    const subtitles = db
+    const subtitles: AuthorizedPlaybackPayload['subtitles'] = db
       .getSubtitlesForContent(contentType, contentId)
       .sort((a, b) => Number(b.isDefault) - Number(a.isDefault) || a.label.localeCompare(b.label))
       .map((sub) => ({
@@ -578,15 +662,102 @@ export function createCinemaApp(db: CinemaDatabase) {
           : `/api/subtitles/proxy?url=${encodeURIComponent(sub.urlOrKey)}`,
       }));
 
+    // Real ffprobe/ffmpeg inspection for dual-audio MKV or non-English stream accuracy
+    if (!isTestEnv && action === 'stream' && hasFfmpegBinaries()) {
+      const mkvAsset = eligibleAssets.find(
+        (x) => x.asset.format === 'mkv' && isAllowedRemoteMediaHost(x.asset.storageKeyOrUrl),
+      )?.asset;
+      const probeTarget =
+        mkvAsset ||
+        (isAllowedRemoteMediaHost(asset.storageKeyOrUrl) &&
+        (asset.audioTracks.length > 1 || normalizeLanguageCode(contentLang, 'en') !== 'en')
+          ? asset
+          : null);
+
+      if (probeTarget) {
+        const probe = await probeRemoteStreams(probeTarget.storageKeyOrUrl, contentLang).catch(() => null);
+        if (probe && probe.audioStreams.length > 0) {
+          const detectedLangs = Array.from(new Set(probe.audioStreams.map((s) => s.languageCode)));
+          db.updateAssetAudioTracks(probeTarget.id, detectedLangs);
+          if (probeTarget.id === primaryAssetId) {
+            primaryAudioTracks = detectedLangs;
+          }
+
+          const matchingTargetEntry = availableStreams.find((s) => s.assetId === probeTarget.id);
+          if (matchingTargetEntry) {
+            matchingTargetEntry.audioTracks = detectedLangs;
+          }
+
+          const probeSigned = signMediaAccessToken(probeTarget.id, actorId, action, 900);
+          const needsRemuxVariants =
+            probeTarget.format === 'mkv' || probe.audioStreams.length > 1;
+
+          if (needsRemuxVariants) {
+            const remuxVariants = probe.audioStreams.map((streamInfo) => ({
+              assetId: probeTarget.id,
+              qualityLabel: `${streamInfo.label} · ${probeTarget.qualityLabel}`,
+              streamUrl: `/api/media/remux?assetId=${encodeURIComponent(probeTarget.id)}&audioStream=${streamInfo.index}&token=${encodeURIComponent(probeSigned.token)}`,
+              format: 'mp4' as const,
+              fileSizeBytes: probeTarget.fileSizeBytes,
+              audioTracks: [streamInfo.languageCode],
+              isRemux: true,
+              audioStreamIndex: streamInfo.index,
+            }));
+
+            // Put playable remux language tracks first so web & selector display all audio tracks clearly
+            availableStreams.unshift(...remuxVariants);
+
+            const preferredAudioStream =
+              remuxVariants.find((v) => languageCodesMatch(v.audioTracks[0], contentLang)) ||
+              (probeTarget.format === 'mkv' ? remuxVariants[0] : undefined);
+
+            if (preferredAudioStream) {
+              const streamMatchesPreferred =
+                probeTarget.format === 'mkv' ||
+                probe.audioStreams.length > 1 ||
+                !languageCodesMatch(probe.audioStreams[0]?.languageCode, contentLang);
+
+              if (streamMatchesPreferred) {
+                primaryAssetId = probeTarget.id;
+                primaryStreamUrl = preferredAudioStream.streamUrl;
+                primaryFormat = 'mp4';
+                primaryQualityLabel = preferredAudioStream.qualityLabel;
+                primaryDurationSeconds = probeTarget.durationSeconds || asset.durationSeconds;
+                primaryFileSizeBytes = probeTarget.fileSizeBytes || asset.fileSizeBytes;
+                primaryAudioTracks = preferredAudioStream.audioTracks;
+              }
+            }
+          }
+
+          if (probe.subtitleStreams.length > 0) {
+            const existingSubLangs = new Set(subtitles.map((s) => s.languageCode));
+            for (const subStream of probe.subtitleStreams) {
+              const subUrl = `/api/subtitles/mkv?assetId=${encodeURIComponent(probeTarget.id)}&streamIndex=${subStream.index}&token=${encodeURIComponent(probeSigned.token)}`;
+              if (!existingSubLangs.has(subStream.languageCode)) {
+                existingSubLangs.add(subStream.languageCode);
+                subtitles.push({
+                  id: `mkv-sub-${probeTarget.id}-${subStream.index}`,
+                  languageCode: subStream.languageCode,
+                  label: subStream.label,
+                  isDefault: subtitles.length === 0 && subStream.languageCode === 'en',
+                  url: subUrl,
+                });
+              }
+            }
+          }
+        }
+      }
+    }
+
     const payload: AuthorizedPlaybackPayload = {
-      assetId: asset.id,
-      streamUrl,
-      format: asset.format,
-      qualityLabel: asset.qualityLabel,
-      durationSeconds: asset.durationSeconds,
-      fileSizeBytes: asset.fileSizeBytes,
+      assetId: primaryAssetId,
+      streamUrl: primaryStreamUrl,
+      format: primaryFormat,
+      qualityLabel: primaryQualityLabel,
+      durationSeconds: primaryDurationSeconds,
+      fileSizeBytes: primaryFileSizeBytes,
       checksumSha256: asset.checksumSha256,
-      audioTracks: asset.audioTracks,
+      audioTracks: primaryAudioTracks,
       availableStreams,
       subtitles,
       licenseType: source.rights.licenseType,
@@ -596,8 +767,8 @@ export function createCinemaApp(db: CinemaDatabase) {
 
     if (user) {
       db.logActivity(user.id, `media.authorize_${action}`, contentType, contentId, {
-        assetId: asset.id,
-        format: asset.format,
+        assetId: primaryAssetId,
+        format: primaryFormat,
       });
     }
 
@@ -661,6 +832,104 @@ export function createCinemaApp(db: CinemaDatabase) {
     return fs.createReadStream(filePath).pipe(res);
   });
 
+  app.get('/api/media/remux', (req, res) => {
+    const token = typeof req.query.token === 'string' ? req.query.token : '';
+    const assetId = typeof req.query.assetId === 'string' ? req.query.assetId.trim() : '';
+    const rawAudioStream = typeof req.query.audioStream === 'string' ? req.query.audioStream : '0';
+    const rawStart = typeof req.query.start === 'string' ? req.query.start : '0';
+
+    const payload = verifyMediaAccessToken(token);
+    if (!payload || !assetId || payload.assetId !== assetId) {
+      return res.status(403).json({ error: 'Invalid or expired media remux token.' });
+    }
+    if (payload.userId !== 'guest') {
+      const profile = db.getProfileById(payload.userId);
+      if (!profile || profile.status !== 'active') {
+        return res.status(403).json({ error: 'Account inactive.' });
+      }
+    }
+
+    const audioStream = Number.parseInt(rawAudioStream, 10);
+    if (!Number.isInteger(audioStream) || audioStream < 0 || audioStream > 64) {
+      return res.status(400).json({ error: 'Invalid audio stream index.' });
+    }
+    const startSeconds = Number.parseFloat(rawStart);
+    if (!Number.isFinite(startSeconds) || startSeconds < 0 || startSeconds > 43200) {
+      return res.status(400).json({ error: 'Invalid seek offset.' });
+    }
+
+    const asset = db.getAssetById(assetId);
+    if (!asset || !isAllowedRemoteMediaHost(asset.storageKeyOrUrl)) {
+      return res.status(403).json({ error: 'Media asset unavailable for remux.' });
+    }
+    if (!hasFfmpegBinaries()) {
+      return res.status(503).json({ error: 'Remux transcoding unavailable on this server runtime.' });
+    }
+
+    const proc = spawnRemuxStream(asset.storageKeyOrUrl, audioStream, startSeconds);
+    if (!proc || !proc.stdout) {
+      return res.status(500).json({ error: 'Unable to start audio stream remux.' });
+    }
+
+    res.status(200);
+    res.setHeader('Content-Type', 'video/mp4');
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+
+    let ended = false;
+    const cleanup = () => {
+      if (ended) return;
+      ended = true;
+      try {
+        proc.kill('SIGKILL');
+      } catch {
+        // ignore already exited child
+      }
+    };
+
+    req.on('close', cleanup);
+    res.on('close', cleanup);
+    proc.on('error', () => {
+      cleanup();
+      if (!res.headersSent) {
+        res.status(502).json({ error: 'Remux stream failed.' });
+      } else {
+        res.end();
+      }
+    });
+    proc.stdout.pipe(res);
+  });
+
+  app.get('/api/subtitles/mkv', async (req, res) => {
+    const token = typeof req.query.token === 'string' ? req.query.token : '';
+    const assetId = typeof req.query.assetId === 'string' ? req.query.assetId.trim() : '';
+    const rawStreamIndex = typeof req.query.streamIndex === 'string' ? req.query.streamIndex : '';
+
+    const payload = verifyMediaAccessToken(token);
+    if (!payload || !assetId || payload.assetId !== assetId) {
+      return res.status(403).json({ error: 'Invalid or expired subtitle authorization token.' });
+    }
+
+    const streamIndex = Number.parseInt(rawStreamIndex, 10);
+    if (!Number.isInteger(streamIndex) || streamIndex < 0 || streamIndex > 64) {
+      return res.status(400).json({ error: 'Invalid subtitle stream index.' });
+    }
+
+    const asset = db.getAssetById(assetId);
+    if (!asset || !isAllowedRemoteMediaHost(asset.storageKeyOrUrl)) {
+      return res.status(403).json({ error: 'Subtitle extraction unavailable for this asset.' });
+    }
+
+    const vtt = await extractSubtitleTrackAsVtt(asset.storageKeyOrUrl, streamIndex);
+    if (!vtt) {
+      return res.status(404).json({ error: 'Embedded subtitle track unavailable.' });
+    }
+
+    res.setHeader('Content-Type', 'text/vtt; charset=utf-8');
+    res.setHeader('Cache-Control', 'private, max-age=3600');
+    return res.send(vtt);
+  });
+
   app.get('/api/subtitles/proxy', async (req, res) => {
     const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
     if (!rawUrl || !isValidMediaOrAssetRef(rawUrl)) {
@@ -672,16 +941,7 @@ export function createCinemaApp(db: CinemaDatabase) {
     } catch {
       return res.status(400).json({ error: 'Malformed subtitle URL.' });
     }
-    const host = parsedUrl.hostname.toLowerCase();
-    const isAllowedSubtitleHost =
-      parsedUrl.protocol === 'https:' &&
-      (host === 'archive.org' ||
-        host.endsWith('.archive.org') ||
-        host === 'commons.wikimedia.org' ||
-        host === 'upload.wikimedia.org' ||
-        host === 'cinemata.org' ||
-        host.endsWith('.cinemata.org'));
-    if (!isAllowedSubtitleHost) {
+    if (!isAllowedRemoteMediaHost(parsedUrl.toString())) {
       return res.status(403).json({ error: 'Subtitle host not in allowlist.' });
     }
     try {

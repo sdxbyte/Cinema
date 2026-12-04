@@ -18,6 +18,7 @@ import {
   matchesYearRange,
   MIN_FEATURE_MOVIE_SECONDS,
   normalizeLanguageCode,
+  parseAudioLanguagesFromText,
 } from '../../../services/metadata/src/language-utils.ts';
 import { resolveProgressConflict, type IncomingProgressEvent } from '../../playback/src/sync.ts';
 import type {
@@ -80,6 +81,7 @@ export class CinemaDatabase {
     this.initSchema();
     this.seedFixturesIfEmpty();
     this.ensurePermanentAdmin();
+    this.backfillDualAudioAssets();
   }
 
   close(): void {
@@ -1109,12 +1111,37 @@ export class CinemaDatabase {
       )
       .run(crypto.randomUUID(), sourceId, m.attributionText, now);
 
-    this.db
-      .prepare(
-        `INSERT INTO media_assets (id, source_id, storage_key_or_url, format, quality_label, file_size_bytes, duration_seconds, is_drm_protected, audio_tracks_json, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
-      )
-      .run(assetId, sourceId, m.streamUrl, m.format, m.qualityLabel, m.fileSizeBytes, m.durationSeconds, JSON.stringify([normLang]), now);
+    const primaryAudioTracks = m.audioTracks && m.audioTracks.length > 0 ? m.audioTracks : [normLang];
+    const insertAssetStmt = this.db.prepare(
+      `INSERT INTO media_assets (id, source_id, storage_key_or_url, format, quality_label, file_size_bytes, duration_seconds, is_drm_protected, audio_tracks_json, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+    );
+    insertAssetStmt.run(
+      assetId,
+      sourceId,
+      m.streamUrl,
+      m.format,
+      m.qualityLabel,
+      m.fileSizeBytes,
+      m.durationSeconds,
+      JSON.stringify(primaryAudioTracks),
+      now,
+    );
+
+    for (const alt of m.alternateAssets || []) {
+      if (!alt.streamUrl || alt.streamUrl === m.streamUrl) continue;
+      insertAssetStmt.run(
+        crypto.randomUUID(),
+        sourceId,
+        alt.streamUrl,
+        alt.format,
+        alt.qualityLabel,
+        alt.fileSizeBytes,
+        alt.durationSeconds,
+        JSON.stringify(alt.audioTracks && alt.audioTracks.length > 0 ? alt.audioTracks : primaryAudioTracks),
+        now,
+      );
+    }
 
     const subs =
       m.subtitles && m.subtitles.length > 0
@@ -1236,12 +1263,37 @@ export class CinemaDatabase {
         )
         .run(crypto.randomUUID(), sourceId, `${s.sourceSite} (Public Domain)`, now);
 
-      this.db
-        .prepare(
-          `INSERT INTO media_assets (id, source_id, storage_key_or_url, format, quality_label, file_size_bytes, duration_seconds, is_drm_protected, audio_tracks_json, created_at)
-           VALUES (?, ?, ?, ?, '720p', ?, ?, 0, ?, ?)`,
-        )
-        .run(assetId, sourceId, ep.streamUrl, ep.format, ep.fileSizeBytes, ep.durationSeconds, JSON.stringify([normLang]), now);
+      const epAudioTracks = ep.audioTracks && ep.audioTracks.length > 0 ? ep.audioTracks : [normLang];
+      const insertEpAsset = this.db.prepare(
+        `INSERT INTO media_assets (id, source_id, storage_key_or_url, format, quality_label, file_size_bytes, duration_seconds, is_drm_protected, audio_tracks_json, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+      );
+      insertEpAsset.run(
+        assetId,
+        sourceId,
+        ep.streamUrl,
+        ep.format,
+        '720p',
+        ep.fileSizeBytes,
+        ep.durationSeconds,
+        JSON.stringify(epAudioTracks),
+        now,
+      );
+
+      for (const alt of ep.alternateAssets || []) {
+        if (!alt.streamUrl || alt.streamUrl === ep.streamUrl) continue;
+        insertEpAsset.run(
+          crypto.randomUUID(),
+          sourceId,
+          alt.streamUrl,
+          alt.format,
+          alt.qualityLabel || '720p',
+          alt.fileSizeBytes,
+          alt.durationSeconds,
+          JSON.stringify(alt.audioTracks && alt.audioTracks.length > 0 ? alt.audioTracks : epAudioTracks),
+          now,
+        );
+      }
 
       (ep.subtitles || []).forEach((sub, idx) => {
         const code = normalizeLanguageCode(sub.languageCode, normLang);
@@ -1443,6 +1495,159 @@ export class CinemaDatabase {
       urlOrKey: String(r.url_or_key),
       isDefault: Boolean(r.is_default),
     }));
+  }
+
+  private backfillDualAudioAssets(): void {
+    const verRow = this.db
+      .prepare('SELECT value FROM catalog_meta WHERE key = ?')
+      .get('dual_audio_backfill_v3') as { value: string } | undefined;
+    if (verRow?.value === 'done') return;
+
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const movieAssets = this.db
+        .prepare(
+          `SELECT ma.id as asset_id, ma.storage_key_or_url, m.title, m.language
+           FROM media_assets ma
+           JOIN media_sources ms ON ms.id = ma.source_id
+           JOIN movies m ON ms.content_type = 'movie' AND ms.content_id = m.id`,
+        )
+        .all() as Array<{ asset_id: string; storage_key_or_url: string; title: string; language: string }>;
+
+      const updateAudioStmt = this.db.prepare('UPDATE media_assets SET audio_tracks_json = ? WHERE id = ?');
+      for (const row of movieAssets) {
+        const lang = normalizeLanguageCode(row.language, 'en');
+        const detected = parseAudioLanguagesFromText([lang, row.title, row.storage_key_or_url], lang);
+        updateAudioStmt.run(JSON.stringify(detected), row.asset_id);
+      }
+
+      const epAssets = this.db
+        .prepare(
+          `SELECT ma.id as asset_id, ma.storage_key_or_url, e.title as ep_title, s.title as series_title, s.language
+           FROM media_assets ma
+           JOIN media_sources ms ON ms.id = ma.source_id
+           JOIN episodes e ON ms.content_type = 'episode' AND ms.content_id = e.id
+           JOIN series s ON e.series_id = s.id`,
+        )
+        .all() as Array<{
+          asset_id: string;
+          storage_key_or_url: string;
+          ep_title: string;
+          series_title: string;
+          language: string;
+        }>;
+
+      for (const row of epAssets) {
+        const lang = normalizeLanguageCode(row.language, 'en');
+        const detected = parseAudioLanguagesFromText(
+          [lang, row.series_title, row.ep_title, row.storage_key_or_url],
+          lang,
+        );
+        updateAudioStmt.run(JSON.stringify(detected), row.asset_id);
+      }
+
+      this.db
+        .prepare('INSERT OR REPLACE INTO catalog_meta (key, value) VALUES (?, ?)')
+        .run('dual_audio_backfill_v3', 'done');
+      this.db.exec('COMMIT');
+    } catch {
+      this.db.exec('ROLLBACK');
+    }
+  }
+
+  addAssetToSourceIfMissing(
+    sourceId: string,
+    asset: {
+      storageKeyOrUrl: string;
+      format: MediaFormat;
+      qualityLabel: string;
+      fileSizeBytes: number;
+      durationSeconds: number;
+      audioTracks: string[];
+    },
+  ): MediaAsset | null {
+    const existing = this.db
+      .prepare('SELECT id FROM media_assets WHERE source_id = ? AND storage_key_or_url = ? LIMIT 1')
+      .get(sourceId, asset.storageKeyOrUrl) as { id: string } | undefined;
+    if (existing) {
+      return this.getAssetById(existing.id);
+    }
+    const id = crypto.randomUUID();
+    const now = new Date().toISOString();
+    const tracks = asset.audioTracks.length > 0 ? asset.audioTracks : ['en'];
+    this.db
+      .prepare(
+        `INSERT INTO media_assets (id, source_id, storage_key_or_url, format, quality_label, file_size_bytes, duration_seconds, is_drm_protected, audio_tracks_json, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+      )
+      .run(
+        id,
+        sourceId,
+        asset.storageKeyOrUrl,
+        asset.format,
+        asset.qualityLabel || 'HD',
+        Math.max(0, Math.round(asset.fileSizeBytes || 0)),
+        Math.max(0, Math.round(asset.durationSeconds || 0)),
+        JSON.stringify(tracks),
+        now,
+      );
+    return this.getAssetById(id);
+  }
+
+  updateAssetAudioTracks(assetId: string, audioTracks: string[]): void {
+    const cleaned = Array.from(new Set(audioTracks.map((a) => normalizeLanguageCode(a, '')).filter(Boolean)));
+    if (cleaned.length === 0) return;
+    this.db
+      .prepare('UPDATE media_assets SET audio_tracks_json = ? WHERE id = ?')
+      .run(JSON.stringify(cleaned), assetId);
+  }
+
+  updateContentLanguage(contentType: 'movie' | 'series', contentId: string, language: string): void {
+    const norm = normalizeLanguageCode(language, 'en');
+    if (contentType === 'movie') {
+      this.db
+        .prepare('UPDATE movies SET language = ?, updated_at = ? WHERE id = ?')
+        .run(norm, new Date().toISOString(), contentId);
+    } else {
+      this.db
+        .prepare('UPDATE series SET language = ?, updated_at = ? WHERE id = ?')
+        .run(norm, new Date().toISOString(), contentId);
+    }
+  }
+
+  addSubtitlesIfMissing(
+    contentType: 'movie' | 'episode',
+    contentId: string,
+    tracks: Array<{ languageCode: string; label: string; format: 'vtt' | 'srt'; urlOrKey: string }>,
+  ): void {
+    if (tracks.length === 0) return;
+    const existing = this.getSubtitlesForContent(contentType, contentId);
+    const existingUrls = new Set(existing.map((s) => s.urlOrKey));
+    const hasDefault = existing.some((s) => s.isDefault);
+    const now = new Date().toISOString();
+    const stmt = this.db.prepare(
+      `INSERT INTO subtitles (id, content_type, content_id, language_code, label, format, url_or_key, is_default, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+    let assignedDefault = hasDefault;
+    for (const track of tracks) {
+      if (!track.urlOrKey || existingUrls.has(track.urlOrKey)) continue;
+      existingUrls.add(track.urlOrKey);
+      const code = normalizeLanguageCode(track.languageCode, 'en');
+      const isDef = !assignedDefault ? 1 : 0;
+      assignedDefault = true;
+      stmt.run(
+        crypto.randomUUID(),
+        contentType,
+        contentId,
+        code,
+        track.label || getLanguageLabel(code),
+        track.format === 'srt' ? 'srt' : 'vtt',
+        track.urlOrKey,
+        isDef,
+        now,
+      );
+    }
   }
 
   // ---------------- ADMIN CONTENT CRUD ----------------

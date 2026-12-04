@@ -47,28 +47,38 @@ test('CINEMA Netflix E2E: billboard, swimlanes, My List, search, offline playbac
   await expect(page.getByText(/Test Fixture/i)).toHaveCount(0);
   await expect(page.getByText(/NASA/i)).toHaveCount(0);
 
-  // 2. Test Era (2000-2026) and multi-language filtering on Home
-  const eraSelect = page.getByLabel('Filter catalog by era');
-  await expect(eraSelect).toBeVisible();
-  await eraSelect.selectOption('2000-2026');
+  // 2. Test Era (2000-2026) and multi-language pill bottom-sheet filtering on Home
+  const eraBtn = page.getByRole('button', { name: 'Filter catalog by era' });
+  await expect(eraBtn).toBeVisible();
+  await eraBtn.click();
+  const eraSheet = page.getByRole('dialog', { name: 'Select release era' });
+  await expect(eraSheet).toBeVisible();
+  await eraSheet.getByRole('button', { name: '2000–2026' }).click();
   await expect(page.locator('span:visible', { hasText: /2024|2025|2023|2020/ }).first()).toBeVisible({ timeout: 5000 });
-  await eraSelect.selectOption('all');
+  await eraBtn.click();
+  await page.getByRole('dialog', { name: 'Select release era' }).getByRole('button', { name: 'All Years' }).click();
 
-  const langSelect = page.getByLabel('Filter catalog by language');
-  await expect(langSelect).toBeVisible();
-  await langSelect.selectOption('hi');
+  const langBtn = page.getByRole('button', { name: 'Filter catalog by language' });
+  await expect(langBtn).toBeVisible();
+  await langBtn.click();
+  const langSheet = page.getByRole('dialog', { name: 'Select language' });
+  await expect(langSheet).toBeVisible();
+  await langSheet.getByRole('button', { name: /Hindi/i }).click();
   await expect(page.locator('span:visible', { hasText: /Hindi/i }).first()).toBeVisible({ timeout: 5000 });
-  await langSelect.selectOption('all');
+  await langBtn.click();
+  await page.getByRole('dialog', { name: 'Select language' }).getByRole('button', { name: 'All Languages' }).click();
 
-  // 3. Test Search & Top Searches view
+  // 3. Test Search, Top Searches view, and native Back stack returning to Home
   await page.getByRole('button', { name: 'Search', exact: true }).first().click();
   await expect(page.getByRole('heading', { name: 'Search Movies & Series' })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Top Searches' })).toBeVisible();
   await page.getByLabel('Search movies and series').fill('Haider');
   await expect(page.getByRole('heading', { name: /Haider/i }).first()).toBeVisible({ timeout: 8000 });
 
-  // 4. Return Home, open featured details -> verify subtitles & More Like This -> My List + Download -> Offline Playback
-  await page.getByRole('button', { name: 'Home', exact: true }).first().click();
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent('cinema:native-back')));
+  await expect(page.locator(':text-is("Featured Now"):visible')).toBeVisible({ timeout: 5000 });
+
+  // 4. Open featured details -> verify subtitles & More Like This -> My List + Download -> Offline Playback
   await page.locator('button:has-text("Details"):visible').first().click();
   const dialog = page.getByRole('dialog');
   await expect(dialog).toBeVisible();
@@ -141,6 +151,12 @@ test('CINEMA Netflix Mobile viewport renders cleanly without horizontal overflow
 
   await expect(page.locator(':text-is("Featured Now"):visible')).toBeVisible({ timeout: 10000 });
   await expect(page.getByRole('navigation', { name: 'Mobile navigation' })).toBeVisible();
+
+  // Verify mobile sub-tab Back header works cleanly
+  await page.getByRole('navigation', { name: 'Mobile navigation' }).getByRole('button', { name: 'Movies' }).click();
+  await expect(page.getByRole('button', { name: 'Go back' })).toBeVisible();
+  await page.getByRole('button', { name: 'Go back' }).click();
+  await expect(page.locator(':text-is("Featured Now"):visible')).toBeVisible({ timeout: 5000 });
 
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth);
   expect(overflow).toBe(false);

@@ -15,6 +15,7 @@ import {
   MIN_SERIES_EPISODE_SECONDS,
   MIN_SERIES_EPISODES,
   normalizeLanguageCode,
+  parseAudioLanguagesFromText,
   STRICT_NON_MOVIE_OR_SERIES_RX,
 } from './language-utils.ts';
 import { resolveHdArtwork, upgradeArtworkUrl } from './hd-artwork.ts';
@@ -54,6 +55,15 @@ export interface ScrapedMovieCandidate {
   qualityLabel: string;
   fileSizeBytes: number;
   durationSeconds: number;
+  audioTracks?: string[];
+  alternateAssets?: Array<{
+    streamUrl: string;
+    format: MediaFormat;
+    qualityLabel: string;
+    fileSizeBytes: number;
+    durationSeconds: number;
+    audioTracks: string[];
+  }>;
   subtitleUrl: string | null;
   subtitles?: ExtractedSubtitleTrack[];
   attributionText: string;
@@ -81,6 +91,15 @@ export interface ScrapedSeriesCandidate {
     fileSizeBytes: number;
     durationSeconds: number;
     stillUrl: string | null;
+    audioTracks?: string[];
+    alternateAssets?: Array<{
+      streamUrl: string;
+      format: MediaFormat;
+      qualityLabel: string;
+      fileSizeBytes: number;
+      durationSeconds: number;
+      audioTracks: string[];
+    }>;
     subtitles?: ExtractedSubtitleTrack[];
   }>;
 }
@@ -182,7 +201,7 @@ async function resolveArchiveIdentifierMovie(
     };
     const files = filesJson.result || [];
 
-    // Strict feature-film check: pick largest playable MP4 >= 40 minutes (>= 2400s) and >= 15 MB
+    // Strict feature-film check: pick largest playable MP4 (or MKV fallback) >= 40 minutes (>= 2400s) and >= 15 MB
     const mp4Candidates = files
       .filter(
         (f) =>
@@ -192,21 +211,55 @@ async function resolveArchiveIdentifierMovie(
       )
       .sort((a, b) => Number.parseInt(b.size || '0', 10) - Number.parseInt(a.size || '0', 10));
 
-    const mp4 = mp4Candidates[0];
-    if (!mp4) return null;
+    const mkvCandidates = files
+      .filter(
+        (f) =>
+          f.name.toLowerCase().endsWith('.mkv') &&
+          !/trailer|teaser|sample|preview/i.test(f.name),
+      )
+      .sort((a, b) => Number.parseInt(b.size || '0', 10) - Number.parseInt(a.size || '0', 10));
 
-    const sizeBytes = mp4.size ? Number.parseInt(mp4.size, 10) : 0;
-    const lengthSec = mp4.length ? Number.parseFloat(mp4.length) : NaN;
+    const primaryFile = mp4Candidates[0] || mkvCandidates[0];
+    if (!primaryFile) return null;
+
+    const sizeBytes = primaryFile.size ? Number.parseInt(primaryFile.size, 10) : 0;
+    const lengthSec = primaryFile.length ? Number.parseFloat(primaryFile.length) : NaN;
     if (!Number.isFinite(lengthSec) || lengthSec < MIN_FEATURE_MOVIE_SECONDS) return null;
     if (sizeBytes > 0 && sizeBytes < 15_000_000) return null;
 
-    const streamUrl = `https://archive.org/download/${encodeURIComponent(identifier)}/${mp4.name
-      .split('/')
-      .map(encodeURIComponent)
-      .join('/')}`;
+    const toArchiveUrl = (fileName: string) =>
+      `https://archive.org/download/${encodeURIComponent(identifier)}/${fileName
+        .split('/')
+        .map(encodeURIComponent)
+        .join('/')}`;
+
+    const streamUrl = toArchiveUrl(primaryFile.name);
     if (!isSafeHttpUrl(streamUrl)) return null;
+    const primaryFormat: MediaFormat = primaryFile.name.toLowerCase().endsWith('.mkv') ? 'mkv' : 'mp4';
 
     const normLang = normalizeLanguageCode(meta.language, 'en');
+    const detectedAudioTracks = parseAudioLanguagesFromText(
+      [meta.language, title, primaryFile.name, mkvCandidates[0]?.name],
+      normLang,
+    );
+    const alternateAssets: NonNullable<ScrapedMovieCandidate['alternateAssets']> = [];
+    if (mp4Candidates[0] && mkvCandidates[0]) {
+      const mkv = mkvCandidates[0];
+      const mkvUrl = toArchiveUrl(mkv.name);
+      const mkvSize = mkv.size ? Number.parseInt(mkv.size, 10) : 0;
+      const mkvLen = mkv.length ? Math.round(Number.parseFloat(mkv.length)) : Math.round(lengthSec);
+      if (isSafeHttpUrl(mkvUrl) && (mkvSize === 0 || mkvSize >= 15_000_000)) {
+        alternateAssets.push({
+          streamUrl: mkvUrl,
+          format: 'mkv',
+          qualityLabel: /1080p|2160p|4k|bluray/i.test(mkv.name) ? '1080p MKV' : 'Original MKV',
+          fileSizeBytes: Number.isFinite(mkvSize) ? mkvSize : 0,
+          durationSeconds: Number.isFinite(mkvLen) && mkvLen >= MIN_FEATURE_MOVIE_SECONDS ? mkvLen : Math.round(lengthSec),
+          audioTracks: detectedAudioTracks,
+        });
+      }
+    }
+
     const subtitles = extractArchiveSubtitleTracks(files, identifier, normLang);
     const preferredSub = subtitles.find((s) => s.languageCode === 'en') || subtitles[0] || null;
 
@@ -231,16 +284,18 @@ async function resolveArchiveIdentifierMovie(
       overview,
       releaseYear: parsedYear,
       runtimeMinutes: Math.max(40, Math.round(lengthSec / 60)),
-      language: normLang,
+      language: detectedAudioTracks.includes(normLang) ? normLang : detectedAudioTracks[0] || normLang,
       posterUrl: artwork.posterUrl,
       backdropUrl: artwork.backdropUrl,
       rating: 7.5,
       genres: meta.genres || inferGenres(`${title} ${overview}`, 'Drama'),
       streamUrl,
-      format: 'mp4',
-      qualityLabel: /1080p|2160p|4k|bluray/i.test(mp4.name) ? '1080p' : '720p',
+      format: primaryFormat,
+      qualityLabel: /1080p|2160p|4k|bluray/i.test(primaryFile.name) ? '1080p' : '720p',
       fileSizeBytes: Number.isFinite(sizeBytes) ? sizeBytes : 0,
       durationSeconds: Math.round(lengthSec),
+      audioTracks: detectedAudioTracks,
+      alternateAssets,
       subtitleUrl: preferredSub && isSafeHttpUrl(preferredSub.url) ? preferredSub.url : null,
       subtitles,
       attributionText: meta.attributionText || 'Internet Archive (Public Domain Feature Film)',
@@ -403,6 +458,14 @@ async function scrapeInternetArchiveSeries(
           archiveFiles: allFiles,
         });
 
+        const mkvEps = allFiles.filter(
+          (f) =>
+            f.name.toLowerCase().endsWith('.mkv') &&
+            !/trailer|teaser|sample|promo/i.test(f.name) &&
+            (f.length ? Number.parseFloat(f.length) >= MIN_SERIES_EPISODE_SECONDS : true) &&
+            (f.size ? Number.parseInt(f.size, 10) >= 5_000_000 : true),
+        );
+
         const seasonEpCounters = new Map<number, number>();
         const episodes = mp4s
           .slice(0, 24)
@@ -418,6 +481,28 @@ async function scrapeInternetArchiveSeries(
             const nextCount = (seasonEpCounters.get(parsedSE.seasonNumber) || 0) + 1;
             const episodeNumber = parsedSE.episodeNumber ?? nextCount;
             seasonEpCounters.set(parsedSE.seasonNumber, Math.max(nextCount, episodeNumber));
+
+            const mp4Base = epFile.name.replace(/\.mp4$/i, '').toLowerCase();
+            const matchingMkv = mkvEps.find((m) => m.name.replace(/\.mkv$/i, '').toLowerCase() === mp4Base);
+            const epAudioTracks = parseAudioLanguagesFromText(
+              [rawLang, showTitle, epFile.name, matchingMkv?.name],
+              normLang,
+            );
+            const alternateAssets = matchingMkv
+              ? [
+                  {
+                    streamUrl: `https://archive.org/download/${encodeURIComponent(doc.identifier)}/${matchingMkv.name
+                      .split('/')
+                      .map(encodeURIComponent)
+                      .join('/')}`,
+                    format: 'mkv' as const,
+                    qualityLabel: 'Original MKV',
+                    fileSizeBytes: matchingMkv.size ? Number.parseInt(matchingMkv.size, 10) : 0,
+                    durationSeconds: Math.round(lengthSec),
+                    audioTracks: epAudioTracks,
+                  },
+                ]
+              : undefined;
 
             const cleanEpName = epFile.name
               .split('/')
@@ -438,6 +523,8 @@ async function scrapeInternetArchiveSeries(
               fileSizeBytes: Number.isFinite(sizeBytes) ? sizeBytes : 0,
               durationSeconds: Math.round(lengthSec),
               stillUrl: artwork.backdropUrl || artwork.posterUrl,
+              audioTracks: epAudioTracks,
+              alternateAssets,
               subtitles: epSubtitles,
             };
           })

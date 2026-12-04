@@ -1,6 +1,9 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowLeft,
   Bookmark,
+  Check,
+  ChevronDown,
   Clapperboard,
   Download,
   Film,
@@ -10,6 +13,7 @@ import {
   Search,
   Share2,
   Tv,
+  X,
 } from 'lucide-react';
 import { calculateProgressMetrics } from '../packages/playback/src/sync.ts';
 import { getNativeMedia3Bridge } from '../packages/playback/src/native-bridge.ts';
@@ -60,6 +64,15 @@ const DEFAULT_PREFS: UserPreferences = {
 };
 
 const PRESET_LANGUAGES = ['en', 'hi', 'es', 'fr', 'de', 'ja', 'it', 'ru', 'zh', 'ko'];
+
+const ERA_FILTER_OPTIONS: Array<{ value: CatalogYearRange; label: string }> = [
+  { value: 'all', label: 'All Years' },
+  { value: '2000-2026', label: '2000–2026' },
+  { value: '2020-2026', label: '2020–2026' },
+  { value: '2010-2019', label: '2010–2019' },
+  { value: '2000-2009', label: '2000–2009' },
+  { value: 'classic', label: 'Classics (< 2000)' },
+];
 
 function formatRemaining(seconds: number): string {
   if (seconds <= 0) return '';
@@ -114,8 +127,92 @@ export default function App() {
   const [selectedMovie, setSelectedMovie] = useState<MovieItem | null>(null);
   const [selectedSeries, setSelectedSeries] = useState<SeriesItem | null>(null);
   const [playerSession, setPlayerSession] = useState<PlayerSessionInput | null>(null);
+  const [filterSheet, setFilterSheet] = useState<'none' | 'language' | 'era'>('none');
   const [offlineEntries, setOfflineEntries] = useState<OfflineDownloadEntry[]>([]);
   const [handledDeepLink, setHandledDeepLink] = useState(false);
+  const [backSyncTick, setBackSyncTick] = useState(0);
+
+  const hasBackLayer = Boolean(
+    playerSession || selectedMovie || selectedSeries || filterSheet !== 'none' || activeTab !== 'home',
+  );
+  const backHandlerRef = useRef<() => boolean>(() => false);
+  backHandlerRef.current = () => {
+    if (playerSession) {
+      window.dispatchEvent(new CustomEvent('cinema:player-back'));
+      return true;
+    }
+    if (selectedMovie || selectedSeries) {
+      setSelectedMovie(null);
+      setSelectedSeries(null);
+      return true;
+    }
+    if (filterSheet !== 'none') {
+      setFilterSheet('none');
+      return true;
+    }
+    if (activeTab !== 'home') {
+      setActiveTab('home');
+      return true;
+    }
+    return false;
+  };
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const win = window as Window & {
+      __cinemaBackActive?: boolean;
+      CinemaBackBridge?: { setHasBackLayer?: (active: boolean) => void };
+    };
+    win.__cinemaBackActive = hasBackLayer;
+    try {
+      win.CinemaBackBridge?.setHasBackLayer?.(hasBackLayer);
+    } catch {
+      // Ignore bridge errors in web browser
+    }
+  }, [hasBackLayer]);
+
+  const historyOverlayPushedRef = useRef(false);
+  const ignoreNextPopStateRef = useRef(false);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (hasBackLayer && !historyOverlayPushedRef.current) {
+      try {
+        window.history.pushState({ cinemaLayer: true }, '');
+        historyOverlayPushedRef.current = true;
+      } catch {
+        // Ignore history restrictions
+      }
+    } else if (!hasBackLayer && historyOverlayPushedRef.current) {
+      historyOverlayPushedRef.current = false;
+      if (window.history.state?.cinemaLayer) {
+        ignoreNextPopStateRef.current = true;
+        window.history.back();
+      }
+    }
+  }, [hasBackLayer, backSyncTick]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onNativeBack = () => {
+      backHandlerRef.current();
+    };
+    const onPopState = () => {
+      if (ignoreNextPopStateRef.current) {
+        ignoreNextPopStateRef.current = false;
+        return;
+      }
+      historyOverlayPushedRef.current = false;
+      backHandlerRef.current();
+      setBackSyncTick((t) => t + 1);
+    };
+    window.addEventListener('cinema:native-back', onNativeBack);
+    window.addEventListener('popstate', onPopState);
+    return () => {
+      window.removeEventListener('cinema:native-back', onNativeBack);
+      window.removeEventListener('popstate', onPopState);
+    };
+  }, []);
 
   const refreshOfflineList = useCallback(async () => {
     const items = await listOfflineDownloads().catch(() => []);
@@ -465,6 +562,7 @@ export default function App() {
         audioLanguage: auth.audioTracks[0] || audioLanguage,
         audioTracks: auth.audioTracks.length > 0 ? auth.audioTracks : [audioLanguage],
         availableStreams: auth.availableStreams,
+        durationSeconds: auth.durationSeconds,
         startPositionSeconds,
         subtitles: auth.subtitles,
         attributionText: auth.attributionText,
@@ -816,6 +914,9 @@ export default function App() {
   const continueWatching = feed?.continueWatching || [];
   const recommendations = feed?.recommendations || [];
   const hasActiveFilter = selectedLanguage !== 'all' || selectedYearRange !== 'all';
+  const activeEraLabel = ERA_FILTER_OPTIONS.find((o) => o.value === selectedYearRange)?.label || 'All Years';
+  const activeLanguageLabel =
+    selectedLanguage === 'all' ? 'Languages' : getLanguageLabel(selectedLanguage);
 
   const relatedMedia = useMemo(() => {
     if (!selectedMovie && !selectedSeries) {
@@ -939,14 +1040,41 @@ export default function App() {
         }`}
       >
         <div className="mx-auto flex h-full max-w-[1440px] items-center justify-between gap-8 px-4 sm:px-6 lg:px-12">
-          {/* Zone 1: Brand Wordmark */}
-          <button
-            type="button"
-            onClick={() => setActiveTab('home')}
-            className="font-display text-xl sm:text-2xl font-extrabold tracking-tight text-[#e50914] whitespace-nowrap shrink-0"
-          >
-            CINEMA
-          </button>
+          {/* Zone 1: Brand Wordmark / Mobile App Back Header */}
+          <div className="flex items-center gap-2 shrink-0">
+            {activeTab !== 'home' && (
+              <button
+                type="button"
+                aria-label="Go back"
+                onClick={() => backHandlerRef.current()}
+                className="md:hidden inline-flex h-10 w-10 items-center justify-center rounded-full text-white active:scale-95 hover:bg-white/10 transition-colors"
+              >
+                <ArrowLeft className="h-5 w-5" aria-hidden="true" />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setActiveTab('home')}
+              className={`font-display text-xl sm:text-2xl font-extrabold tracking-tight text-[#e50914] whitespace-nowrap shrink-0 ${
+                activeTab !== 'home' ? 'hidden md:inline-flex' : 'inline-flex'
+              }`}
+            >
+              CINEMA
+            </button>
+            {activeTab !== 'home' && (
+              <span className="md:hidden font-display text-lg font-bold tracking-tight text-white">
+                {activeTab === 'movies'
+                  ? 'Movies'
+                  : activeTab === 'series'
+                    ? 'Series'
+                    : activeTab === 'mylist'
+                      ? 'My List'
+                      : activeTab === 'search'
+                        ? 'Search'
+                        : 'Downloads'}
+              </span>
+            )}
+          </div>
 
           {/* Zone 2: Primary Desktop Navigation */}
           <nav aria-label="Primary navigation" className="hidden md:flex items-center gap-6">
@@ -1006,7 +1134,7 @@ export default function App() {
         )}
 
         {activeTab === 'home' && (
-          <div className="space-y-8 sm:space-y-10 pb-8">
+          <div key="home" className="cinema-view-enter space-y-8 sm:space-y-10 pb-8">
             <HeroBillboard
               items={heroItems}
               watchlistKeys={watchlistKeys}
@@ -1015,61 +1143,64 @@ export default function App() {
               onToggleWatchlist={(m) => handleToggleWatchlist('movie', m.id)}
             />
 
-            {/* Quick Netflix Browse Filter Strip */}
+            {/* Netflix Horizontal Pill Filter Strip */}
             <section
               aria-label="Catalog filters"
-              className="mx-auto max-w-[1440px] px-4 sm:px-6 lg:px-12 flex flex-wrap items-center justify-between gap-3"
+              className="mx-auto max-w-[1440px] px-4 sm:px-6 lg:px-12 flex items-center gap-2 overflow-x-auto scrollbar-hide pb-1"
             >
-              <div className="flex flex-wrap items-center gap-2.5">
-                <select
-                  aria-label="Filter catalog by era"
-                  value={selectedYearRange}
-                  onChange={(e) => setSelectedYearRange(e.target.value as CatalogYearRange)}
-                  className="min-h-[40px] rounded-md border border-white/15 bg-[#181818] px-3 py-1.5 text-xs text-white focus:border-white focus:outline-none"
-                >
-                  <option value="all">All Years</option>
-                  <option value="2000-2026">2000–2026</option>
-                  <option value="2020-2026">2020–2026</option>
-                  <option value="2010-2019">2010–2019</option>
-                  <option value="2000-2009">2000–2009</option>
-                  <option value="classic">Classics (&lt; 2000)</option>
-                </select>
-                <select
-                  aria-label="Filter catalog by language"
-                  value={selectedLanguage}
-                  onChange={(e) => setSelectedLanguage(e.target.value)}
-                  className="min-h-[40px] rounded-md border border-white/15 bg-[#181818] px-3 py-1.5 text-xs text-white focus:border-white focus:outline-none"
-                >
-                  <option value="all">All Languages</option>
-                  {availableLanguages.map((lang) => (
-                    <option key={lang.code} value={lang.code}>
-                      {lang.count > 0 ? `${lang.label} (${lang.count})` : lang.label}
-                    </option>
-                  ))}
-                </select>
-                {hasActiveFilter && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSelectedLanguage('all');
-                      setSelectedYearRange('all');
-                    }}
-                    className="min-h-[40px] rounded-md px-3 py-1.5 text-xs font-medium text-[#b3b3b3] hover:text-white"
-                  >
-                    Clear filters
-                  </button>
-                )}
-              </div>
-
               <button
                 type="button"
-                disabled={scraping}
-                onClick={handleScrapeRefresh}
-                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-md border border-white/15 bg-[#181818] px-3.5 py-1.5 text-xs font-medium text-zinc-200 hover:bg-white/10 disabled:opacity-50"
+                onClick={() => setActiveTab('series')}
+                className="min-h-[36px] rounded-full border border-white/25 bg-black/30 px-4 py-1.5 text-xs font-medium text-zinc-200 hover:border-white hover:text-white active:scale-95 transition-all whitespace-nowrap shrink-0"
               >
-                <RefreshCw className={`h-3.5 w-3.5 ${scraping ? 'animate-spin' : ''}`} />
-                {scraping ? 'Scraping...' : 'Scrape More'}
+                Series
               </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('movies')}
+                className="min-h-[36px] rounded-full border border-white/25 bg-black/30 px-4 py-1.5 text-xs font-medium text-zinc-200 hover:border-white hover:text-white active:scale-95 transition-all whitespace-nowrap shrink-0"
+              >
+                Movies
+              </button>
+              <button
+                type="button"
+                aria-label="Filter catalog by era"
+                onClick={() => setFilterSheet('era')}
+                className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-full border px-4 py-1.5 text-xs font-medium active:scale-95 transition-all whitespace-nowrap shrink-0 ${
+                  selectedYearRange !== 'all'
+                    ? 'border-white bg-white text-black font-semibold'
+                    : 'border-white/25 bg-black/30 text-zinc-200 hover:border-white hover:text-white'
+                }`}
+              >
+                <span>{activeEraLabel}</span>
+                <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                aria-label="Filter catalog by language"
+                onClick={() => setFilterSheet('language')}
+                className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-full border px-4 py-1.5 text-xs font-medium active:scale-95 transition-all whitespace-nowrap shrink-0 ${
+                  selectedLanguage !== 'all'
+                    ? 'border-white bg-white text-black font-semibold'
+                    : 'border-white/25 bg-black/30 text-zinc-200 hover:border-white hover:text-white'
+                }`}
+              >
+                <span>{activeLanguageLabel}</span>
+                <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+              {hasActiveFilter && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedLanguage('all');
+                    setSelectedYearRange('all');
+                  }}
+                  className="inline-flex min-h-[36px] items-center gap-1 rounded-full border border-white/20 bg-white/10 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-white/20 active:scale-95 transition-all whitespace-nowrap shrink-0"
+                >
+                  <X className="h-3.5 w-3.5" aria-hidden="true" />
+                  Clear
+                </button>
+              )}
             </section>
 
             {/* Continue Watching Swimlane */}
@@ -1309,47 +1440,38 @@ export default function App() {
         )}
 
         {activeTab === 'movies' && (
-          <section className="mx-auto max-w-[1440px] px-4 sm:px-6 lg:px-12 pt-6 space-y-6">
+          <section key="movies" className="cinema-view-enter mx-auto max-w-[1440px] px-4 sm:px-6 lg:px-12 pt-6 space-y-5">
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.08] pb-4">
-              <div className="flex items-center gap-3">
+              <div className="hidden md:flex items-center gap-3">
                 <Clapperboard className="h-5 w-5 text-[#e50914]" aria-hidden="true" />
                 <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-white">Movies</h1>
               </div>
-              <div className="flex flex-wrap items-center gap-2.5">
-                <select
-                  aria-label="Filter movies by era"
-                  value={selectedYearRange}
-                  onChange={(e) => setSelectedYearRange(e.target.value as CatalogYearRange)}
-                  className="min-h-[40px] rounded-md border border-white/15 bg-[#181818] px-3 py-1.5 text-xs text-white focus:border-white focus:outline-none"
-                >
-                  <option value="all">All Years</option>
-                  <option value="2000-2026">2000–2026</option>
-                  <option value="2020-2026">2020–2026</option>
-                  <option value="2010-2019">2010–2019</option>
-                  <option value="2000-2009">2000–2009</option>
-                  <option value="classic">Classics (&lt; 2000)</option>
-                </select>
-                <select
-                  aria-label="Filter movies by language"
-                  value={selectedLanguage}
-                  onChange={(e) => setSelectedLanguage(e.target.value)}
-                  className="min-h-[40px] rounded-md border border-white/15 bg-[#181818] px-3 py-1.5 text-xs text-white focus:border-white focus:outline-none"
-                >
-                  <option value="all">All Languages</option>
-                  {availableLanguages.map((lang) => (
-                    <option key={lang.code} value={lang.code}>
-                      {lang.count > 0 ? `${lang.label} (${lang.count})` : lang.label}
-                    </option>
-                  ))}
-                </select>
+              <div className="flex items-center gap-2 overflow-x-auto scrollbar-hide">
                 <button
                   type="button"
-                  disabled={scraping}
-                  onClick={handleScrapeRefresh}
-                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-md border border-white/15 bg-[#181818] px-3.5 py-1.5 text-xs font-medium text-white hover:bg-white/10 disabled:opacity-50"
+                  aria-label="Filter movies by era"
+                  onClick={() => setFilterSheet('era')}
+                  className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-full border px-4 py-1.5 text-xs font-medium active:scale-95 transition-all whitespace-nowrap shrink-0 ${
+                    selectedYearRange !== 'all'
+                      ? 'border-white bg-white text-black font-semibold'
+                      : 'border-white/25 bg-[#181818] text-zinc-200 hover:border-white'
+                  }`}
                 >
-                  <RefreshCw className={`h-3.5 w-3.5 ${scraping ? 'animate-spin' : ''}`} />
-                  {scraping ? 'Scraping...' : 'Scrape More'}
+                  <span>{activeEraLabel}</span>
+                  <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  aria-label="Filter movies by language"
+                  onClick={() => setFilterSheet('language')}
+                  className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-full border px-4 py-1.5 text-xs font-medium active:scale-95 transition-all whitespace-nowrap shrink-0 ${
+                    selectedLanguage !== 'all'
+                      ? 'border-white bg-white text-black font-semibold'
+                      : 'border-white/25 bg-[#181818] text-zinc-200 hover:border-white'
+                  }`}
+                >
+                  <span>{activeLanguageLabel}</span>
+                  <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
                 </button>
               </div>
             </div>
@@ -1360,10 +1482,10 @@ export default function App() {
                   key={genre}
                   type="button"
                   onClick={() => setSelectedGenre(genre)}
-                  className={`min-h-[36px] rounded-md px-3.5 py-1.5 text-xs font-medium whitespace-nowrap transition-colors ${
+                  className={`min-h-[36px] rounded-full px-4 py-1.5 text-xs font-medium whitespace-nowrap active:scale-95 transition-all ${
                     selectedGenre === genre
                       ? 'bg-white text-black font-semibold'
-                      : 'bg-[#181818] text-[#b3b3b3] border border-white/10 hover:text-white'
+                      : 'bg-[#181818] text-[#b3b3b3] border border-white/15 hover:text-white'
                   }`}
                 >
                   {genre}
@@ -1402,47 +1524,38 @@ export default function App() {
         )}
 
         {activeTab === 'series' && (
-          <section className="mx-auto max-w-[1440px] px-4 sm:px-6 lg:px-12 pt-6 space-y-6">
+          <section key="series" className="cinema-view-enter mx-auto max-w-[1440px] px-4 sm:px-6 lg:px-12 pt-6 space-y-5">
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.08] pb-4">
-              <div className="flex items-center gap-3">
+              <div className="hidden md:flex items-center gap-3">
                 <Tv className="h-5 w-5 text-[#e50914]" aria-hidden="true" />
                 <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-white">Series</h1>
               </div>
-              <div className="flex flex-wrap items-center gap-2.5">
-                <select
-                  aria-label="Filter series by era"
-                  value={selectedYearRange}
-                  onChange={(e) => setSelectedYearRange(e.target.value as CatalogYearRange)}
-                  className="min-h-[40px] rounded-md border border-white/15 bg-[#181818] px-3 py-1.5 text-xs text-white focus:border-white focus:outline-none"
-                >
-                  <option value="all">All Years</option>
-                  <option value="2000-2026">2000–2026</option>
-                  <option value="2020-2026">2020–2026</option>
-                  <option value="2010-2019">2010–2019</option>
-                  <option value="2000-2009">2000–2009</option>
-                  <option value="classic">Classics (&lt; 2000)</option>
-                </select>
-                <select
-                  aria-label="Filter series by language"
-                  value={selectedLanguage}
-                  onChange={(e) => setSelectedLanguage(e.target.value)}
-                  className="min-h-[40px] rounded-md border border-white/15 bg-[#181818] px-3 py-1.5 text-xs text-white focus:border-white focus:outline-none"
-                >
-                  <option value="all">All Languages</option>
-                  {availableLanguages.map((lang) => (
-                    <option key={lang.code} value={lang.code}>
-                      {lang.count > 0 ? `${lang.label} (${lang.count})` : lang.label}
-                    </option>
-                  ))}
-                </select>
+              <div className="flex items-center gap-2 overflow-x-auto scrollbar-hide">
                 <button
                   type="button"
-                  disabled={scraping}
-                  onClick={handleScrapeRefresh}
-                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-md border border-white/15 bg-[#181818] px-3.5 py-1.5 text-xs font-medium text-white hover:bg-white/10 disabled:opacity-50"
+                  aria-label="Filter series by era"
+                  onClick={() => setFilterSheet('era')}
+                  className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-full border px-4 py-1.5 text-xs font-medium active:scale-95 transition-all whitespace-nowrap shrink-0 ${
+                    selectedYearRange !== 'all'
+                      ? 'border-white bg-white text-black font-semibold'
+                      : 'border-white/25 bg-[#181818] text-zinc-200 hover:border-white'
+                  }`}
                 >
-                  <RefreshCw className={`h-3.5 w-3.5 ${scraping ? 'animate-spin' : ''}`} />
-                  {scraping ? 'Scraping...' : 'Scrape More'}
+                  <span>{activeEraLabel}</span>
+                  <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  aria-label="Filter series by language"
+                  onClick={() => setFilterSheet('language')}
+                  className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-full border px-4 py-1.5 text-xs font-medium active:scale-95 transition-all whitespace-nowrap shrink-0 ${
+                    selectedLanguage !== 'all'
+                      ? 'border-white bg-white text-black font-semibold'
+                      : 'border-white/25 bg-[#181818] text-zinc-200 hover:border-white'
+                  }`}
+                >
+                  <span>{activeLanguageLabel}</span>
+                  <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
                 </button>
               </div>
             </div>
@@ -1453,10 +1566,10 @@ export default function App() {
                   key={genre}
                   type="button"
                   onClick={() => setSelectedGenre(genre)}
-                  className={`min-h-[36px] rounded-md px-3.5 py-1.5 text-xs font-medium whitespace-nowrap transition-colors ${
+                  className={`min-h-[36px] rounded-full px-4 py-1.5 text-xs font-medium whitespace-nowrap active:scale-95 transition-all ${
                     selectedGenre === genre
                       ? 'bg-white text-black font-semibold'
-                      : 'bg-[#181818] text-[#b3b3b3] border border-white/10 hover:text-white'
+                      : 'bg-[#181818] text-[#b3b3b3] border border-white/15 hover:text-white'
                   }`}
                 >
                   {genre}
@@ -1495,7 +1608,7 @@ export default function App() {
         )}
 
         {activeTab === 'mylist' && (
-          <section className="mx-auto max-w-[1440px] px-4 sm:px-6 lg:px-12 pt-6 space-y-8">
+          <section key="mylist" className="cinema-view-enter mx-auto max-w-[1440px] px-4 sm:px-6 lg:px-12 pt-6 space-y-8">
             <div className="border-b border-white/[0.08] pb-4 flex items-center justify-between gap-4">
               <div className="flex items-center gap-3">
                 <Bookmark className="h-5 w-5 text-[#e50914]" aria-hidden="true" />
@@ -1572,17 +1685,18 @@ export default function App() {
         )}
 
         {activeTab === 'search' && (
-          <div className="mx-auto max-w-[1440px] px-4 sm:px-6 lg:px-12 pt-6">
+          <div key="search" className="cinema-view-enter mx-auto max-w-[1440px] px-4 sm:px-6 lg:px-12 pt-6">
             <SearchView
               offlineContentKeys={offlineContentKeys}
               onSelectMovie={(m) => setSelectedMovie(m)}
               onSelectSeries={(s) => setSelectedSeries(s)}
+              onBack={() => setActiveTab('home')}
             />
           </div>
         )}
 
         {activeTab === 'downloads' && (
-          <div className="mx-auto max-w-[1440px] px-4 sm:px-6 lg:px-12 pt-6">
+          <div key="downloads" className="cinema-view-enter mx-auto max-w-[1440px] px-4 sm:px-6 lg:px-12 pt-6">
             <DownloadsView
               entries={offlineEntries}
               onPause={async (assetId) => {
@@ -1672,6 +1786,110 @@ export default function App() {
             loadFeed();
           }}
         />
+      )}
+
+      {/* Netflix Bottom-Sheet / Modal Picker for Era & Audio Languages */}
+      {filterSheet !== 'none' && (
+        <div
+          className="cinema-fade-in fixed inset-0 z-40 flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm p-0 sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label={filterSheet === 'era' ? 'Select release era' : 'Select language'}
+          onClick={() => setFilterSheet('none')}
+        >
+          <div
+            className="cinema-sheet-up sm:cinema-modal-pop w-full sm:max-w-md rounded-t-2xl sm:rounded-xl border border-white/15 bg-[#181818] text-white shadow-2xl overflow-hidden max-h-[75vh] flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-white/10 px-5 py-4">
+              <h2 className="font-display text-base font-bold text-white">
+                {filterSheet === 'era' ? 'Release Era' : 'Audio & Languages'}
+              </h2>
+              <button
+                type="button"
+                aria-label="Close filter sheet"
+                onClick={() => setFilterSheet('none')}
+                className="flex h-9 w-9 items-center justify-center rounded-full bg-white/10 text-white hover:bg-white/20"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+
+            <div className="overflow-y-auto p-3 space-y-1">
+              {filterSheet === 'era' ? (
+                ERA_FILTER_OPTIONS.map((opt) => {
+                  const active = selectedYearRange === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() => {
+                        setSelectedYearRange(opt.value);
+                        setFilterSheet('none');
+                      }}
+                      className={`w-full flex items-center justify-between rounded-lg px-4 min-h-[46px] text-sm transition-colors ${
+                        active ? 'bg-white/15 text-white font-semibold' : 'text-zinc-300 hover:bg-white/5'
+                      }`}
+                    >
+                      <span>{opt.label}</span>
+                      {active && <Check className="h-4 w-4 text-[#e50914]" aria-hidden="true" />}
+                    </button>
+                  );
+                })
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedLanguage('all');
+                      setFilterSheet('none');
+                    }}
+                    className={`w-full flex items-center justify-between rounded-lg px-4 min-h-[46px] text-sm transition-colors ${
+                      selectedLanguage === 'all' ? 'bg-white/15 text-white font-semibold' : 'text-zinc-300 hover:bg-white/5'
+                    }`}
+                  >
+                    <span>All Languages</span>
+                    {selectedLanguage === 'all' && <Check className="h-4 w-4 text-[#e50914]" aria-hidden="true" />}
+                  </button>
+                  {availableLanguages.map((lang) => {
+                    const active = selectedLanguage === lang.code;
+                    return (
+                      <button
+                        key={lang.code}
+                        type="button"
+                        onClick={() => {
+                          setSelectedLanguage(lang.code);
+                          setFilterSheet('none');
+                        }}
+                        className={`w-full flex items-center justify-between rounded-lg px-4 min-h-[46px] text-sm transition-colors ${
+                          active ? 'bg-white/15 text-white font-semibold' : 'text-zinc-300 hover:bg-white/5'
+                        }`}
+                      >
+                        <span>{lang.count > 0 ? `${lang.label} (${lang.count})` : lang.label}</span>
+                        {active && <Check className="h-4 w-4 text-[#e50914]" aria-hidden="true" />}
+                      </button>
+                    );
+                  })}
+                </>
+              )}
+            </div>
+
+            <div className="border-t border-white/10 px-5 py-3 pb-safe">
+              <button
+                type="button"
+                disabled={scraping}
+                onClick={() => {
+                  setFilterSheet('none');
+                  handleScrapeRefresh();
+                }}
+                className="w-full inline-flex min-h-[42px] items-center justify-center gap-2 rounded-lg bg-white/10 px-4 py-2 text-xs font-semibold text-white hover:bg-white/15 disabled:opacity-50"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${scraping ? 'animate-spin' : ''}`} />
+                {scraping ? 'Discovering Titles...' : 'Discover More Titles'}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {playerSession && (

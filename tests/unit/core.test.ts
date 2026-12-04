@@ -10,7 +10,13 @@ import {
   verifySessionToken,
 } from '../../packages/auth/src/crypto.ts';
 import { calculateProgressMetrics, resolveProgressConflict } from '../../packages/playback/src/sync.ts';
-import { selectAuthorizedSource } from '../../services/ingestion/src/validator.ts';
+import { listAuthorizedAssets, selectAuthorizedSource } from '../../services/ingestion/src/validator.ts';
+import {
+  languageCodesMatch,
+  normalizeLanguageCode,
+  parseAudioLanguagesFromText,
+  toIso639_2,
+} from '../../services/metadata/src/language-utils.ts';
 import {
   cleanVttToText,
   discoverArchiveIdsFromText,
@@ -316,5 +322,89 @@ describe('HD Artwork Resolver & Quality Guards', () => {
     expect(findActiveCues(cues, 3.0, 1.0)).toEqual([]);
     expect(findActiveCues(cues, 7.5)).toEqual(['Second spoken line']);
     expect(findActiveCues(cues, 5.5, -1.0)).toEqual(['Second spoken line']);
+  });
+
+  it('parses dual-audio tracks safely without substring false positives and prioritizes MP4 over MKV for web stream', () => {
+    expect(normalizeLanguageCode('hindoo', 'en')).toBe('en');
+    expect(normalizeLanguageCode('hin', 'en')).toBe('hi');
+    expect(toIso639_2('hi')).toBe('hin');
+    expect(languageCodesMatch('hin', 'hi')).toBe(true);
+    expect(languageCodesMatch('hi', 'en')).toBe(false);
+
+    expect(
+      parseAudioLanguagesFromText(['Haider (2014) Dual Audio [Hindi - English] 1080p.mkv', 'hin; eng'], 'en'),
+    ).toEqual(['hi', 'en']);
+
+    const adapters = new Map<string, SourceAdapterConfig>([
+      [
+        'a-pd',
+        {
+          id: 'a-pd',
+          name: 'PD',
+          adapterType: 'public_domain',
+          isEnabled: true,
+          priority: 1,
+          healthStatus: 'healthy',
+          lastSyncAt: null,
+          lastError: null,
+        },
+      ],
+    ]);
+
+    const sources: MediaSource[] = [
+      {
+        id: 's-dual',
+        adapterId: 'a-pd',
+        contentType: 'movie',
+        contentId: 'm-dual',
+        externalRef: null,
+        priority: 1,
+        healthStatus: 'healthy',
+        lastCheckedAt: null,
+        lastError: null,
+        rights: {
+          id: 'r-dual',
+          sourceId: 's-dual',
+          licenseType: 'public_domain',
+          streamAllowed: true,
+          downloadAllowed: true,
+          allowedRegions: ['GLOBAL'],
+          expiresAt: null,
+          attributionText: null,
+        },
+        assets: [
+          {
+            id: 'as-mkv',
+            sourceId: 's-dual',
+            storageKeyOrUrl: 'https://archive.org/download/sample/film.mkv',
+            format: 'mkv',
+            qualityLabel: '1080p',
+            fileSizeBytes: 2_000_000_000,
+            durationSeconds: 3600,
+            isDrmProtected: false,
+            checksumSha256: null,
+            audioTracks: ['hi', 'en'],
+          },
+          {
+            id: 'as-mp4',
+            sourceId: 's-dual',
+            storageKeyOrUrl: 'https://archive.org/download/sample/film.mp4',
+            format: 'mp4',
+            qualityLabel: '720p',
+            fileSizeBytes: 800_000_000,
+            durationSeconds: 3600,
+            isDrmProtected: false,
+            checksumSha256: null,
+            audioTracks: ['hi'],
+          },
+        ],
+      },
+    ];
+
+    const selected = selectAuthorizedSource(sources, adapters, 'stream');
+    expect(selected.ok).toBe(true);
+    expect(selected.selected?.asset.id).toBe('as-mp4');
+    const allAssets = listAuthorizedAssets(sources, adapters, 'stream');
+    expect(allAssets.map((a) => a.asset.format)).toEqual(['mkv', 'mp4']);
   });
 });

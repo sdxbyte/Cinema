@@ -246,6 +246,8 @@ export interface AuthorizedPlaybackPayload {
     format: MediaFormat;
     fileSizeBytes: number;
     audioTracks: string[];
+    isRemux?: boolean;
+    audioStreamIndex?: number;
   }>;
   subtitles: Array<{
     id: string;
