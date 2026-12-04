@@ -7,16 +7,17 @@ import {
   ListVideo,
   Lock,
   Maximize,
+  MessageSquareText,
   Minimize,
   Pause,
   PictureInPicture2,
   Play,
+  Plus,
   RotateCcw,
   RotateCw,
   Scan,
   SkipForward,
   SlidersHorizontal,
-  Subtitles,
   Sun,
   Unlock,
   Volume1,
@@ -35,17 +36,28 @@ import { cinemaApi } from '../lib/api.ts';
 import { upgradeHdImageUrl } from '../lib/image-utils.ts';
 import { findActiveCues, parseVttCues, type SubtitleCue } from '../lib/subtitle-cues.ts';
 
+export interface PlayerStreamVariant {
+  assetId: string;
+  qualityLabel: string;
+  streamUrl: string;
+  format: MediaFormat;
+  fileSizeBytes: number;
+  audioTracks: string[];
+}
+
 export interface PlayerSessionInput {
   contentType: 'movie' | 'episode';
   contentId: string;
   title: string;
   subtitleText?: string;
+  overview?: string;
   backdropUrl?: string | null;
   streamUrl: string;
   format: MediaFormat;
   qualityLabel?: string;
   audioLanguage?: string;
   audioTracks?: string[];
+  availableStreams?: PlayerStreamVariant[];
   startPositionSeconds: number;
   subtitles: Array<{ languageCode: string; label: string; url: string; isDefault?: boolean }>;
   isOfflinePlayback?: boolean;
@@ -53,6 +65,8 @@ export interface PlayerSessionInput {
   nextEpisode?: {
     id: string;
     title: string;
+    overview?: string;
+    stillUrl?: string | null;
   } | null;
   seriesContext?: {
     seriesId: string;
@@ -62,6 +76,16 @@ export interface PlayerSessionInput {
 }
 
 export type SubtitleAppearanceStyle = 'classic' | 'yellow' | 'box';
+
+interface AudioTrackOption {
+  id: string;
+  index: number;
+  code: string;
+  label: string;
+  kind: 'hls' | 'native' | 'stream' | 'metadata';
+  streamUrl?: string;
+  format?: MediaFormat;
+}
 
 interface VideoPlayerModalProps {
   session: PlayerSessionInput;
@@ -76,12 +100,12 @@ interface VideoPlayerModalProps {
 }
 
 const SPEEDS = [
-  { value: 0.5, label: '0.5x' },
-  { value: 0.75, label: '0.75x' },
-  { value: 1, label: '1x (Normal)' },
-  { value: 1.25, label: '1.25x' },
-  { value: 1.5, label: '1.5x' },
-  { value: 2, label: '2x' },
+  { value: 0.5, shortLabel: '0.5x', label: '0.5x' },
+  { value: 0.75, shortLabel: '0.75x', label: '0.75x' },
+  { value: 1, shortLabel: '1x', label: '1x (Normal)' },
+  { value: 1.25, shortLabel: '1.25x', label: '1.25x' },
+  { value: 1.5, shortLabel: '1.5x', label: '1.5x' },
+  { value: 2, shortLabel: '2x', label: '2x' },
 ];
 
 type ActivePopover = 'none' | 'audioSubtitles' | 'speed' | 'quality' | 'episodes';
@@ -120,16 +144,24 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   const containerRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const progressBarRef = useRef<HTMLDivElement>(null);
+  const subFileInputRef = useRef<HTMLInputElement>(null);
   const hlsRef = useRef<Hls | null>(null);
   const hudTimerRef = useRef<number | null>(null);
+  const pauseIdleTimerRef = useRef<number | null>(null);
   const rippleTimerRef = useRef<number | null>(null);
   const toastTimerRef = useRef<number | null>(null);
-  const lastTapRef = useRef<{ time: number; side: 'left' | 'right' | 'center' }>({ time: 0, side: 'center' });
+  const edgeGaugeTimerRef = useRef<number | null>(null);
+  const resumeAtRef = useRef<number>(session.startPositionSeconds || 0);
+  const lastTapRef = useRef<{ time: number; side: 'left' | 'right' | 'center' }>({
+    time: 0,
+    side: 'center',
+  });
   const touchGestureRef = useRef<{
     startX: number;
     startY: number;
-    mode: 'none' | 'brightness' | 'volume';
+    mode: 'none' | 'brightness' | 'volume' | 'pinch';
     startVal: number;
+    pinchStartDist?: number;
   }>({ startX: 0, startY: 0, mode: 'none', startVal: 1 });
   const isScrubbingRef = useRef(false);
 
@@ -141,8 +173,20 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     return session.subtitles.find((s) => s.isDefault)?.languageCode || session.subtitles[0]?.languageCode || 'off';
   }, [session.subtitles, preferences.subtitleLanguage]);
 
+  const [activeStreamUrl, setActiveStreamUrl] = useState(session.streamUrl);
+  const [activeFormat, setActiveFormat] = useState<MediaFormat>(session.format);
+  const [activeQualityLabel, setActiveQualityLabel] = useState(session.qualityLabel || 'HD');
+
+  useEffect(() => {
+    resumeAtRef.current = session.startPositionSeconds || 0;
+    setActiveStreamUrl(session.streamUrl);
+    setActiveFormat(session.format);
+    setActiveQualityLabel(session.qualityLabel || 'HD');
+  }, [session.contentId, session.streamUrl, session.format, session.qualityLabel, session.startPositionSeconds]);
+
   const [isPlaying, setIsPlaying] = useState(false);
   const [isBuffering, setIsBuffering] = useState(true);
+  const [pausedIdle, setPausedIdle] = useState(false);
   const [volume, setVolume] = useState(1);
   const [isMuted, setIsMuted] = useState(false);
   const [brightness, setBrightness] = useState(1);
@@ -154,6 +198,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   const [fillScreen, setFillScreen] = useState(false);
   const [isLocked, setIsLocked] = useState(false);
   const [lockNoticeVisible, setLockNoticeVisible] = useState(false);
+  const [nextHoverPreview, setNextHoverPreview] = useState(false);
 
   const [activePopover, setActivePopover] = useState<ActivePopover>('none');
   const [activeSeasonIdx, setActiveSeasonIdx] = useState(() => {
@@ -168,6 +213,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   const [subtitleStyle, setSubtitleStyle] = useState<SubtitleAppearanceStyle>(() =>
     typeof window !== 'undefined' ? readSavedSubStyle() : 'classic',
   );
+  const [subtitleOffsetSeconds, setSubtitleOffsetSeconds] = useState(0);
   const [resolvedSubtitles, setResolvedSubtitles] = useState<
     Array<{ languageCode: string; label: string; url: string; isDefault?: boolean; cues: SubtitleCue[] }>
   >(() => session.subtitles.map((s) => ({ ...s, cues: [] })));
@@ -175,15 +221,62 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   const [hlsLevels, setHlsLevels] = useState<Array<{ index: number; label: string }>>([]);
   const [selectedHlsLevel, setSelectedHlsLevel] = useState<number>(-1);
 
-  const defaultAudioLabel = useMemo(() => {
-    const norm = normalizeLanguageCode(session.audioLanguage || session.audioTracks?.[0], 'en');
-    return `${getLanguageLabel(norm)} [Original]`;
-  }, [session.audioLanguage, session.audioTracks]);
+  const baseAudioOptions = useMemo<AudioTrackOption[]>(() => {
+    const map = new Map<string, AudioTrackOption>();
+    const rawLangs = [
+      ...(session.audioLanguage ? [session.audioLanguage] : []),
+      ...(session.audioTracks || []),
+    ];
+    rawLangs.forEach((rawCode, idx) => {
+      const code = normalizeLanguageCode(rawCode, 'en');
+      if (!map.has(code)) {
+        map.set(code, {
+          id: `meta:${code}`,
+          index: idx,
+          code,
+          label: `${getLanguageLabel(code)}${idx === 0 ? ' [Original]' : ''}`,
+          kind: 'metadata',
+        });
+      }
+    });
+    for (const variant of session.availableStreams || []) {
+      const code = normalizeLanguageCode(variant.audioTracks?.[0] || session.audioLanguage, 'en');
+      const existing = map.get(code);
+      if (!existing || existing.kind === 'metadata') {
+        map.set(code, {
+          id: `stream:${variant.assetId}`,
+          index: existing?.index ?? map.size,
+          code,
+          label: `${getLanguageLabel(code)}${map.size === 0 ? ' [Original]' : ` (${variant.qualityLabel})`}`,
+          kind: 'stream',
+          streamUrl: variant.streamUrl,
+          format: variant.format,
+        });
+      }
+    }
+    if (map.size === 0) {
+      map.set('en', {
+        id: 'meta:en',
+        index: 0,
+        code: 'en',
+        label: 'English [Original]',
+        kind: 'metadata',
+      });
+    }
+    return [...map.values()];
+  }, [session.audioLanguage, session.audioTracks, session.availableStreams]);
 
-  const [audioTracks, setAudioTracks] = useState<Array<{ index: number; code: string; label: string }>>([
-    { index: 0, code: normalizeLanguageCode(session.audioLanguage || session.audioTracks?.[0], 'en'), label: defaultAudioLabel },
-  ]);
-  const [selectedAudioTrack, setSelectedAudioTrack] = useState<number>(0);
+  const [audioTracks, setAudioTracks] = useState<AudioTrackOption[]>(baseAudioOptions);
+  const [selectedAudioId, setSelectedAudioId] = useState<string>(() => {
+    const prefMatch = baseAudioOptions.find((t) => t.code === preferences.audioLanguage);
+    return prefMatch?.id || baseAudioOptions[0]?.id || 'meta:en';
+  });
+
+  useEffect(() => {
+    setAudioTracks(baseAudioOptions);
+    const prefMatch = baseAudioOptions.find((t) => t.code === preferences.audioLanguage);
+    setSelectedAudioId(prefMatch?.id || baseAudioOptions[0]?.id || 'meta:en');
+  }, [baseAudioOptions, preferences.audioLanguage]);
 
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [pipSupported, setPipSupported] = useState(false);
@@ -198,8 +291,9 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   const [hoverTime, setHoverTime] = useState<number | null>(null);
   const [hoverPercent, setHoverPercent] = useState<number>(0);
 
-  // Seek ripple & Gesture feedback
+  // Seek ripple, edge vertical sliders & Gesture feedback
   const [seekRipple, setSeekRipple] = useState<{ side: 'left' | 'right'; seconds: number } | null>(null);
+  const [edgeGauge, setEdgeGauge] = useState<{ side: 'left' | 'right'; type: 'brightness' | 'volume'; percent: number } | null>(null);
   const [osdToast, setOsdToast] = useState<{ type: 'brightness' | 'volume' | 'info'; label: string; percent?: number } | null>(null);
 
   const hlsRecoveredRef = useRef(0);
@@ -211,9 +305,17 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     toastTimerRef.current = window.setTimeout(() => setOsdToast(null), 1300);
   }, []);
 
+  const showEdgeGaugeOverlay = useCallback((side: 'left' | 'right', type: 'brightness' | 'volume', percent: number) => {
+    setEdgeGauge({ side, type, percent });
+    if (edgeGaugeTimerRef.current) window.clearTimeout(edgeGaugeTimerRef.current);
+    edgeGaugeTimerRef.current = window.setTimeout(() => setEdgeGauge(null), 1100);
+  }, []);
+
   const wakeHud = useCallback(() => {
     setHudVisible(true);
+    setPausedIdle(false);
     if (hudTimerRef.current) window.clearTimeout(hudTimerRef.current);
+    if (pauseIdleTimerRef.current) window.clearTimeout(pauseIdleTimerRef.current);
     hudTimerRef.current = window.setTimeout(() => {
       if (videoRef.current && !videoRef.current.paused && activePopover === 'none') {
         setHudVisible(false);
@@ -222,11 +324,28 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   }, [activePopover]);
 
   useEffect(() => {
+    if (!isPlaying && !isLocked && !error && activePopover === 'none') {
+      if (pauseIdleTimerRef.current) window.clearTimeout(pauseIdleTimerRef.current);
+      pauseIdleTimerRef.current = window.setTimeout(() => {
+        setPausedIdle(true);
+      }, 3600);
+    } else {
+      setPausedIdle(false);
+      if (pauseIdleTimerRef.current) window.clearTimeout(pauseIdleTimerRef.current);
+    }
+    return () => {
+      if (pauseIdleTimerRef.current) window.clearTimeout(pauseIdleTimerRef.current);
+    };
+  }, [isPlaying, isLocked, error, activePopover]);
+
+  useEffect(() => {
     wakeHud();
     return () => {
       if (hudTimerRef.current) window.clearTimeout(hudTimerRef.current);
+      if (pauseIdleTimerRef.current) window.clearTimeout(pauseIdleTimerRef.current);
       if (rippleTimerRef.current) window.clearTimeout(rippleTimerRef.current);
       if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+      if (edgeGaugeTimerRef.current) window.clearTimeout(edgeGaugeTimerRef.current);
     };
   }, [wakeHud]);
 
@@ -267,14 +386,6 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     setSelectedHlsLevel(-1);
     setSkipIntroDismissed(false);
     setNextCountdown(null);
-    setAudioTracks([
-      {
-        index: 0,
-        code: normalizeLanguageCode(session.audioLanguage || session.audioTracks?.[0], 'en'),
-        label: defaultAudioLabel,
-      },
-    ]);
-    setSelectedAudioTrack(0);
     hlsRecoveredRef.current = 0;
 
     if (hlsRef.current) {
@@ -282,7 +393,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
       hlsRef.current = null;
     }
 
-    if (session.format === 'hls' && !vid.canPlayType('application/vnd.apple.mpegurl')) {
+    if (activeFormat === 'hls' && !vid.canPlayType('application/vnd.apple.mpegurl')) {
       if (Hls.isSupported()) {
         const hls = new Hls({
           enableWorker: true,
@@ -292,7 +403,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
           levelLoadingMaxRetry: 3,
         });
         hlsRef.current = hls;
-        hls.loadSource(session.streamUrl);
+        hls.loadSource(activeStreamUrl);
         hls.attachMedia(vid);
         hls.on(Hls.Events.MANIFEST_PARSED, () => {
           const levels = hls.levels.map((lvl, idx) => ({
@@ -301,23 +412,27 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
           }));
           setHlsLevels(levels);
           if (hls.audioTracks.length > 0) {
-            const tracks = hls.audioTracks.map((t, idx) => {
+            const tracks: AudioTrackOption[] = hls.audioTracks.map((t, idx) => {
               const code = normalizeLanguageCode(t.lang || t.name, 'en');
               return {
+                id: `hls:${idx}`,
                 index: idx,
                 code,
                 label: t.name || `${getLanguageLabel(code)}${idx === 0 ? ' [Original]' : ''}`,
+                kind: 'hls',
               };
             });
             setAudioTracks(tracks);
             const prefAudioIdx = tracks.findIndex((t) => t.code === preferences.audioLanguage);
             if (prefAudioIdx >= 0) {
               hls.audioTrack = prefAudioIdx;
-              setSelectedAudioTrack(prefAudioIdx);
+              setSelectedAudioId(tracks[prefAudioIdx].id);
+            } else if (tracks[0]) {
+              setSelectedAudioId(tracks[0].id);
             }
           }
-          if (session.startPositionSeconds > 0) {
-            vid.currentTime = session.startPositionSeconds;
+          if (resumeAtRef.current > 0) {
+            vid.currentTime = resumeAtRef.current;
           }
           vid.play().catch(() => {});
         });
@@ -340,7 +455,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
         setError('HLS streaming is not supported in this browser.');
       }
     } else {
-      vid.src = session.streamUrl;
+      vid.src = activeStreamUrl;
       vid.load();
     }
 
@@ -350,21 +465,12 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
         hlsRef.current = null;
       }
     };
-  }, [
-    session.streamUrl,
-    session.format,
-    session.startPositionSeconds,
-    session.audioLanguage,
-    session.audioTracks,
-    defaultAudioLabel,
-    preferences.audioLanguage,
-    retryCount,
-    useCors,
-  ]);
+  }, [activeStreamUrl, activeFormat, preferences.audioLanguage, retryCount, useCors]);
 
   // Fetch & parse all subtitle tracks into WebVTT blob URLs AND cue arrays (works even if CDN lacks CORS!)
   useEffect(() => {
     setActiveSubtitle(pickInitialSubtitle());
+    setSubtitleOffsetSeconds(0);
     let active = true;
     const createdBlobUrls: string[] = [];
 
@@ -400,7 +506,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
       active = false;
       for (const u of createdBlobUrls) URL.revokeObjectURL(u);
     };
-  }, [session.contentId, session.subtitles, pickInitialSubtitle]);
+  }, [session.contentId, session.subtitles, session.isOfflinePlayback, pickInitialSubtitle]);
 
   const activeSubTrack = useMemo(
     () => resolvedSubtitles.find((s) => s.languageCode === activeSubtitle) || null,
@@ -409,8 +515,8 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
 
   const activeOverlayCues = useMemo(() => {
     if (!activeSubTrack || activeSubtitle === 'off' || activeSubTrack.cues.length === 0) return [];
-    return findActiveCues(activeSubTrack.cues, currentTime);
-  }, [activeSubTrack, activeSubtitle, currentTime]);
+    return findActiveCues(activeSubTrack.cues, currentTime, subtitleOffsetSeconds);
+  }, [activeSubTrack, activeSubtitle, currentTime, subtitleOffsetSeconds]);
 
   const syncTextTracks = useCallback(() => {
     const vid = videoRef.current;
@@ -420,7 +526,6 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     for (let i = 0; i < tracks.length; i += 1) {
       const track = tracks[i];
       if (track.language === activeSubtitle && activeSubtitle !== 'off') {
-        // Keep native track hidden when custom Netflix overlay renders its cues so lines never double up
         track.mode = hasCustomCues ? 'hidden' : 'showing';
       } else {
         track.mode = 'disabled';
@@ -526,6 +631,69 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     [showToast],
   );
 
+  const switchStreamVariant = useCallback(
+    (variant: { streamUrl: string; format: MediaFormat; qualityLabel: string }) => {
+      const vid = videoRef.current;
+      resumeAtRef.current = vid ? vid.currentTime : currentTime;
+      setActiveStreamUrl(variant.streamUrl);
+      setActiveFormat(variant.format);
+      setActiveQualityLabel(variant.qualityLabel);
+      showToast({ type: 'info', label: `Quality: ${variant.qualityLabel}` });
+    },
+    [currentTime, showToast],
+  );
+
+  const handleSelectAudioOption = useCallback(
+    (track: AudioTrackOption) => {
+      setSelectedAudioId(track.id);
+      if (track.kind === 'hls' && hlsRef.current && hlsRef.current.audioTracks.length > track.index) {
+        hlsRef.current.audioTrack = track.index;
+      } else if (track.kind === 'native' && videoRef.current) {
+        const nativeVid = videoRef.current as HTMLVideoElement & {
+          audioTracks?: ArrayLike<{ enabled: boolean }>;
+        };
+        if (nativeVid.audioTracks && nativeVid.audioTracks.length > track.index) {
+          for (let i = 0; i < nativeVid.audioTracks.length; i += 1) {
+            nativeVid.audioTracks[i].enabled = i === track.index;
+          }
+        }
+      } else if (track.kind === 'stream' && track.streamUrl && track.streamUrl !== activeStreamUrl) {
+        resumeAtRef.current = videoRef.current ? videoRef.current.currentTime : currentTime;
+        setActiveStreamUrl(track.streamUrl);
+        if (track.format) setActiveFormat(track.format);
+      }
+      onAudioLanguageChange?.(track.code);
+      showToast({ type: 'info', label: `Audio: ${track.label}` });
+    },
+    [activeStreamUrl, currentTime, onAudioLanguageChange, showToast],
+  );
+
+  const handleLoadLocalSubtitleFile = useCallback(
+    async (e: React.ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      e.target.value = '';
+      if (!file) return;
+      try {
+        const raw = await file.text();
+        const cues = parseVttCues(raw);
+        if (cues.length === 0) {
+          showToast({ type: 'info', label: 'No readable cues in subtitle file' });
+          return;
+        }
+        const vtt = /^WEBVTT/i.test(raw.trim()) ? raw : srtToVtt(raw);
+        const blobUrl = URL.createObjectURL(new Blob([vtt], { type: 'text/vtt' }));
+        const code = `custom-${Date.now()}`;
+        const label = file.name.replace(/\.(srt|vtt)$/i, '').slice(0, 28) || 'Custom Subtitles';
+        setResolvedSubtitles((prev) => [...prev, { languageCode: code, label, url: blobUrl, cues }]);
+        setActiveSubtitle(code);
+        showToast({ type: 'info', label: `Loaded ${cues.length} cues (${label})` });
+      } catch {
+        showToast({ type: 'info', label: 'Could not read subtitle file' });
+      }
+    },
+    [showToast],
+  );
+
   // Full Netflix Keyboard Shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -627,7 +795,6 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     return () => window.clearTimeout(id);
   }, [nextCountdown, session.nextEpisode, onPlayNextEpisode]);
 
-  // Trigger Up Next card automatically at final 15s for multi-episode binges
   const nearEndUpNext = Boolean(
     session.nextEpisode &&
       preferences.autoplayNext &&
@@ -672,7 +839,6 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
 
     lastTapRef.current = { time: now, side };
 
-    // On fine pointer (mouse), single click pauses/plays; on coarse touch, toggles HUD cleanly
     const isTouch = typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)').matches;
     if (isTouch) {
       setHudVisible((v) => !v);
@@ -683,21 +849,59 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
 
   const handleTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
     wakeHud();
-    if (isLocked || e.touches.length !== 1) return;
+    if (isLocked) return;
+    if (e.touches.length === 2) {
+      const dx = e.touches[0].clientX - e.touches[1].clientX;
+      const dy = e.touches[0].clientY - e.touches[1].clientY;
+      touchGestureRef.current = {
+        startX: 0,
+        startY: 0,
+        mode: 'pinch',
+        startVal: fillScreen ? 1 : 0,
+        pinchStartDist: Math.hypot(dx, dy),
+      };
+      return;
+    }
+    if (e.touches.length !== 1) return;
     const touch = e.touches[0];
     const width = e.currentTarget.clientWidth || window.innerWidth;
     const relX = touch.clientX / Math.max(1, width);
     if (relX < 0.28) {
-      touchGestureRef.current = { startX: touch.clientX, startY: touch.clientY, mode: 'brightness', startVal: brightness };
+      touchGestureRef.current = {
+        startX: touch.clientX,
+        startY: touch.clientY,
+        mode: 'brightness',
+        startVal: brightness,
+      };
     } else if (relX > 0.72) {
-      touchGestureRef.current = { startX: touch.clientX, startY: touch.clientY, mode: 'volume', startVal: volume };
+      touchGestureRef.current = {
+        startX: touch.clientX,
+        startY: touch.clientY,
+        mode: 'volume',
+        startVal: volume,
+      };
     } else {
       touchGestureRef.current = { startX: touch.clientX, startY: touch.clientY, mode: 'none', startVal: 1 };
     }
   };
 
   const handleTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
-    if (isLocked || e.touches.length !== 1 || touchGestureRef.current.mode === 'none') return;
+    if (isLocked) return;
+    if (e.touches.length === 2 && touchGestureRef.current.mode === 'pinch') {
+      const dx = e.touches[0].clientX - e.touches[1].clientX;
+      const dy = e.touches[0].clientY - e.touches[1].clientY;
+      const dist = Math.hypot(dx, dy);
+      const startDist = touchGestureRef.current.pinchStartDist || dist;
+      if (dist - startDist > 36 && !fillScreen) {
+        setFillScreen(true);
+        showToast({ type: 'info', label: 'Zoomed to Fill' });
+      } else if (startDist - dist > 36 && fillScreen) {
+        setFillScreen(false);
+        showToast({ type: 'info', label: 'Original Fit' });
+      }
+      return;
+    }
+    if (e.touches.length !== 1 || touchGestureRef.current.mode === 'none') return;
     const touch = e.touches[0];
     const dy = touchGestureRef.current.startY - touch.clientY;
     if (Math.abs(dy) < 12) return;
@@ -706,6 +910,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
       const next = Math.max(0.35, Math.min(1.25, touchGestureRef.current.startVal + delta));
       setBrightness(next);
       const pct = Math.round(((next - 0.35) / 0.9) * 100);
+      showEdgeGaugeOverlay('left', 'brightness', pct);
       showToast({ type: 'brightness', label: `Brightness ${pct}%`, percent: pct });
     } else if (touchGestureRef.current.mode === 'volume') {
       const next = Math.max(0, Math.min(1, touchGestureRef.current.startVal + delta));
@@ -716,12 +921,15 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
         setIsMuted(next === 0);
       }
       const pct = Math.round(next * 100);
+      showEdgeGaugeOverlay('right', 'volume', pct);
       showToast({ type: 'volume', label: pct === 0 ? 'Muted' : `Volume ${pct}%`, percent: pct });
     }
   };
 
   const progressPct = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
   const bufferedPct = duration > 0 ? Math.min(100, (bufferedEnd / duration) * 100) : 0;
+  const introMarkerPct =
+    session.contentType === 'episode' && duration >= 300 ? Math.min(95, (90 / duration) * 100) : null;
   const showSkipIntro =
     session.contentType === 'episode' &&
     !skipIntroDismissed &&
@@ -743,7 +951,8 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
         ? 'text-white bg-black/85 px-3 py-1 rounded'
         : 'text-white [text-shadow:0_2px_8px_rgba(0,0,0,0.95),0_0_3px_rgba(0,0,0,1)]';
 
-  const activeAudioObj = audioTracks.find((a) => a.index === selectedAudioTrack) || audioTracks[0];
+  const activeAudioObj = audioTracks.find((a) => a.id === selectedAudioId) || audioTracks[0];
+  const mp4Variants = session.availableStreams || [];
 
   return (
     <div
@@ -754,6 +963,14 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
       onMouseMove={wakeHud}
       className="fixed inset-0 z-50 bg-black text-white select-none overflow-hidden"
     >
+      <input
+        ref={subFileInputRef}
+        type="file"
+        accept=".srt,.vtt,text/vtt,application/x-subrip"
+        onChange={handleLoadLocalSubtitleFile}
+        className="hidden"
+      />
+
       {/* Video Element with Netflix Brightness & Aspect Zoom */}
       <div
         className="relative h-full w-full"
@@ -769,14 +986,31 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
           preload="auto"
           crossOrigin={useCors ? 'anonymous' : undefined}
           onLoadedMetadata={(e) => {
-            const vid = e.currentTarget;
+            const vid = e.currentTarget as HTMLVideoElement & {
+              audioTracks?: ArrayLike<{ language?: string; label?: string; enabled: boolean }>;
+            };
             setDuration(vid.duration || 0);
-            if (session.startPositionSeconds > 0 && session.startPositionSeconds < (vid.duration || 0)) {
-              vid.currentTime = session.startPositionSeconds;
+            if (resumeAtRef.current > 0 && resumeAtRef.current < (vid.duration || Infinity)) {
+              vid.currentTime = resumeAtRef.current;
             }
             vid.playbackRate = playbackRate;
             vid.volume = volume;
             vid.muted = isMuted;
+            if (vid.audioTracks && vid.audioTracks.length > 1) {
+              const nativeList: AudioTrackOption[] = [];
+              for (let i = 0; i < vid.audioTracks.length; i += 1) {
+                const nt = vid.audioTracks[i];
+                const code = normalizeLanguageCode(nt.language || nt.label, 'en');
+                nativeList.push({
+                  id: `native:${i}`,
+                  index: i,
+                  code,
+                  label: nt.label || `${getLanguageLabel(code)}${i === 0 ? ' [Original]' : ''}`,
+                  kind: 'native',
+                });
+              }
+              setAudioTracks(nativeList);
+            }
             syncTextTracks();
             vid.play().catch(() => {});
           }}
@@ -785,6 +1019,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
           onPlaying={() => {
             setIsBuffering(false);
             setIsPlaying(true);
+            setPausedIdle(false);
             wakeHud();
           }}
           onProgress={(e) => {
@@ -801,6 +1036,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
           onPlay={() => {
             setIsPlaying(true);
             setIsBuffering(false);
+            setPausedIdle(false);
             wakeHud();
           }}
           onPause={() => {
@@ -849,26 +1085,79 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
           </div>
         )}
 
-        {/* Double-Tap Left/Right Seek Ripple */}
+        {/* Netflix Idle Pause Card Overlay */}
+        {pausedIdle && !isLocked && !error && activePopover === 'none' && (
+          <div
+            onClick={(e) => {
+              e.stopPropagation();
+              togglePlay();
+            }}
+            className="absolute inset-0 z-10 flex flex-col justify-center bg-black/55 px-8 sm:px-16 transition-opacity duration-300 cursor-pointer"
+          >
+            <div className="max-w-xl space-y-2">
+              <p className="text-xs font-semibold uppercase tracking-widest text-[#b3b3b3]">
+                You&apos;re watching
+              </p>
+              <h2 className="font-display text-2xl sm:text-4xl font-extrabold text-white">
+                {session.title}
+              </h2>
+              {session.subtitleText && (
+                <p className="text-sm sm:text-base font-semibold text-zinc-200">{session.subtitleText}</p>
+              )}
+              {session.overview && (
+                <p className="text-xs sm:text-sm text-zinc-300 line-clamp-3 leading-relaxed pt-1">
+                  {session.overview}
+                </p>
+              )}
+              <p className="text-[11px] text-zinc-400 pt-3">Paused · Click anywhere or press Space to resume</p>
+            </div>
+          </div>
+        )}
+
+        {/* Netflix Double-Tap Arc Seek Ripple */}
         {seekRipple && (
           <div
-            className={`pointer-events-none absolute top-1/2 -translate-y-1/2 flex flex-col items-center justify-center gap-1 rounded-full bg-black/60 backdrop-blur-md px-6 py-5 border border-white/15 ${
-              seekRipple.side === 'left' ? 'left-8 sm:left-20' : 'right-8 sm:right-20'
+            className={`pointer-events-none absolute top-0 bottom-0 w-1/3 flex flex-col items-center justify-center gap-1.5 bg-white/10 backdrop-blur-[2px] ${
+              seekRipple.side === 'left' ? 'left-0 rounded-r-full' : 'right-0 rounded-l-full'
             }`}
           >
             {seekRipple.side === 'left' ? (
-              <RotateCcw className="h-7 w-7 text-white" />
+              <RotateCcw className="h-8 w-8 text-white" />
             ) : (
-              <RotateCw className="h-7 w-7 text-white" />
+              <RotateCw className="h-8 w-8 text-white" />
             )}
-            <span className="text-xs font-bold tabular-nums">
-              {seekRipple.side === 'left' ? `-${seekRipple.seconds}s` : `+${seekRipple.seconds}s`}
+            <span className="text-sm font-bold tabular-nums">
+              {seekRipple.side === 'left' ? `-${seekRipple.seconds} seconds` : `+${seekRipple.seconds} seconds`}
             </span>
           </div>
         )}
 
+        {/* Netflix Mobile Vertical Edge Brightness / Volume Gauge */}
+        {edgeGauge && (
+          <div
+            className={`pointer-events-none absolute top-1/2 -translate-y-1/2 flex flex-col items-center gap-2 rounded-full bg-black/75 border border-white/15 px-2.5 py-3 shadow-2xl ${
+              edgeGauge.side === 'left' ? 'left-4 sm:left-8' : 'right-4 sm:right-8'
+            }`}
+          >
+            <span className="text-[10px] font-bold tabular-nums">{edgeGauge.percent}%</span>
+            <div className="relative h-28 w-1.5 rounded-full bg-white/25 overflow-hidden flex flex-col justify-end">
+              <div
+                className={`w-full rounded-full ${
+                  edgeGauge.type === 'brightness' ? 'bg-amber-300' : 'bg-[#e50914]'
+                }`}
+                style={{ height: `${edgeGauge.percent}%` }}
+              />
+            </div>
+            {edgeGauge.type === 'brightness' ? (
+              <Sun className="h-4 w-4 text-amber-300" />
+            ) : (
+              <Volume2 className="h-4 w-4 text-white" />
+            )}
+          </div>
+        )}
+
         {/* Edge Brightness / Volume / Action OSD Toast */}
-        {osdToast && (
+        {osdToast && !edgeGauge && (
           <div className="pointer-events-none absolute top-20 left-1/2 -translate-x-1/2 flex items-center gap-3 rounded-lg bg-black/80 border border-white/15 px-4 py-2.5 text-xs font-semibold backdrop-blur-md shadow-xl">
             {osdToast.type === 'brightness' && <Sun className="h-4 w-4 text-amber-300" />}
             {osdToast.type === 'volume' && <Volume2 className="h-4 w-4 text-white" />}
@@ -924,7 +1213,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
       )}
 
       {/* Center Netflix Transport Triad (Rewind 10s / Big Play-Pause / Forward 10s) */}
-      {!isLocked && !error && activePopover === 'none' && (
+      {!isLocked && !error && !pausedIdle && activePopover === 'none' && (
         <div
           className={`pointer-events-none absolute inset-0 flex items-center justify-center gap-8 sm:gap-14 transition-opacity duration-200 ${
             hudVisible || !isPlaying ? 'opacity-100' : 'opacity-0'
@@ -988,9 +1277,10 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
               type="button"
               onClick={handleClose}
               aria-label="Close player"
-              className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-full bg-black/50 border border-white/15 text-white hover:bg-white/20 transition-colors shrink-0"
+              className="group/back inline-flex min-h-[44px] items-center gap-2 rounded-full bg-black/50 border border-white/15 px-3 text-white hover:bg-white/20 transition-colors shrink-0"
             >
               <ArrowLeft className="h-5 w-5" />
+              <span className="hidden lg:inline text-xs font-semibold pr-1">Back to Browse</span>
             </button>
             <div className="min-w-0">
               <h2 className="font-display text-sm sm:text-lg font-bold text-white truncate">
@@ -998,7 +1288,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                 {session.subtitleText ? ` — ${session.subtitleText}` : ''}
               </h2>
               <p className="text-[11px] sm:text-xs text-[#b3b3b3] truncate">
-                {session.isOfflinePlayback ? 'Downloaded Offline' : session.qualityLabel || session.format.toUpperCase()}
+                {session.isOfflinePlayback ? 'Downloaded Offline' : activeQualityLabel || activeFormat.toUpperCase()}
                 {activeAudioObj ? ` · ${activeAudioObj.label}` : ''}
                 {activeSubtitle !== 'off' && activeSubTrack ? ` · ${activeSubTrack.label} Subtitles` : ''}
               </p>
@@ -1013,10 +1303,10 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                 showToast({ type: 'info', label: !fillScreen ? 'Zoom: Fill Screen' : 'Zoom: Original Fit' });
               }}
               aria-label="Toggle video fill mode"
-              className="hidden sm:inline-flex min-h-[40px] items-center gap-1.5 rounded-md bg-black/50 border border-white/15 px-3 py-1.5 text-xs text-zinc-200 hover:bg-white/20"
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-md bg-black/50 border border-white/15 px-2.5 sm:px-3 py-1.5 text-xs text-zinc-200 hover:bg-white/20"
             >
               <Scan className="h-3.5 w-3.5" />
-              <span>{fillScreen ? 'Fit' : 'Zoom'}</span>
+              <span className="hidden sm:inline">{fillScreen ? 'Fit' : 'Zoom'}</span>
             </button>
             <button
               type="button"
@@ -1056,10 +1346,15 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
       {/* Netflix Up Next Card */}
       {(nextCountdown !== null || nearEndUpNext) && session.nextEpisode && onPlayNextEpisode && (
         <div className="absolute bottom-28 sm:bottom-32 right-4 sm:right-8 z-20 w-72 sm:w-80 overflow-hidden rounded-lg border border-white/20 bg-[#181818]/95 shadow-2xl">
-          {session.backdropUrl && (
+          {(session.nextEpisode.stillUrl || session.backdropUrl) && (
             <div className="relative h-28 w-full bg-black">
               <img
-                src={upgradeHdImageUrl(session.backdropUrl) || session.backdropUrl}
+                src={
+                  upgradeHdImageUrl(session.nextEpisode.stillUrl || session.backdropUrl) ||
+                  session.nextEpisode.stillUrl ||
+                  session.backdropUrl ||
+                  ''
+                }
                 alt={session.nextEpisode.title}
                 referrerPolicy="no-referrer"
                 className="h-full w-full object-cover opacity-75"
@@ -1124,7 +1419,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
         <div
           role="dialog"
           aria-label="Audio and Subtitles settings"
-          className="absolute bottom-24 right-4 sm:right-8 left-4 sm:left-auto sm:w-[540px] z-30 rounded-xl border border-white/15 bg-[#141414]/95 backdrop-blur-xl shadow-2xl p-5 sm:p-6 space-y-5 max-h-[75vh] overflow-y-auto"
+          className="absolute bottom-24 right-4 sm:right-8 left-4 sm:left-auto sm:w-[560px] z-30 rounded-xl border border-white/15 bg-[#141414]/95 backdrop-blur-xl shadow-2xl p-5 sm:p-6 space-y-5 max-h-[75vh] overflow-y-auto"
           onClick={(e) => e.stopPropagation()}
         >
           <div className="flex items-center justify-between border-b border-white/10 pb-3">
@@ -1145,18 +1440,12 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
               <p className="text-xs font-bold text-[#b3b3b3]">Audio</p>
               <div className="space-y-1 max-h-48 overflow-y-auto pr-1">
                 {audioTracks.map((track) => {
-                  const selected = selectedAudioTrack === track.index;
+                  const selected = selectedAudioId === track.id;
                   return (
                     <button
-                      key={`${track.index}-${track.label}`}
+                      key={track.id}
                       type="button"
-                      onClick={() => {
-                        setSelectedAudioTrack(track.index);
-                        if (hlsRef.current && hlsRef.current.audioTracks.length > track.index) {
-                          hlsRef.current.audioTrack = track.index;
-                        }
-                        onAudioLanguageChange?.(track.code);
-                      }}
+                      onClick={() => handleSelectAudioOption(track)}
                       className={`flex w-full items-center justify-between rounded-md px-3 py-2 text-left text-xs transition-colors ${
                         selected ? 'bg-white/15 text-white font-semibold' : 'text-zinc-300 hover:bg-white/10'
                       }`}
@@ -1171,7 +1460,17 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
 
             {/* Right Column: Subtitles */}
             <div className="space-y-2">
-              <p className="text-xs font-bold text-[#b3b3b3]">Subtitles</p>
+              <div className="flex items-center justify-between">
+                <p className="text-xs font-bold text-[#b3b3b3]">Subtitles</p>
+                <button
+                  type="button"
+                  onClick={() => subFileInputRef.current?.click()}
+                  className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium text-zinc-300 hover:bg-white/10 hover:text-white"
+                >
+                  <Plus className="h-3 w-3" />
+                  Load .SRT/.VTT
+                </button>
+              </div>
               <div className="space-y-1 max-h-48 overflow-y-auto pr-1">
                 <button
                   type="button"
@@ -1209,14 +1508,14 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                 })}
                 {resolvedSubtitles.length === 0 && (
                   <p className="px-3 py-1.5 text-[11px] text-zinc-500">
-                    No external subtitle tracks attached to this stream.
+                    No external subtitles found. Load a local .SRT or .VTT file above.
                   </p>
                 )}
               </div>
             </div>
           </div>
 
-          {/* Subtitle Appearance Row */}
+          {/* Subtitle Appearance & Sync Row */}
           {resolvedSubtitles.length > 0 && (
             <div className="border-t border-white/10 pt-3 flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-1.5">
@@ -1266,17 +1565,41 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                   </button>
                 ))}
               </div>
+              <div className="flex items-center gap-1.5">
+                <span className="text-[11px] text-[#b3b3b3] mr-1">Sync</span>
+                <button
+                  type="button"
+                  onClick={() => setSubtitleOffsetSeconds((o) => Math.max(-5, Number((o - 0.5).toFixed(1))))}
+                  className="rounded bg-white/10 px-2 py-1 text-[11px] font-mono text-zinc-200 hover:bg-white/20"
+                >
+                  -0.5s
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSubtitleOffsetSeconds(0)}
+                  className="rounded bg-white/10 px-2 py-1 text-[11px] font-mono text-white hover:bg-white/20"
+                >
+                  {subtitleOffsetSeconds > 0 ? `+${subtitleOffsetSeconds}s` : `${subtitleOffsetSeconds}s`}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSubtitleOffsetSeconds((o) => Math.min(5, Number((o + 0.5).toFixed(1))))}
+                  className="rounded bg-white/10 px-2 py-1 text-[11px] font-mono text-zinc-200 hover:bg-white/20"
+                >
+                  +0.5s
+                </button>
+              </div>
             </div>
           )}
         </div>
       )}
 
-      {/* Netflix Playback Speed Popover */}
+      {/* Netflix Horizontal Segmented Playback Speed Bar */}
       {!isLocked && activePopover === 'speed' && (
         <div
           role="dialog"
           aria-label="Playback Speed"
-          className="absolute bottom-24 right-4 sm:right-24 left-4 sm:left-auto sm:w-96 z-30 rounded-xl border border-white/15 bg-[#141414]/95 backdrop-blur-xl shadow-2xl p-5 space-y-4"
+          className="absolute bottom-24 right-4 sm:right-24 left-4 sm:left-auto sm:w-[440px] z-30 rounded-xl border border-white/15 bg-[#141414]/95 backdrop-blur-xl shadow-2xl p-5 space-y-5"
           onClick={(e) => e.stopPropagation()}
         >
           <div className="flex items-center justify-between">
@@ -1290,31 +1613,45 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
               <X className="h-3.5 w-3.5" />
             </button>
           </div>
-          <div className="grid grid-cols-3 gap-2">
-            {SPEEDS.map((sp) => {
-              const active = playbackRate === sp.value;
-              return (
-                <button
-                  key={sp.value}
-                  type="button"
-                  onClick={() => {
-                    setPlaybackRate(sp.value);
-                    if (videoRef.current) videoRef.current.playbackRate = sp.value;
-                    setActivePopover('none');
-                  }}
-                  className={`rounded-md py-2 px-2 text-xs font-semibold transition-colors ${
-                    active ? 'bg-[#e50914] text-white' : 'bg-white/10 text-zinc-200 hover:bg-white/20'
-                  }`}
-                >
-                  {sp.label}
-                </button>
-              );
-            })}
+          <div className="relative pt-2 pb-1">
+            <div className="absolute left-5 right-5 top-5 h-0.5 bg-white/25" />
+            <div className="relative grid grid-cols-6 gap-1">
+              {SPEEDS.map((sp) => {
+                const active = playbackRate === sp.value;
+                return (
+                  <button
+                    key={sp.value}
+                    type="button"
+                    onClick={() => {
+                      setPlaybackRate(sp.value);
+                      if (videoRef.current) videoRef.current.playbackRate = sp.value;
+                      setActivePopover('none');
+                    }}
+                    className="flex flex-col items-center gap-2 group"
+                  >
+                    <span
+                      className={`flex h-6 w-6 items-center justify-center rounded-full border-2 transition-transform ${
+                        active
+                          ? 'border-white bg-[#e50914] scale-110 shadow-lg'
+                          : 'border-white/50 bg-[#141414] group-hover:border-white'
+                      }`}
+                    />
+                    <span
+                      className={`text-[11px] font-semibold ${
+                        active ? 'text-white' : 'text-zinc-400 group-hover:text-zinc-200'
+                      }`}
+                    >
+                      {sp.shortLabel}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
         </div>
       )}
 
-      {/* Netflix Quality Popover */}
+      {/* Netflix Video Quality Popover */}
       {!isLocked && activePopover === 'quality' && (
         <div
           role="dialog"
@@ -1369,9 +1706,35 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                 </button>
               ))}
             </div>
+          ) : mp4Variants.length > 1 ? (
+            <div className="space-y-1">
+              {mp4Variants.map((variant) => {
+                const selected = variant.streamUrl === activeStreamUrl;
+                return (
+                  <button
+                    key={variant.assetId}
+                    type="button"
+                    onClick={() => {
+                      switchStreamVariant({
+                        streamUrl: variant.streamUrl,
+                        format: variant.format,
+                        qualityLabel: variant.qualityLabel,
+                      });
+                      setActivePopover('none');
+                    }}
+                    className={`flex w-full items-center justify-between rounded px-3 py-2 text-xs ${
+                      selected ? 'bg-white/15 text-white font-semibold' : 'text-zinc-300 hover:bg-white/10'
+                    }`}
+                  >
+                    <span>{variant.qualityLabel} ({variant.format.toUpperCase()})</span>
+                    {selected && <Check className="h-4 w-4" />}
+                  </button>
+                );
+              })}
+            </div>
           ) : (
             <div className="flex items-center justify-between rounded bg-white/10 px-3 py-2 text-xs">
-              <span>{session.qualityLabel || '720p HD'} ({session.format.toUpperCase()})</span>
+              <span>{activeQualityLabel || '720p HD'} ({activeFormat.toUpperCase()})</span>
               <Check className="h-4 w-4 text-white" />
             </div>
           )}
@@ -1459,9 +1822,14 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                     )}
                   </div>
                   <div className="min-w-0 flex-1">
-                    <p className="text-xs font-bold text-white truncate">
-                      {ep.episodeNumber}. {ep.title}
-                    </p>
+                    <div className="flex items-center gap-2">
+                      <p className="text-xs font-bold text-white truncate">
+                        {ep.episodeNumber}. {ep.title}
+                      </p>
+                      {isCurrent && (
+                        <span className="text-[10px] font-bold text-[#e50914] shrink-0">Playing</span>
+                      )}
+                    </div>
                     <p className="text-[11px] text-[#b3b3b3] line-clamp-1 mt-0.5">{ep.overview}</p>
                     {ep.runtimeMinutes && (
                       <p className="text-[10px] text-zinc-500 mt-0.5 tabular-nums">{ep.runtimeMinutes}m</p>
@@ -1484,7 +1852,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
           }`}
           onClick={(e) => e.stopPropagation()}
         >
-          {/* Netflix Interactive Scrubber Bar with Hover Timestamp Tooltip */}
+          {/* Netflix Interactive Scrubber Bar with Intro Chapter Marker & Hover Timestamp */}
           <div className="flex items-center gap-3">
             <span className="text-xs font-mono tabular-nums text-zinc-200 w-12 shrink-0">
               {formatClock(currentTime)}
@@ -1544,7 +1912,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
             >
               {hoverTime !== null && (
                 <div
-                  className="pointer-events-none absolute -top-8 -translate-x-1/2 rounded bg-[#181818] border border-white/20 px-2 py-0.5 text-[11px] font-mono tabular-nums text-white shadow-lg"
+                  className="pointer-events-none absolute -top-9 -translate-x-1/2 rounded bg-[#181818] border border-white/20 px-2.5 py-1 text-[11px] font-mono tabular-nums text-white shadow-lg"
                   style={{ left: `${hoverPercent}%` }}
                 >
                   {formatClock(hoverTime)}
@@ -1559,6 +1927,13 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                   className="absolute inset-y-0 left-0 bg-[#e50914]"
                   style={{ width: `${progressPct}%` }}
                 />
+                {introMarkerPct !== null && (
+                  <div
+                    title="Intro End"
+                    className="absolute inset-y-0 w-0.5 bg-white/90"
+                    style={{ left: `${introMarkerPct}%` }}
+                  />
+                )}
               </div>
               <div
                 className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 h-3.5 w-3.5 group-hover:h-4 group-hover:w-4 rounded-full bg-[#e50914] ring-2 ring-white/80 shadow-md transition-transform"
@@ -1581,7 +1956,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
           {/* Transport + Netflix Popover Controls */}
           <div className="flex flex-wrap items-center justify-between gap-2">
             {/* Left Cluster */}
-            <div className="flex items-center gap-1.5 sm:gap-2">
+            <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
               <button
                 type="button"
                 onClick={togglePlay}
@@ -1637,37 +2012,61 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                   className="hidden sm:block w-16 md:w-20 accent-[#e50914] cursor-pointer h-1"
                 />
               </div>
+
+              {/* Desktop Bottom Center Title (Netflix Desktop Signature) */}
+              <div className="hidden lg:flex items-center gap-2 pl-3 min-w-0 max-w-md">
+                <span className="text-sm font-bold text-white truncate">{session.title}</span>
+                {session.subtitleText && (
+                  <span className="text-xs text-[#b3b3b3] truncate">{session.subtitleText}</span>
+                )}
+              </div>
             </div>
 
-            {/* Right Cluster: Audio & Subtitles, Speed, Episodes, Next, Quality, PiP, Fullscreen */}
+            {/* Right Cluster: Next Episode Hover Card, Episodes, Audio & Subtitles, Speed, Quality, PiP, Fullscreen */}
             <div className="flex items-center gap-1 sm:gap-2 flex-wrap">
-              <button
-                type="button"
-                onClick={() =>
-                  setActivePopover((prev) => (prev === 'audioSubtitles' ? 'none' : 'audioSubtitles'))
-                }
-                aria-label="Audio & Subtitles"
-                className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
-                  activePopover === 'audioSubtitles'
-                    ? 'bg-white text-black'
-                    : 'text-white hover:bg-white/15'
-                }`}
-              >
-                <Subtitles className="h-4 w-4 shrink-0" />
-                <span>Audio & Subtitles</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setActivePopover((prev) => (prev === 'speed' ? 'none' : 'speed'))}
-                aria-label="Playback speed"
-                className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-mono font-semibold transition-colors whitespace-nowrap ${
-                  activePopover === 'speed' ? 'bg-white text-black' : 'text-white hover:bg-white/15'
-                }`}
-              >
-                <Gauge className="h-4 w-4 shrink-0" />
-                <span>{playbackRate}x</span>
-              </button>
+              {session.nextEpisode && onPlayNextEpisode && (
+                <div
+                  className="relative"
+                  onMouseEnter={() => setNextHoverPreview(true)}
+                  onMouseLeave={() => setNextHoverPreview(false)}
+                >
+                  {nextHoverPreview && (
+                    <div className="hidden md:block absolute bottom-14 right-0 w-72 overflow-hidden rounded-lg border border-white/15 bg-[#181818]/95 shadow-2xl z-40">
+                      {(session.nextEpisode.stillUrl || session.backdropUrl) && (
+                        <div className="h-24 w-full bg-black">
+                          <img
+                            src={
+                              upgradeHdImageUrl(session.nextEpisode.stillUrl || session.backdropUrl) ||
+                              session.nextEpisode.stillUrl ||
+                              session.backdropUrl ||
+                              ''
+                            }
+                            alt={session.nextEpisode.title}
+                            referrerPolicy="no-referrer"
+                            className="h-full w-full object-cover"
+                          />
+                        </div>
+                      )}
+                      <div className="p-3 space-y-1">
+                        <p className="text-[10px] font-bold uppercase tracking-wider text-[#b3b3b3]">Next Episode</p>
+                        <p className="text-xs font-bold text-white truncate">{session.nextEpisode.title}</p>
+                        {session.nextEpisode.overview && (
+                          <p className="text-[11px] text-zinc-400 line-clamp-2">{session.nextEpisode.overview}</p>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => onPlayNextEpisode(session.nextEpisode!.id)}
+                    aria-label="Play next episode"
+                    className="inline-flex min-h-[44px] items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-white/15 whitespace-nowrap"
+                  >
+                    <SkipForward className="h-4 w-4 shrink-0" />
+                    <span className="hidden sm:inline">Next Ep</span>
+                  </button>
+                </div>
+              )}
 
               {session.seriesContext && session.seriesContext.seasons.length > 0 && onPlayNextEpisode && (
                 <button
@@ -1683,16 +2082,33 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                 </button>
               )}
 
-              {session.nextEpisode && onPlayNextEpisode && (
-                <button
-                  type="button"
-                  onClick={() => onPlayNextEpisode(session.nextEpisode!.id)}
-                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-white/15 whitespace-nowrap"
-                >
-                  <SkipForward className="h-4 w-4 shrink-0" />
-                  <span className="hidden sm:inline">Next Ep</span>
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() =>
+                  setActivePopover((prev) => (prev === 'audioSubtitles' ? 'none' : 'audioSubtitles'))
+                }
+                aria-label="Audio & Subtitles"
+                className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                  activePopover === 'audioSubtitles'
+                    ? 'bg-white text-black'
+                    : 'text-white hover:bg-white/15'
+                }`}
+              >
+                <MessageSquareText className="h-4 w-4 shrink-0" />
+                <span>Audio & Subtitles</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActivePopover((prev) => (prev === 'speed' ? 'none' : 'speed'))}
+                aria-label="Playback speed"
+                className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-mono font-semibold transition-colors whitespace-nowrap ${
+                  activePopover === 'speed' ? 'bg-white text-black' : 'text-white hover:bg-white/15'
+                }`}
+              >
+                <Gauge className="h-4 w-4 shrink-0" />
+                <span>{playbackRate}x</span>
+              </button>
 
               <button
                 type="button"
@@ -1708,7 +2124,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                     ? hlsLevels[selectedHlsLevel]?.label || 'Auto'
                     : hlsLevels.length > 1
                       ? 'Auto'
-                      : session.qualityLabel || 'HD'}
+                      : activeQualityLabel || 'HD'}
                 </span>
               </button>
 

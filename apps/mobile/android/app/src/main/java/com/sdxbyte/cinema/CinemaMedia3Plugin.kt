@@ -29,6 +29,8 @@ class CinemaMedia3Plugin : Plugin() {
         }
         val subsJson = call.getArray("subtitles")?.toString() ?: "[]"
         val episodesJson = call.getArray("episodes")?.toString() ?: "[]"
+        val audioTracksJson = call.getArray("audioTracks")?.toString() ?: "[]"
+        val availableStreamsJson = call.getArray("availableStreams")?.toString() ?: "[]"
         val nextEpObj = call.getObject("nextEpisode")
 
         val intent = Intent(context, CinemaPlayerActivity::class.java).apply {
@@ -40,6 +42,8 @@ class CinemaMedia3Plugin : Plugin() {
             putExtra(CinemaPlayerActivity.EXTRA_FORMAT, call.getString("format") ?: "mp4")
             putExtra(CinemaPlayerActivity.EXTRA_QUALITY_LABEL, call.getString("qualityLabel") ?: "HD")
             putExtra(CinemaPlayerActivity.EXTRA_AUDIO_LANGUAGE, call.getString("audioLanguage") ?: "en")
+            putExtra(CinemaPlayerActivity.EXTRA_AUDIO_TRACKS_JSON, audioTracksJson)
+            putExtra(CinemaPlayerActivity.EXTRA_AVAILABLE_STREAMS_JSON, availableStreamsJson)
             putExtra(CinemaPlayerActivity.EXTRA_PREFERRED_SUB_LANG, call.getString("preferredSubtitleLanguage") ?: "en")
             putExtra(CinemaPlayerActivity.EXTRA_PREFERRED_SUB_SIZE, call.getString("preferredSubtitleSize") ?: "medium")
             putExtra(CinemaPlayerActivity.EXTRA_START_SECONDS, call.getDouble("startPositionSeconds") ?: 0.0)
@@ -63,6 +67,18 @@ class CinemaMedia3Plugin : Plugin() {
             val nextEpId = data?.getStringExtra(CinemaPlayerActivity.RESULT_SELECTED_EPISODE_ID)
             if (!nextEpId.isNullOrBlank()) {
                 put("selectedEpisodeId", nextEpId)
+            }
+            val selectedAudio = data?.getStringExtra(CinemaPlayerActivity.RESULT_SELECTED_AUDIO_LANG)
+            if (!selectedAudio.isNullOrBlank()) {
+                put("selectedAudioLanguage", selectedAudio)
+            }
+            val selectedSub = data?.getStringExtra(CinemaPlayerActivity.RESULT_SELECTED_SUB_LANG)
+            if (!selectedSub.isNullOrBlank()) {
+                put("selectedSubtitleLanguage", selectedSub)
+            }
+            val selectedSubSize = data?.getStringExtra(CinemaPlayerActivity.RESULT_SELECTED_SUB_SIZE)
+            if (!selectedSubSize.isNullOrBlank()) {
+                put("selectedSubtitleSize", selectedSubSize)
             }
         }
         call.resolve(ret)

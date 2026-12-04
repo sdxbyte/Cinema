@@ -349,6 +349,10 @@ export const cinemaApi = {
     return {
       ...payload,
       streamUrl: resolveApiUrl(payload.streamUrl),
+      availableStreams: payload.availableStreams?.map((st) => ({
+        ...st,
+        streamUrl: resolveApiUrl(st.streamUrl),
+      })),
       subtitles: payload.subtitles.map((sub) => ({
         ...sub,
         url: resolveApiUrl(sub.url),

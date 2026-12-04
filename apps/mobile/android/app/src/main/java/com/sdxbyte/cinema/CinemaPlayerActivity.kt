@@ -1,6 +1,7 @@
 package com.sdxbyte.cinema
 
 import android.app.Activity
+import android.app.PictureInPictureParams
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
@@ -21,6 +22,7 @@ import android.util.TypedValue
 import android.view.GestureDetector
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.ScaleGestureDetector
 import android.view.View
 import android.view.WindowManager
 import android.widget.FrameLayout
@@ -68,6 +70,10 @@ class CinemaPlayerActivity : AppCompatActivity() {
     private lateinit var lockBar: LinearLayout
     private lateinit var bufferingSpinner: ProgressBar
     private lateinit var osdBadge: TextView
+    private lateinit var edgeGaugeWrap: LinearLayout
+    private lateinit var edgeGaugePctTv: TextView
+    private lateinit var edgeGaugeFill: View
+    private lateinit var edgeGaugeLabelTv: TextView
     private lateinit var playPauseBtn: ImageButton
     private lateinit var seekBar: SeekBar
     private lateinit var timeCurrentTv: TextView
@@ -75,6 +81,7 @@ class CinemaPlayerActivity : AppCompatActivity() {
     private lateinit var subtitleStatusTv: TextView
     private lateinit var speedBtn: TextView
     private lateinit var aspectBtn: TextView
+    private lateinit var qualityBtn: TextView
     private lateinit var skipIntroBtn: TextView
     private lateinit var upNextCard: LinearLayout
     private lateinit var upNextCountdownTv: TextView
@@ -94,11 +101,35 @@ class CinemaPlayerActivity : AppCompatActivity() {
     private var nextEpisodeTitle = ""
     private var contentType = "movie"
     private var currentContentId = ""
+    private var currentStreamUrl = ""
+    private var currentFormat = "mp4"
+    private var currentQualityLabel = "HD"
     private var primaryAudioLanguage = "en"
+    private var audioTracksJson = "[]"
+    private var availableStreamsJson = "[]"
+    private var subsRawJson = "[]"
     private var preferredSubLang = "en"
     private var preferredSubSize = "medium"
+    private var preferredSubStyle = "classic"
+    private var selectedMaxHeight = -1
     private var episodesJson = "[]"
+    private var selectedSeasonFilter = -1
     private var brightnessLevel = 0.7f
+    private var doubleTapAccumSide = 0
+    private var doubleTapAccumSeconds = 0
+
+    private val hideOsdRunnable = Runnable {
+        osdBadge.visibility = View.GONE
+    }
+
+    private val hideEdgeGaugeRunnable = Runnable {
+        edgeGaugeWrap.visibility = View.GONE
+    }
+
+    private val resetDoubleTapRunnable = Runnable {
+        doubleTapAccumSide = 0
+        doubleTapAccumSeconds = 0
+    }
 
     private val hideHudRunnable = Runnable {
         if (player?.isPlaying == true && modalContainer.visibility != View.VISIBLE && !isScrubbing) {
@@ -138,22 +169,25 @@ class CinemaPlayerActivity : AppCompatActivity() {
             hide(WindowInsetsCompat.Type.systemBars())
         }
 
-        val streamUrl = intent.getStringExtra(EXTRA_STREAM_URL) ?: return finish()
-        val format = intent.getStringExtra(EXTRA_FORMAT) ?: "mp4"
+        currentStreamUrl = intent.getStringExtra(EXTRA_STREAM_URL) ?: return finish()
+        currentFormat = intent.getStringExtra(EXTRA_FORMAT) ?: "mp4"
         val title = intent.getStringExtra(EXTRA_TITLE) ?: "CINEMA"
         val subtitleText = intent.getStringExtra(EXTRA_SUBTITLE_TEXT) ?: ""
-        val qualityLabel = intent.getStringExtra(EXTRA_QUALITY_LABEL) ?: "HD"
+        currentQualityLabel = intent.getStringExtra(EXTRA_QUALITY_LABEL) ?: "HD"
         val startMs = (intent.getDoubleExtra(EXTRA_START_SECONDS, 0.0) * 1000.0).toLong()
         contentType = intent.getStringExtra(EXTRA_CONTENT_TYPE) ?: "movie"
         currentContentId = intent.getStringExtra(EXTRA_CONTENT_ID) ?: ""
         primaryAudioLanguage = intent.getStringExtra(EXTRA_AUDIO_LANGUAGE) ?: "en"
+        audioTracksJson = intent.getStringExtra(EXTRA_AUDIO_TRACKS_JSON) ?: "[]"
+        availableStreamsJson = intent.getStringExtra(EXTRA_AVAILABLE_STREAMS_JSON) ?: "[]"
+        subsRawJson = intent.getStringExtra(EXTRA_SUBTITLES_JSON) ?: "[]"
         preferredSubLang = intent.getStringExtra(EXTRA_PREFERRED_SUB_LANG) ?: "en"
         preferredSubSize = intent.getStringExtra(EXTRA_PREFERRED_SUB_SIZE) ?: "medium"
         nextEpisodeId = intent.getStringExtra(EXTRA_NEXT_EPISODE_ID) ?: ""
         nextEpisodeTitle = intent.getStringExtra(EXTRA_NEXT_EPISODE_TITLE) ?: ""
         episodesJson = intent.getStringExtra(EXTRA_EPISODES_JSON) ?: "[]"
 
-        buildNetflixPlayerUi(title, subtitleText, qualityLabel)
+        buildNetflixPlayerUi(title, subtitleText, currentQualityLabel)
 
         val cacheDataSourceFactory = CinemaDownloadStore.getCacheDataSourceFactory(this)
         val exoPlayer = ExoPlayer.Builder(this)
@@ -168,48 +202,7 @@ class CinemaPlayerActivity : AppCompatActivity() {
             .setHandleAudioBecomingNoisy(true)
             .build()
 
-        // Apply preferred subtitle language & size immediately
         applySubtitlePreferences(exoPlayer)
-
-        val mimeType = when (format.lowercase()) {
-            "hls" -> MimeTypes.APPLICATION_M3U8
-            "dash" -> MimeTypes.APPLICATION_MPD
-            "webm" -> MimeTypes.VIDEO_WEBM
-            else -> MimeTypes.VIDEO_MP4
-        }
-
-        val mediaItemBuilder = MediaItem.Builder()
-            .setUri(Uri.parse(streamUrl))
-            .setMimeType(mimeType)
-
-        val subsRaw = intent.getStringExtra(EXTRA_SUBTITLES_JSON)
-        if (!subsRaw.isNullOrBlank()) {
-            try {
-                val subsArray = JSONArray(subsRaw)
-                val configs = mutableListOf<MediaItem.SubtitleConfiguration>()
-                for (i in 0 until subsArray.length()) {
-                    val obj = subsArray.optJSONObject(i) ?: continue
-                    val subUrl = obj.optString("url")
-                    if (subUrl.isBlank()) continue
-                    val lang = obj.optString("languageCode", "en")
-                    val label = obj.optString("label", languageDisplayName(lang))
-                    val isSrt = subUrl.lowercase().contains(".srt")
-                    val subMime = if (isSrt) MimeTypes.APPLICATION_SUBRIP else MimeTypes.TEXT_VTT
-                    configs.add(
-                        MediaItem.SubtitleConfiguration.Builder(Uri.parse(subUrl))
-                            .setMimeType(subMime)
-                            .setLanguage(lang)
-                            .setLabel(label)
-                            .setSelectionFlags(if (lang == preferredSubLang) C.SELECTION_FLAG_DEFAULT else 0)
-                            .build()
-                    )
-                }
-                if (configs.isNotEmpty()) {
-                    mediaItemBuilder.setSubtitleConfigurations(configs)
-                }
-            } catch (_: Exception) {
-            }
-        }
 
         exoPlayer.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
@@ -235,18 +228,66 @@ class CinemaPlayerActivity : AppCompatActivity() {
             }
         })
 
-        exoPlayer.setMediaItem(mediaItemBuilder.build())
-        if (startMs > 0) exoPlayer.seekTo(startMs)
-        exoPlayer.prepare()
-        exoPlayer.playWhenReady = true
-
         player = exoPlayer
         playerView.player = exoPlayer
         applyCaptionStyle()
         mediaSession = MediaSession.Builder(this, exoPlayer).build()
 
+        loadStreamMediaItem(currentStreamUrl, currentFormat, startMs)
+
         handler.post(tickRunnable)
         scheduleHudAutoHide()
+    }
+
+    private fun buildMediaItem(streamUrl: String, format: String): MediaItem {
+        val mimeType = when (format.lowercase()) {
+            "hls" -> MimeTypes.APPLICATION_M3U8
+            "dash" -> MimeTypes.APPLICATION_MPD
+            "webm" -> MimeTypes.VIDEO_WEBM
+            else -> MimeTypes.VIDEO_MP4
+        }
+        val builder = MediaItem.Builder()
+            .setUri(Uri.parse(streamUrl))
+            .setMimeType(mimeType)
+
+        if (subsRawJson.isNotBlank()) {
+            try {
+                val subsArray = JSONArray(subsRawJson)
+                val configs = mutableListOf<MediaItem.SubtitleConfiguration>()
+                for (i in 0 until subsArray.length()) {
+                    val obj = subsArray.optJSONObject(i) ?: continue
+                    val subUrl = obj.optString("url")
+                    if (subUrl.isBlank()) continue
+                    val lang = obj.optString("languageCode", "en")
+                    val label = obj.optString("label", languageDisplayName(lang))
+                    val isSrt = subUrl.lowercase().contains(".srt")
+                    val subMime = if (isSrt) MimeTypes.APPLICATION_SUBRIP else MimeTypes.TEXT_VTT
+                    configs.add(
+                        MediaItem.SubtitleConfiguration.Builder(Uri.parse(subUrl))
+                            .setMimeType(subMime)
+                            .setLanguage(lang)
+                            .setLabel(label)
+                            .setSelectionFlags(if (lang == preferredSubLang) C.SELECTION_FLAG_DEFAULT else 0)
+                            .build()
+                    )
+                }
+                if (configs.isNotEmpty()) {
+                    builder.setSubtitleConfigurations(configs)
+                }
+            } catch (_: Exception) {
+            }
+        }
+        return builder.build()
+    }
+
+    private fun loadStreamMediaItem(streamUrl: String, format: String, positionMs: Long) {
+        val exo = player ?: return
+        currentStreamUrl = streamUrl
+        currentFormat = format
+        exo.setMediaItem(buildMediaItem(streamUrl, format))
+        if (positionMs > 0) exo.seekTo(positionMs)
+        exo.prepare()
+        exo.playWhenReady = true
     }
 
     private fun dp(v: Int): Int = TypedValue.applyDimension(
@@ -280,7 +321,7 @@ class CinemaPlayerActivity : AppCompatActivity() {
             FrameLayout.LayoutParams(dp(52), dp(52), Gravity.CENTER)
         )
 
-        // Center OSD Toast (Brightness / Volume / Seek +/-10s)
+        // Center OSD Toast
         osdBadge = TextView(this).apply {
             setTextColor(Color.WHITE)
             textSize = 14f
@@ -297,6 +338,51 @@ class CinemaPlayerActivity : AppCompatActivity() {
             osdBadge,
             FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
                 topMargin = dp(64)
+            }
+        )
+
+        // Vertical Edge Brightness / Volume Gauge (Netflix Mobile Signature)
+        edgeGaugeWrap = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(10), dp(12), dp(10), dp(12))
+            background = GradientDrawable().apply {
+                setColor(Color.argb(205, 18, 18, 18))
+                cornerRadius = dp(18).toFloat()
+                setStroke(dp(1), Color.argb(55, 255, 255, 255))
+            }
+            visibility = View.GONE
+        }
+        edgeGaugePctTv = TextView(this).apply {
+            setTextColor(Color.WHITE)
+            textSize = 11f
+            typeface = Typeface.DEFAULT_BOLD
+        }
+        val barContainer = FrameLayout(this).apply {
+            background = pillDrawable(Color.argb(70, 255, 255, 255), dp(3))
+        }
+        edgeGaugeFill = View(this).apply {
+            background = pillDrawable(Color.parseColor("#E50914"), dp(3))
+        }
+        barContainer.addView(
+            edgeGaugeFill,
+            FrameLayout.LayoutParams(dp(6), dp(55), Gravity.BOTTOM)
+        )
+        edgeGaugeLabelTv = TextView(this).apply {
+            setTextColor(Color.parseColor("#B3B3B3"))
+            textSize = 10f
+            setPadding(0, dp(6), 0, 0)
+        }
+        edgeGaugeWrap.addView(edgeGaugePctTv)
+        edgeGaugeWrap.addView(barContainer, LinearLayout.LayoutParams(dp(6), dp(110)).apply {
+            topMargin = dp(6)
+        })
+        edgeGaugeWrap.addView(edgeGaugeLabelTv)
+        rootLayout.addView(
+            edgeGaugeWrap,
+            FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.START or Gravity.CENTER_VERTICAL).apply {
+                marginStart = dp(24)
+                marginEnd = dp(24)
             }
         )
 
@@ -345,16 +431,28 @@ class CinemaPlayerActivity : AppCompatActivity() {
         titleCol.addView(subtitleStatusTv)
         topBar.addView(titleCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
 
+        qualityBtn = actionChip(qualityLabel) {
+            openQualityModal()
+        }
+        topBar.addView(qualityBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(38)).apply {
+            marginEnd = dp(6)
+        })
+
         aspectBtn = actionChip("Fit") {
-            isFillMode = !isFillMode
-            playerView.resizeMode =
-                if (isFillMode) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
-            aspectBtn.text = if (isFillMode) "Zoom" else "Fit"
-            showOsd(if (isFillMode) "Screen: Zoom Fill" else "Screen: Original Fit")
+            toggleAspectMode()
         }
         topBar.addView(aspectBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(38)).apply {
-            marginEnd = dp(8)
+            marginEnd = dp(6)
         })
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+        ) {
+            val pipBtn = actionChip("PiP") {
+                enterPictureInPictureMode(PictureInPictureParams.Builder().build())
+            }
+            topBar.addView(pipBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(38)))
+        }
 
         hudOverlay.addView(
             topBar,
@@ -409,7 +507,6 @@ class CinemaPlayerActivity : AppCompatActivity() {
             )
         }
 
-        // Scrubber Row
         val scrubRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -469,29 +566,21 @@ class CinemaPlayerActivity : AppCompatActivity() {
         scrubRow.addView(timeRemainingTv)
         bottomWrap.addView(scrubRow)
 
-        // Action Bar Row (Lock · Speed · Episodes · Audio & Subtitles · Next Ep)
+        // Exact Netflix Mobile Action Bar: Speed · Lock · Episodes · Audio & Subtitles · Next Ep
         val actionsRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_HORIZONTAL or Gravity.CENTER_VERTICAL
             setPadding(0, dp(10), 0, 0)
         }
 
-        val lockBtn = actionChip("Lock") {
-            toggleLock(true)
-        }
-        speedBtn = actionChip("Speed 1x") {
-            openSpeedModal()
-        }
-        val audioSubBtn = actionChip("Audio & Subtitles") {
-            openAudioSubtitlesModal()
-        }
+        speedBtn = actionChip("Speed 1x") { openSpeedModal() }
+        val lockBtn = actionChip("Lock") { toggleLock(true) }
+        val audioSubBtn = actionChip("Audio & Subtitles") { openAudioSubtitlesModal() }
 
-        actionsRow.addView(lockBtn, chipParams())
         actionsRow.addView(speedBtn, chipParams())
+        actionsRow.addView(lockBtn, chipParams())
         if (hasEpisodesList()) {
-            val episodesBtn = actionChip("Episodes") {
-                openEpisodesModal()
-            }
+            val episodesBtn = actionChip("Episodes") { openEpisodesModal() }
             actionsRow.addView(episodesBtn, chipParams())
         }
         actionsRow.addView(audioSubBtn, chipParams())
@@ -572,7 +661,7 @@ class CinemaPlayerActivity : AppCompatActivity() {
             setBackgroundColor(Color.WHITE)
             setTextColor(Color.BLACK)
         }
-        val watchCreditsBtn = actionChip("Cancel") {
+        val watchCreditsBtn = actionChip("Watch Credits") {
             upNextSeconds = -1
             handler.removeCallbacks(upNextRunnable)
             upNextCard.visibility = View.GONE
@@ -596,9 +685,7 @@ class CinemaPlayerActivity : AppCompatActivity() {
             gravity = Gravity.CENTER
             visibility = View.GONE
         }
-        val unlockBtn = actionChip("Unlock Controls") {
-            toggleLock(false)
-        }
+        val unlockBtn = actionChip("Unlock Controls") { toggleLock(false) }
         lockBar.addView(unlockBtn)
         rootLayout.addView(
             lockBar,
@@ -607,7 +694,7 @@ class CinemaPlayerActivity : AppCompatActivity() {
             }
         )
 
-        // Modal Container (Audio & Subtitles / Speed / Episodes)
+        // Modal Container
         modalContainer = FrameLayout(this).apply {
             setBackgroundColor(Color.argb(190, 0, 0, 0))
             visibility = View.GONE
@@ -620,6 +707,16 @@ class CinemaPlayerActivity : AppCompatActivity() {
 
         setupTouchGestures()
         setContentView(rootLayout)
+    }
+
+    private fun toggleAspectMode(explicitFill: Boolean? = null) {
+        val next = explicitFill ?: !isFillMode
+        if (next == isFillMode && explicitFill != null) return
+        isFillMode = next
+        playerView.resizeMode =
+            if (isFillMode) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
+        aspectBtn.text = if (isFillMode) "Zoom" else "Fit"
+        showOsd(if (isFillMode) "Zoomed to Fill" else "Original Fit")
     }
 
     private fun setupTouchGestures() {
@@ -639,12 +736,34 @@ class CinemaPlayerActivity : AppCompatActivity() {
                 val w = max(1, rootLayout.width)
                 val ratio = e.x / w
                 if (ratio < 0.35f) {
+                    doubleTapAccumSeconds = if (doubleTapAccumSide == -1) doubleTapAccumSeconds + 10 else 10
+                    doubleTapAccumSide = -1
                     seekRelative(-10_000L)
-                    showOsd("-10s")
+                    showOsd("-${doubleTapAccumSeconds}s")
+                    handler.removeCallbacks(resetDoubleTapRunnable)
+                    handler.postDelayed(resetDoubleTapRunnable, 900)
                     return true
                 } else if (ratio > 0.65f) {
+                    doubleTapAccumSeconds = if (doubleTapAccumSide == 1) doubleTapAccumSeconds + 10 else 10
+                    doubleTapAccumSide = 1
                     seekRelative(10_000L)
-                    showOsd("+10s")
+                    showOsd("+${doubleTapAccumSeconds}s")
+                    handler.removeCallbacks(resetDoubleTapRunnable)
+                    handler.postDelayed(resetDoubleTapRunnable, 900)
+                    return true
+                }
+                return false
+            }
+        })
+
+        val scaleDetector = ScaleGestureDetector(this, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            override fun onScale(detector: ScaleGestureDetector): Boolean {
+                if (isLocked || modalContainer.visibility == View.VISIBLE) return false
+                if (detector.scaleFactor > 1.08f) {
+                    toggleAspectMode(true)
+                    return true
+                } else if (detector.scaleFactor < 0.92f) {
+                    toggleAspectMode(false)
                     return true
                 }
                 return false
@@ -659,7 +778,12 @@ class CinemaPlayerActivity : AppCompatActivity() {
 
         playerView.setOnTouchListener { _, event ->
             gestureDetector.onTouchEvent(event)
+            scaleDetector.onTouchEvent(event)
             if (isLocked || modalContainer.visibility == View.VISIBLE) return@setOnTouchListener true
+            if (event.pointerCount > 1) {
+                touchMode = 0
+                return@setOnTouchListener true
+            }
 
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
@@ -681,12 +805,12 @@ class CinemaPlayerActivity : AppCompatActivity() {
                         if (touchMode == 1) {
                             brightnessLevel = (startVal + delta).coerceIn(0.1f, 1.0f)
                             window.attributes = window.attributes.apply { screenBrightness = brightnessLevel }
-                            showOsd("Brightness ${(brightnessLevel * 100).toInt()}%")
+                            showEdgeGauge(true, "Brightness", (brightnessLevel * 100).toInt())
                         } else if (touchMode == 2) {
                             val nextNorm = (startVal + delta).coerceIn(0f, 1f)
                             val targetVol = (nextNorm * maxVol).toInt()
                             audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, 0)
-                            showOsd("Volume ${(nextNorm * 100).toInt()}%")
+                            showEdgeGauge(false, "Volume", (nextNorm * 100).toInt())
                         }
                     }
                 }
@@ -742,21 +866,70 @@ class CinemaPlayerActivity : AppCompatActivity() {
 
         val tracks = exo.currentTracks
         val audioGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
-        if (audioGroups.isEmpty()) {
-            audioCol.addView(optionRow("${languageDisplayName(primaryAudioLanguage)} [Original]", true) { closeModal() })
-        } else {
+        val shownAudioLangs = mutableSetOf<String>()
+
+        if (audioGroups.isNotEmpty()) {
             audioGroups.forEachIndexed { idx, group ->
                 val fmt = group.getTrackFormat(0)
                 val code = fmt.language ?: primaryAudioLanguage
+                shownAudioLangs.add(code.lowercase())
                 val label = fmt.label ?: "${languageDisplayName(code)}${if (idx == 0) " [Original]" else ""}"
                 audioCol.addView(optionRow(label, group.isSelected) {
+                    primaryAudioLanguage = code
                     exo.trackSelectionParameters = exo.trackSelectionParameters
                         .buildUpon()
                         .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, 0))
                         .build()
+                    updateSubtitleStatusLabel(exo.currentTracks)
                     closeModal()
                 })
             }
+        }
+
+        // Also include alternate stream variants / metadata audio tracks
+        try {
+            val streams = JSONArray(availableStreamsJson)
+            for (i in 0 until streams.length()) {
+                val obj = streams.optJSONObject(i) ?: continue
+                val langs = obj.optJSONArray("audioTracks")
+                val code = langs?.optString(0)?.takeIf { it.isNotBlank() } ?: continue
+                val url = obj.optString("streamUrl")
+                val fmt = obj.optString("format", "mp4")
+                val qLabel = obj.optString("qualityLabel", "HD")
+                if (!shownAudioLangs.contains(code.lowercase()) && url.isNotBlank()) {
+                    shownAudioLangs.add(code.lowercase())
+                    val isSelected = url == currentStreamUrl
+                    audioCol.addView(optionRow("${languageDisplayName(code)} ($qLabel)", isSelected) {
+                        primaryAudioLanguage = code
+                        currentQualityLabel = qLabel
+                        qualityBtn.text = qLabel
+                        loadStreamMediaItem(url, fmt, exo.currentPosition)
+                        closeModal()
+                    })
+                }
+            }
+        } catch (_: Exception) {
+        }
+
+        try {
+            val arr = JSONArray(audioTracksJson)
+            for (i in 0 until arr.length()) {
+                val code = arr.optString(i)
+                if (code.isNotBlank() && !shownAudioLangs.contains(code.lowercase())) {
+                    shownAudioLangs.add(code.lowercase())
+                    val isSelected = primaryAudioLanguage.equals(code, ignoreCase = true)
+                    audioCol.addView(optionRow("${languageDisplayName(code)}${if (i == 0) " [Original]" else ""}", isSelected) {
+                        primaryAudioLanguage = code
+                        updateSubtitleStatusLabel(exo.currentTracks)
+                        closeModal()
+                    })
+                }
+            }
+        } catch (_: Exception) {
+        }
+
+        if (shownAudioLangs.isEmpty()) {
+            audioCol.addView(optionRow("${languageDisplayName(primaryAudioLanguage)} [Original]", true) { closeModal() })
         }
 
         val textDisabled = exo.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT)
@@ -764,41 +937,46 @@ class CinemaPlayerActivity : AppCompatActivity() {
         val anySubSelected = !textDisabled && textGroups.any { it.isSelected }
 
         subCol.addView(optionRow("Off", !anySubSelected) {
+            preferredSubLang = "off"
             exo.trackSelectionParameters = exo.trackSelectionParameters
                 .buildUpon()
                 .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
                 .build()
+            updateSubtitleStatusLabel(exo.currentTracks)
             closeModal()
         })
 
         textGroups.forEach { group ->
             val fmt = group.getTrackFormat(0)
-            val label = fmt.label ?: languageDisplayName(fmt.language ?: "en")
+            val code = fmt.language ?: "en"
+            val label = fmt.label ?: languageDisplayName(code)
             val isSelected = !textDisabled && group.isSelected
             subCol.addView(optionRow(label, isSelected) {
+                preferredSubLang = code
                 exo.trackSelectionParameters = exo.trackSelectionParameters
                     .buildUpon()
                     .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
                     .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, 0))
                     .build()
+                updateSubtitleStatusLabel(exo.currentTracks)
                 closeModal()
             })
         }
 
         val audioScroll = ScrollView(this).apply { addView(audioCol) }
         val subScroll = ScrollView(this).apply { addView(subCol) }
-        columns.addView(audioScroll, LinearLayout.LayoutParams(0, dp(200), 1f))
-        columns.addView(subScroll, LinearLayout.LayoutParams(0, dp(200), 1f))
+        columns.addView(audioScroll, LinearLayout.LayoutParams(0, dp(170), 1f))
+        columns.addView(subScroll, LinearLayout.LayoutParams(0, dp(170), 1f))
         card.addView(columns)
 
-        // Subtitle Size Switcher
+        // Subtitle Size & Style Controls
         val sizeRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(8), 0, 0)
+            setPadding(0, dp(6), 0, dp(4))
         }
         sizeRow.addView(TextView(this).apply {
-            text = "Subtitle Size  "
+            text = "Size "
             setTextColor(Color.parseColor("#B3B3B3"))
             textSize = 12f
         })
@@ -813,6 +991,28 @@ class CinemaPlayerActivity : AppCompatActivity() {
             }, chipParams())
         }
         card.addView(sizeRow)
+
+        val styleRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(4), 0, 0)
+        }
+        styleRow.addView(TextView(this).apply {
+            text = "Style "
+            setTextColor(Color.parseColor("#B3B3B3"))
+            textSize = 12f
+        })
+        listOf("classic" to "White", "yellow" to "Yellow", "box" to "Boxed").forEach { (key, label) ->
+            styleRow.addView(actionChip(label) {
+                preferredSubStyle = key
+                applyCaptionStyle()
+                openAudioSubtitlesModal()
+            }.apply {
+                setBackgroundColor(if (preferredSubStyle == key) Color.WHITE else Color.argb(45, 255, 255, 255))
+                setTextColor(if (preferredSubStyle == key) Color.BLACK else Color.WHITE)
+            }, chipParams())
+        }
+        card.addView(styleRow)
 
         modalContainer.addView(
             card,
@@ -838,25 +1038,99 @@ class CinemaPlayerActivity : AppCompatActivity() {
         }
         card.addView(sectionHeaderTv("Playback Speed"))
 
-        listOf(
-            0.5f to "0.5x",
-            0.75f to "0.75x",
-            1.0f to "1x (Normal)",
-            1.25f to "1.25x",
-            1.5f to "1.5x",
-            2.0f to "2x"
-        ).forEach { (rate, label) ->
-            card.addView(optionRow(label, abs(currentSpeed - rate) < 0.01f) {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(0, dp(10), 0, dp(4))
+        }
+        listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f).forEach { rate ->
+            val active = abs(currentSpeed - rate) < 0.01f
+            val label = if (rate == 1.0f) "1x" else "${rate}x"
+            row.addView(actionChip(label) {
                 currentSpeed = rate
                 exo.setPlaybackSpeed(rate)
-                speedBtn.text = if (rate == 1.0f) "Speed 1x" else "Speed ${rate}x"
+                speedBtn.text = "Speed $label"
                 closeModal()
+            }.apply {
+                setBackgroundColor(if (active) Color.parseColor("#E50914") else Color.argb(45, 255, 255, 255))
+                setTextColor(Color.WHITE)
+            }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(40)).apply {
+                marginStart = dp(4)
+                marginEnd = dp(4)
             })
+        }
+        card.addView(row)
+
+        modalContainer.addView(
+            card,
+            FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER)
+        )
+        modalContainer.visibility = View.VISIBLE
+    }
+
+    private fun openQualityModal() {
+        val exo = player ?: return
+        handler.removeCallbacks(hideHudRunnable)
+        modalContainer.removeAllViews()
+
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(18), dp(20), dp(18))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#181818"))
+                cornerRadius = dp(12).toFloat()
+                setStroke(dp(1), Color.argb(45, 255, 255, 255))
+            }
+            setOnClickListener { }
+        }
+        val header = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        header.addView(sectionHeaderTv("Video Quality"), LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        header.addView(actionChip("Close") { closeModal() })
+        card.addView(header)
+
+        var addedStreams = 0
+        try {
+            val streams = JSONArray(availableStreamsJson)
+            if (streams.length() > 1) {
+                for (i in 0 until streams.length()) {
+                    val obj = streams.optJSONObject(i) ?: continue
+                    val qLabel = obj.optString("qualityLabel", "HD")
+                    val url = obj.optString("streamUrl")
+                    val fmt = obj.optString("format", "mp4")
+                    if (url.isBlank()) continue
+                    addedStreams += 1
+                    card.addView(optionRow("$qLabel (${fmt.uppercase(Locale.US)})", url == currentStreamUrl) {
+                        currentQualityLabel = qLabel
+                        qualityBtn.text = qLabel
+                        loadStreamMediaItem(url, fmt, exo.currentPosition)
+                        closeModal()
+                    })
+                }
+            }
+        } catch (_: Exception) {
+        }
+
+        if (addedStreams <= 1) {
+            listOf(-1 to "Auto (Best Available)", 1080 to "High (Up to 1080p)", 720 to "Standard (Up to 720p)", 480 to "Data Saver (480p)").forEach { (maxH, label) ->
+                card.addView(optionRow(label, selectedMaxHeight == maxH) {
+                    selectedMaxHeight = maxH
+                    val builder = exo.trackSelectionParameters.buildUpon()
+                    if (maxH <= 0) {
+                        builder.clearVideoSizeConstraints()
+                        qualityBtn.text = currentQualityLabel
+                    } else {
+                        builder.setMaxVideoSize(maxH * 16 / 9, maxH)
+                        qualityBtn.text = "${maxH}p"
+                    }
+                    exo.trackSelectionParameters = builder.build()
+                    closeModal()
+                })
+            }
         }
 
         modalContainer.addView(
             card,
-            FrameLayout.LayoutParams(dp(340), FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER)
+            FrameLayout.LayoutParams(dp(360), FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER)
         )
         modalContainer.visibility = View.VISIBLE
     }
@@ -880,13 +1154,46 @@ class CinemaPlayerActivity : AppCompatActivity() {
         header.addView(actionChip("Close") { closeModal() })
         card.addView(header)
 
-        val listCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(10), 0, 0) }
+        val seasonsSet = linkedSetOf<Int>()
+        try {
+            val arr = JSONArray(episodesJson)
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                seasonsSet.add(obj.optInt("seasonNumber", 1))
+                if (obj.optString("id") == currentContentId && selectedSeasonFilter == -1) {
+                    selectedSeasonFilter = obj.optInt("seasonNumber", 1)
+                }
+            }
+            if (selectedSeasonFilter == -1 && seasonsSet.isNotEmpty()) {
+                selectedSeasonFilter = seasonsSet.first()
+            }
+            if (seasonsSet.size > 1) {
+                val tabs = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    setPadding(0, dp(6), 0, dp(6))
+                }
+                seasonsSet.forEach { sNum ->
+                    tabs.addView(actionChip("Season $sNum") {
+                        selectedSeasonFilter = sNum
+                        openEpisodesModal()
+                    }.apply {
+                        setBackgroundColor(if (selectedSeasonFilter == sNum) Color.WHITE else Color.argb(45, 255, 255, 255))
+                        setTextColor(if (selectedSeasonFilter == sNum) Color.BLACK else Color.WHITE)
+                    }, chipParams())
+                }
+                card.addView(tabs)
+            }
+        } catch (_: Exception) {
+        }
+
+        val listCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(8), 0, 0) }
         try {
             val arr = JSONArray(episodesJson)
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
                 val epId = obj.optString("id")
                 val sNum = obj.optInt("seasonNumber", 1)
+                if (seasonsSet.size > 1 && sNum != selectedSeasonFilter) continue
                 val eNum = obj.optInt("episodeNumber", i + 1)
                 val epTitle = obj.optString("title", "Episode $eNum")
                 val runtime = obj.optInt("runtimeMinutes", 0)
@@ -904,11 +1211,11 @@ class CinemaPlayerActivity : AppCompatActivity() {
         }
 
         val scroll = ScrollView(this).apply { addView(listCol) }
-        card.addView(scroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(240)))
+        card.addView(scroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(220)))
 
         modalContainer.addView(
             card,
-            FrameLayout.LayoutParams(dp(480), FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER)
+            FrameLayout.LayoutParams(dp(500), FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER)
         )
         modalContainer.visibility = View.VISIBLE
     }
@@ -933,10 +1240,12 @@ class CinemaPlayerActivity : AppCompatActivity() {
 
     private fun applyCaptionStyle() {
         playerView.subtitleView?.apply {
+            val fgColor = if (preferredSubStyle == "yellow") Color.YELLOW else Color.WHITE
+            val bgColor = if (preferredSubStyle == "box") Color.argb(210, 0, 0, 0) else Color.TRANSPARENT
             setStyle(
                 CaptionStyleCompat(
-                    Color.WHITE,
-                    Color.TRANSPARENT,
+                    fgColor,
+                    bgColor,
                     Color.TRANSPARENT,
                     CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW,
                     Color.BLACK,
@@ -962,8 +1271,7 @@ class CinemaPlayerActivity : AppCompatActivity() {
             tracks.groups.firstOrNull { it.type == C.TRACK_TYPE_TEXT && it.isSelected }?.getTrackFormat(0)
         } else null
         val subPart = activeSub?.let { " · ${it.label ?: languageDisplayName(it.language ?: "en")} Subtitles" } ?: ""
-        val q = intent.getStringExtra(EXTRA_QUALITY_LABEL) ?: "HD"
-        subtitleStatusTv.text = "$q · $audioName$subPart"
+        subtitleStatusTv.text = "$currentQualityLabel · $audioName$subPart"
     }
 
     private fun toggleLock(lock: Boolean) {
@@ -1023,6 +1331,24 @@ class CinemaPlayerActivity : AppCompatActivity() {
         skipIntroBtn.visibility = if (showSkip && !isLocked) View.VISIBLE else View.GONE
     }
 
+    private fun showEdgeGauge(isLeft: Boolean, label: String, percent: Int) {
+        val lp = edgeGaugeWrap.layoutParams as FrameLayout.LayoutParams
+        lp.gravity = (if (isLeft) Gravity.START else Gravity.END) or Gravity.CENTER_VERTICAL
+        edgeGaugeWrap.layoutParams = lp
+        edgeGaugePctTv.text = "$percent%"
+        edgeGaugeLabelTv.text = label
+        val fillLp = edgeGaugeFill.layoutParams as FrameLayout.LayoutParams
+        fillLp.height = max(dp(4), (dp(110) * percent) / 100)
+        edgeGaugeFill.layoutParams = fillLp
+        edgeGaugeFill.background = pillDrawable(
+            if (isLeft) Color.parseColor("#FACC15") else Color.parseColor("#E50914"),
+            dp(3)
+        )
+        edgeGaugeWrap.visibility = View.VISIBLE
+        handler.removeCallbacks(hideEdgeGaugeRunnable)
+        handler.postDelayed(hideEdgeGaugeRunnable, 1100)
+    }
+
     private fun startUpNextCountdown() {
         if (upNextSeconds >= 0) return
         upNextSeconds = 5
@@ -1033,8 +1359,8 @@ class CinemaPlayerActivity : AppCompatActivity() {
     private fun showOsd(message: String) {
         osdBadge.text = message
         osdBadge.visibility = View.VISIBLE
-        handler.removeCallbacks { osdBadge.visibility = View.GONE }
-        handler.postDelayed({ osdBadge.visibility = View.GONE }, 1100)
+        handler.removeCallbacks(hideOsdRunnable)
+        handler.postDelayed(hideOsdRunnable, 1100)
     }
 
     private fun hasEpisodesList(): Boolean {
@@ -1120,6 +1446,11 @@ class CinemaPlayerActivity : AppCompatActivity() {
             "pt" -> "Portuguese"
             "vi" -> "Vietnamese"
             "ar" -> "Arabic"
+            "mr" -> "Marathi"
+            "pa" -> "Punjabi"
+            "th" -> "Thai"
+            "hu" -> "Hungarian"
+            "no" -> "Norwegian"
             else -> code.uppercase()
         }
     }
@@ -1129,7 +1460,7 @@ class CinemaPlayerActivity : AppCompatActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
             packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
         ) {
-            enterPictureInPictureMode()
+            enterPictureInPictureMode(PictureInPictureParams.Builder().build())
         }
     }
 
@@ -1153,6 +1484,9 @@ class CinemaPlayerActivity : AppCompatActivity() {
         val result = Intent().apply {
             putExtra(RESULT_POSITION_SECONDS, currentSec)
             putExtra(RESULT_COMPLETED, completed)
+            putExtra(RESULT_SELECTED_AUDIO_LANG, primaryAudioLanguage)
+            putExtra(RESULT_SELECTED_SUB_LANG, preferredSubLang)
+            putExtra(RESULT_SELECTED_SUB_SIZE, preferredSubSize)
             selectedEpisodeResultId?.let { putExtra(RESULT_SELECTED_EPISODE_ID, it) }
         }
         setResult(Activity.RESULT_OK, result)
@@ -1177,6 +1511,8 @@ class CinemaPlayerActivity : AppCompatActivity() {
         const val EXTRA_FORMAT = "format"
         const val EXTRA_QUALITY_LABEL = "qualityLabel"
         const val EXTRA_AUDIO_LANGUAGE = "audioLanguage"
+        const val EXTRA_AUDIO_TRACKS_JSON = "audioTracksJson"
+        const val EXTRA_AVAILABLE_STREAMS_JSON = "availableStreamsJson"
         const val EXTRA_PREFERRED_SUB_LANG = "preferredSubtitleLanguage"
         const val EXTRA_PREFERRED_SUB_SIZE = "preferredSubtitleSize"
         const val EXTRA_START_SECONDS = "startSeconds"
@@ -1187,5 +1523,8 @@ class CinemaPlayerActivity : AppCompatActivity() {
         const val RESULT_POSITION_SECONDS = "lastPositionSeconds"
         const val RESULT_COMPLETED = "completed"
         const val RESULT_SELECTED_EPISODE_ID = "selectedEpisodeId"
+        const val RESULT_SELECTED_AUDIO_LANG = "selectedAudioLanguage"
+        const val RESULT_SELECTED_SUB_LANG = "selectedSubtitleLanguage"
+        const val RESULT_SELECTED_SUB_SIZE = "selectedSubtitleSize"
     }
 }

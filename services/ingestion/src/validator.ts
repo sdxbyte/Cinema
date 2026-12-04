@@ -68,3 +68,30 @@ export function selectAuthorizedSource(
     errors: errors.length > 0 ? errors : ['No authorized media source available for this title.'],
   };
 }
+
+export function listAuthorizedAssets(
+  sources: MediaSource[],
+  adaptersById: Map<string, SourceAdapterConfig>,
+  action: 'stream' | 'download',
+  region = 'GLOBAL',
+): SelectedAuthorizedAsset[] {
+  const results: SelectedAuthorizedAsset[] = [];
+  const orderedSources = [...sources].sort((a, b) => a.priority - b.priority);
+  for (const source of orderedSources) {
+    const adapterConfig = adaptersById.get(source.adapterId);
+    if (!adapterConfig || !adapterConfig.isEnabled) continue;
+    if (source.healthStatus === 'unavailable' || adapterConfig.healthStatus === 'unavailable') continue;
+    const adapter = getSourceAdapter(adapterConfig.adapterType);
+    const orderedAssets = [...source.assets].sort((a, b) => b.fileSizeBytes - a.fileSizeBytes);
+    for (const asset of orderedAssets) {
+      const check =
+        action === 'stream'
+          ? adapter.validateStreamRights(source.rights, asset, region)
+          : adapter.validateDownloadRights(source.rights, asset, region);
+      if (check.allowed) {
+        results.push({ source, asset, adapter: adapterConfig });
+      }
+    }
+  }
+  return results;
+}

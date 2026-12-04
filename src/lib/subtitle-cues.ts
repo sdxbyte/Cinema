@@ -79,14 +79,19 @@ export function parseVttCues(rawSubtitleText: string): SubtitleCue[] {
   return cues;
 }
 
-export function findActiveCues(cues: SubtitleCue[], currentTime: number): string[] {
+export function findActiveCues(
+  cues: SubtitleCue[],
+  currentTime: number,
+  offsetSeconds = 0,
+): string[] {
   if (cues.length === 0) return [];
+  const adjustedTime = currentTime - offsetSeconds;
   const active: string[] = [];
   for (let i = 0; i < cues.length; i += 1) {
     const cue = cues[i];
-    if (cue.start <= currentTime && cue.end >= currentTime) {
+    if (cue.start <= adjustedTime && cue.end >= adjustedTime) {
       active.push(cue.text);
-    } else if (cue.start > currentTime) {
+    } else if (cue.start > adjustedTime) {
       break;
     }
   }

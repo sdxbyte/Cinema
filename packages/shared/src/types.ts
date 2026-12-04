@@ -239,6 +239,14 @@ export interface AuthorizedPlaybackPayload {
   fileSizeBytes: number;
   checksumSha256: string | null;
   audioTracks: string[];
+  availableStreams?: Array<{
+    assetId: string;
+    qualityLabel: string;
+    streamUrl: string;
+    format: MediaFormat;
+    fileSizeBytes: number;
+    audioTracks: string[];
+  }>;
   subtitles: Array<{
     id: string;
     languageCode: string;

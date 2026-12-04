@@ -29505,6 +29505,24 @@ function selectAuthorizedSource(sources, adaptersById, action, preferredQuality,
     errors: errors.length > 0 ? errors : ["No authorized media source available for this title."]
   };
 }
+function listAuthorizedAssets(sources, adaptersById, action, region = "GLOBAL") {
+  const results = [];
+  const orderedSources = [...sources].sort((a, b) => a.priority - b.priority);
+  for (const source of orderedSources) {
+    const adapterConfig = adaptersById.get(source.adapterId);
+    if (!adapterConfig || !adapterConfig.isEnabled) continue;
+    if (source.healthStatus === "unavailable" || adapterConfig.healthStatus === "unavailable") continue;
+    const adapter = getSourceAdapter(adapterConfig.adapterType);
+    const orderedAssets = [...source.assets].sort((a, b) => b.fileSizeBytes - a.fileSizeBytes);
+    for (const asset of orderedAssets) {
+      const check = action === "stream" ? adapter.validateStreamRights(source.rights, asset, region) : adapter.validateDownloadRights(source.rights, asset, region);
+      if (check.allowed) {
+        results.push({ source, asset, adapter: adapterConfig });
+      }
+    }
+  }
+  return results;
+}
 
 // services/metadata/src/free-sources.ts
 function stripHtml(html) {
@@ -31372,7 +31390,20 @@ function createCinemaApp(db) {
     const { token, expiresAt } = signMediaAccessToken(asset.id, actorId, action, 900);
     const isLocalFixture = asset.storageKeyOrUrl.startsWith("local://fixtures/media/");
     const streamUrl = isLocalFixture ? `/api/media-stream/${encodeURIComponent(asset.id)}?token=${encodeURIComponent(token)}` : buildSignedRemoteUrl(asset.storageKeyOrUrl, token, expiresAt);
-    const subtitles = db.getSubtitlesForContent(contentType, contentId).map((sub) => ({
+    const eligibleAssets = listAuthorizedAssets(sources, adaptersById, action);
+    const availableStreams = eligibleAssets.map((item) => {
+      const signed = signMediaAccessToken(item.asset.id, actorId, action, 900);
+      const localFix = item.asset.storageKeyOrUrl.startsWith("local://fixtures/media/");
+      return {
+        assetId: item.asset.id,
+        qualityLabel: item.asset.qualityLabel,
+        streamUrl: localFix ? `/api/media-stream/${encodeURIComponent(item.asset.id)}?token=${encodeURIComponent(signed.token)}` : buildSignedRemoteUrl(item.asset.storageKeyOrUrl, signed.token, signed.expiresAt),
+        format: item.asset.format,
+        fileSizeBytes: item.asset.fileSizeBytes,
+        audioTracks: item.asset.audioTracks
+      };
+    });
+    const subtitles = db.getSubtitlesForContent(contentType, contentId).sort((a, b) => Number(b.isDefault) - Number(a.isDefault) || a.label.localeCompare(b.label)).map((sub) => ({
       id: sub.id,
       languageCode: sub.languageCode,
       label: sub.label,
@@ -31388,6 +31419,7 @@ function createCinemaApp(db) {
       fileSizeBytes: asset.fileSizeBytes,
       checksumSha256: asset.checksumSha256,
       audioTracks: asset.audioTracks,
+      availableStreams,
       subtitles,
       licenseType: source.rights.licenseType,
       attributionText: source.rights.attributionText,

@@ -12,7 +12,7 @@ import {
 import { CinemaDatabase } from '../packages/database/src/sqlite-store.ts';
 import { isSupabaseConfigured } from '../packages/database/src/supabase-adapter.ts';
 import type { AuthorizedPlaybackPayload, UserProfile } from '../packages/shared/src/types.ts';
-import { selectAuthorizedSource } from '../services/ingestion/src/validator.ts';
+import { listAuthorizedAssets, selectAuthorizedSource } from '../services/ingestion/src/validator.ts';
 import { searchFreePublicDomainMovies, searchFreeTvMetadata } from '../services/metadata/src/free-sources.ts';
 import { srtToVtt } from '../services/metadata/src/language-utils.ts';
 import { syncScrapedCatalog } from '../services/metadata/src/multi-scraper.ts';
@@ -549,15 +549,34 @@ export function createCinemaApp(db: CinemaDatabase) {
       ? `/api/media-stream/${encodeURIComponent(asset.id)}?token=${encodeURIComponent(token)}`
       : buildSignedRemoteUrl(asset.storageKeyOrUrl, token, expiresAt);
 
-    const subtitles = db.getSubtitlesForContent(contentType, contentId).map((sub) => ({
-      id: sub.id,
-      languageCode: sub.languageCode,
-      label: sub.label,
-      isDefault: sub.isDefault,
-      url: sub.urlOrKey.startsWith('local://fixtures/media/')
-        ? `/api/subtitles/${encodeURIComponent(sub.id)}?token=${encodeURIComponent(token)}`
-        : `/api/subtitles/proxy?url=${encodeURIComponent(sub.urlOrKey)}`,
-    }));
+    const eligibleAssets = listAuthorizedAssets(sources, adaptersById, action);
+    const availableStreams = eligibleAssets.map((item) => {
+      const signed = signMediaAccessToken(item.asset.id, actorId, action, 900);
+      const localFix = item.asset.storageKeyOrUrl.startsWith('local://fixtures/media/');
+      return {
+        assetId: item.asset.id,
+        qualityLabel: item.asset.qualityLabel,
+        streamUrl: localFix
+          ? `/api/media-stream/${encodeURIComponent(item.asset.id)}?token=${encodeURIComponent(signed.token)}`
+          : buildSignedRemoteUrl(item.asset.storageKeyOrUrl, signed.token, signed.expiresAt),
+        format: item.asset.format,
+        fileSizeBytes: item.asset.fileSizeBytes,
+        audioTracks: item.asset.audioTracks,
+      };
+    });
+
+    const subtitles = db
+      .getSubtitlesForContent(contentType, contentId)
+      .sort((a, b) => Number(b.isDefault) - Number(a.isDefault) || a.label.localeCompare(b.label))
+      .map((sub) => ({
+        id: sub.id,
+        languageCode: sub.languageCode,
+        label: sub.label,
+        isDefault: sub.isDefault,
+        url: sub.urlOrKey.startsWith('local://fixtures/media/')
+          ? `/api/subtitles/${encodeURIComponent(sub.id)}?token=${encodeURIComponent(token)}`
+          : `/api/subtitles/proxy?url=${encodeURIComponent(sub.urlOrKey)}`,
+      }));
 
     const payload: AuthorizedPlaybackPayload = {
       assetId: asset.id,
@@ -568,6 +587,7 @@ export function createCinemaApp(db: CinemaDatabase) {
       fileSizeBytes: asset.fileSizeBytes,
       checksumSha256: asset.checksumSha256,
       audioTracks: asset.audioTracks,
+      availableStreams,
       subtitles,
       licenseType: source.rights.licenseType,
       attributionText: source.rights.attributionText,

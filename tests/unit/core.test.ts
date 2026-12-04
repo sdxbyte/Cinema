@@ -313,6 +313,8 @@ describe('HD Artwork Resolver & Quality Guards', () => {
     expect(cues[0]).toEqual({ start: 2.5, end: 5.2, text: 'First spoken line' });
     expect(findActiveCues(cues, 1.0)).toEqual([]);
     expect(findActiveCues(cues, 3.0)).toEqual(['First spoken line']);
+    expect(findActiveCues(cues, 3.0, 1.0)).toEqual([]);
     expect(findActiveCues(cues, 7.5)).toEqual(['Second spoken line']);
+    expect(findActiveCues(cues, 5.5, -1.0)).toEqual(['Second spoken line']);
   });
 });

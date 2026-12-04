@@ -249,13 +249,18 @@ export default function App() {
   }, [offlineEntries]);
 
   const findNextEpisode = useCallback(
-    (episodeId: string): { id: string; title: string } | null => {
+    (episodeId: string): { id: string; title: string; overview?: string; stillUrl?: string | null } | null => {
       for (const s of feed?.series || []) {
         const allEps = s.seasons.flatMap((sea) => sea.episodes);
         const idx = allEps.findIndex((e) => e.id === episodeId);
         if (idx >= 0 && idx + 1 < allEps.length) {
           const next = allEps[idx + 1];
-          return { id: next.id, title: `S${next.seasonNumber}E${next.episodeNumber} · ${next.title}` };
+          return {
+            id: next.id,
+            title: `S${next.seasonNumber}E${next.episodeNumber} · ${next.title}`,
+            overview: next.overview,
+            stillUrl: next.stillUrl || s.backdropUrl || s.posterUrl,
+          };
         }
       }
       return null;
@@ -271,6 +276,7 @@ export default function App() {
 
     let title = 'CINEMA Playback';
     let subtitleText: string | undefined;
+    let overview: string | undefined;
     let backdropUrl: string | null | undefined;
     let audioLanguage = 'en';
     let qualityLabel: string | undefined;
@@ -281,6 +287,7 @@ export default function App() {
       if (m) {
         title = m.title;
         subtitleText = m.releaseYear ? String(m.releaseYear) : undefined;
+        overview = m.overview;
         backdropUrl = m.backdropUrl || m.posterUrl;
         audioLanguage = m.language || 'en';
         qualityLabel = m.availability.qualities[0];
@@ -291,6 +298,7 @@ export default function App() {
         if (ep) {
           title = s.title;
           subtitleText = `S${ep.seasonNumber}E${ep.episodeNumber} · ${ep.title}`;
+          overview = ep.overview || s.overview;
           backdropUrl = ep.stillUrl || s.backdropUrl || s.posterUrl;
           audioLanguage = s.language || 'en';
           qualityLabel = ep.availability.qualities[0];
@@ -358,6 +366,7 @@ export default function App() {
           contentId,
           title,
           subtitleText,
+          overview,
           backdropUrl,
           streamUrl: offline.objectUrl,
           format: offline.format,
@@ -395,6 +404,8 @@ export default function App() {
           format: auth.format,
           qualityLabel: auth.qualityLabel || qualityLabel,
           audioLanguage: auth.audioTracks[0] || audioLanguage,
+          audioTracks: auth.audioTracks.length > 0 ? auth.audioTracks : [audioLanguage],
+          availableStreams: auth.availableStreams,
           preferredSubtitleLanguage: preferences.subtitleLanguage,
           preferredSubtitleSize: preferences.subtitleSize,
           startPositionSeconds,
@@ -402,6 +413,30 @@ export default function App() {
           nextEpisode: nextEp,
           episodes: flatSeriesEpisodes,
         });
+        if (res.selectedSubtitleLanguage) {
+          setPreferences((prev) => ({ ...prev, subtitleLanguage: res.selectedSubtitleLanguage! }));
+          try {
+            window.localStorage.setItem('cinema_subtitle_lang_v1', res.selectedSubtitleLanguage);
+          } catch {
+            // Ignore
+          }
+        }
+        if (res.selectedSubtitleSize) {
+          setPreferences((prev) => ({ ...prev, subtitleSize: res.selectedSubtitleSize! }));
+          try {
+            window.localStorage.setItem('cinema_subtitle_size_v1', res.selectedSubtitleSize);
+          } catch {
+            // Ignore
+          }
+        }
+        if (res.selectedAudioLanguage) {
+          setPreferences((prev) => ({ ...prev, audioLanguage: res.selectedAudioLanguage! }));
+          try {
+            window.localStorage.setItem('cinema_audio_lang_v1', res.selectedAudioLanguage);
+          } catch {
+            // Ignore
+          }
+        }
         await cinemaApi.syncProgress({
           contentType,
           contentId,
@@ -422,12 +457,14 @@ export default function App() {
         contentId,
         title,
         subtitleText,
+        overview,
         backdropUrl,
         streamUrl: auth.streamUrl,
         format: auth.format,
         qualityLabel: auth.qualityLabel || qualityLabel,
         audioLanguage: auth.audioTracks[0] || audioLanguage,
         audioTracks: auth.audioTracks.length > 0 ? auth.audioTracks : [audioLanguage],
+        availableStreams: auth.availableStreams,
         startPositionSeconds,
         subtitles: auth.subtitles,
         attributionText: auth.attributionText,

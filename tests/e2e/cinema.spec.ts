@@ -99,13 +99,17 @@ test('CINEMA Netflix E2E: billboard, swimlanes, My List, search, offline playbac
   const src = await video.getAttribute('src');
   expect(src).toMatch(/^blob:/);
 
-  // Verify 200% Netflix Player HUD: Audio & Subtitles modal + Playback Speed popover
+  // Verify 200% Netflix Player HUD: Audio & Subtitles modal + Quality + Playback Speed segmented bar
   await page.getByRole('button', { name: 'Audio & Subtitles' }).click();
   const audioSubDialog = page.getByRole('dialog', { name: 'Audio and Subtitles settings' });
   await expect(audioSubDialog).toBeVisible();
   await expect(audioSubDialog.getByText('Audio', { exact: true })).toBeVisible();
   await expect(audioSubDialog.getByText('Subtitles', { exact: true })).toBeVisible();
   await audioSubDialog.getByRole('button', { name: 'Close Audio and Subtitles' }).click();
+
+  await page.getByRole('button', { name: 'Video quality' }).click();
+  await expect(page.getByRole('dialog', { name: 'Video Quality' })).toBeVisible();
+  await page.getByRole('button', { name: 'Close Video Quality' }).click();
 
   await page.getByRole('button', { name: 'Playback speed' }).click();
   await expect(page.getByRole('dialog', { name: 'Playback Speed' })).toBeVisible();
