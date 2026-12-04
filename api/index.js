@@ -31873,7 +31873,7 @@ function createCinemaApp(db) {
         reasons: selection.errors
       });
     }
-    if (!isTestEnv && action === "stream") {
+    if (!isTestEnv) {
       const existingAssets = sources.flatMap((s) => s.assets);
       const hasMkvAlready = existingAssets.some((a) => a.format === "mkv");
       const existingSubs = db.getSubtitlesForContent(contentType, contentId);
@@ -31956,7 +31956,7 @@ function createCinemaApp(db) {
       isDefault: sub.isDefault,
       url: sub.urlOrKey.startsWith("local://fixtures/media/") ? `/api/subtitles/${encodeURIComponent(sub.id)}?token=${encodeURIComponent(token)}` : `/api/subtitles/proxy?url=${encodeURIComponent(sub.urlOrKey)}`
     }));
-    if (!isTestEnv && action === "stream" && hasFfmpegBinaries()) {
+    if (!isTestEnv && hasFfmpegBinaries()) {
       const mkvAsset = eligibleAssets.find(
         (x) => x.asset.format === "mkv" && isAllowedRemoteMediaHost(x.asset.storageKeyOrUrl)
       )?.asset;
@@ -31974,7 +31974,7 @@ function createCinemaApp(db) {
             matchingTargetEntry.audioTracks = detectedLangs;
           }
           const probeSigned = signMediaAccessToken(probeTarget.id, actorId, action, 900);
-          const needsRemuxVariants = probeTarget.format === "mkv" || probe.audioStreams.length > 1;
+          const needsRemuxVariants = action === "stream" && (probeTarget.format === "mkv" || probe.audioStreams.length > 1);
           if (needsRemuxVariants) {
             const remuxVariants = probe.audioStreams.map((streamInfo) => ({
               assetId: probeTarget.id,

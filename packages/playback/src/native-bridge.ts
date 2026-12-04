@@ -6,6 +6,7 @@ export interface NativeMediaPlayOptions {
   title: string;
   subtitleText?: string;
   streamUrl: string;
+  cacheKey?: string;
   format: string;
   qualityLabel?: string;
   audioLanguage?: string;
@@ -43,6 +44,7 @@ export interface NativeDownloadRequest {
   format: string;
   quality: string;
   totalBytes: number;
+  subtitles?: Array<{ languageCode: string; label: string; url: string }>;
 }
 
 export interface CinemaMedia3Plugin {
@@ -67,7 +69,10 @@ export interface CinemaMedia3Plugin {
       status: 'queued' | 'downloading' | 'paused' | 'completed' | 'failed';
       bytesDownloaded: number;
       totalBytes: number;
+      percentDownloaded?: number;
       localUri?: string;
+      cacheKey?: string;
+      subtitles?: Array<{ languageCode: string; label: string; url: string }>;
     }>;
   }>;
   getStorageInfo(): Promise<{ availableBytes: number; usedBytes: number }>;

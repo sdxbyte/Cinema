@@ -105,6 +105,7 @@ class CinemaPlayerActivity : AppCompatActivity() {
     private var currentContentId = ""
     private var currentStreamUrl = ""
     private var currentFormat = "mp4"
+    private var currentCacheKey = ""
     private var fallbackStreamUrl = ""
     private var fallbackFormat = "mp4"
     private var triedMkvFallback = false
@@ -176,6 +177,7 @@ class CinemaPlayerActivity : AppCompatActivity() {
 
         currentStreamUrl = intent.getStringExtra(EXTRA_STREAM_URL) ?: return finish()
         currentFormat = intent.getStringExtra(EXTRA_FORMAT) ?: "mp4"
+        currentCacheKey = intent.getStringExtra(EXTRA_CACHE_KEY) ?: ""
         fallbackStreamUrl = currentStreamUrl
         fallbackFormat = currentFormat
         val title = intent.getStringExtra(EXTRA_TITLE) ?: "CINEMA"
@@ -188,14 +190,20 @@ class CinemaPlayerActivity : AppCompatActivity() {
         audioTracksJson = intent.getStringExtra(EXTRA_AUDIO_TRACKS_JSON) ?: "[]"
         availableStreamsJson = intent.getStringExtra(EXTRA_AVAILABLE_STREAMS_JSON) ?: "[]"
         subsRawJson = intent.getStringExtra(EXTRA_SUBTITLES_JSON) ?: "[]"
+        if ((subsRawJson.isBlank() || subsRawJson == "[]") && currentCacheKey.isNotBlank()) {
+            val localSubs = CinemaDownloadStore.readOfflineSubtitles(this, currentCacheKey)
+            if (localSubs.length() > 0) {
+                subsRawJson = localSubs.toString()
+            }
+        }
         preferredSubLang = intent.getStringExtra(EXTRA_PREFERRED_SUB_LANG) ?: "en"
         preferredSubSize = intent.getStringExtra(EXTRA_PREFERRED_SUB_SIZE) ?: "medium"
         nextEpisodeId = intent.getStringExtra(EXTRA_NEXT_EPISODE_ID) ?: ""
         nextEpisodeTitle = intent.getStringExtra(EXTRA_NEXT_EPISODE_TITLE) ?: ""
         episodesJson = intent.getStringExtra(EXTRA_EPISODES_JSON) ?: "[]"
 
-        // Prefer direct Matroska MKV in Media3 ExoPlayer when available so dual audio tracks switch natively
-        if (!currentFormat.equals("mkv", ignoreCase = true) && availableStreamsJson.isNotBlank()) {
+        // Prefer direct Matroska MKV in Media3 ExoPlayer during online streaming when available so dual audio tracks switch natively
+        if (currentCacheKey.isBlank() && !currentFormat.equals("mkv", ignoreCase = true) && availableStreamsJson.isNotBlank()) {
             try {
                 val streams = JSONArray(availableStreamsJson)
                 for (i in 0 until streams.length()) {
@@ -307,6 +315,9 @@ class CinemaPlayerActivity : AppCompatActivity() {
         val builder = MediaItem.Builder()
             .setUri(Uri.parse(streamUrl))
             .setMimeType(mimeType)
+        if (currentCacheKey.isNotBlank()) {
+            builder.setCustomCacheKey(currentCacheKey)
+        }
 
         if (subsRawJson.isNotBlank()) {
             try {
@@ -1647,6 +1658,7 @@ class CinemaPlayerActivity : AppCompatActivity() {
         const val EXTRA_TITLE = "title"
         const val EXTRA_SUBTITLE_TEXT = "subtitleText"
         const val EXTRA_STREAM_URL = "streamUrl"
+        const val EXTRA_CACHE_KEY = "cacheKey"
         const val EXTRA_FORMAT = "format"
         const val EXTRA_QUALITY_LABEL = "qualityLabel"
         const val EXTRA_AUDIO_LANGUAGE = "audioLanguage"

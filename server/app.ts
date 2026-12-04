@@ -565,7 +565,7 @@ export function createCinemaApp(db: CinemaDatabase) {
     }
 
     // Best-effort discovery of companion Archive.org .mkv (dual audio) & subtitle files if missing
-    if (!isTestEnv && action === 'stream') {
+    if (!isTestEnv) {
       const existingAssets = sources.flatMap((s) => s.assets);
       const hasMkvAlready = existingAssets.some((a) => a.format === 'mkv');
       const existingSubs = db.getSubtitlesForContent(contentType, contentId);
@@ -663,7 +663,7 @@ export function createCinemaApp(db: CinemaDatabase) {
       }));
 
     // Real ffprobe/ffmpeg inspection for dual-audio MKV or non-English stream accuracy
-    if (!isTestEnv && action === 'stream' && hasFfmpegBinaries()) {
+    if (!isTestEnv && hasFfmpegBinaries()) {
       const mkvAsset = eligibleAssets.find(
         (x) => x.asset.format === 'mkv' && isAllowedRemoteMediaHost(x.asset.storageKeyOrUrl),
       )?.asset;
@@ -690,7 +690,7 @@ export function createCinemaApp(db: CinemaDatabase) {
 
           const probeSigned = signMediaAccessToken(probeTarget.id, actorId, action, 900);
           const needsRemuxVariants =
-            probeTarget.format === 'mkv' || probe.audioStreams.length > 1;
+            action === 'stream' && (probeTarget.format === 'mkv' || probe.audioStreams.length > 1);
 
           if (needsRemuxVariants) {
             const remuxVariants = probe.audioStreams.map((streamInfo) => ({

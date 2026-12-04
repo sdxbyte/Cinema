@@ -17,7 +17,11 @@ import androidx.media3.exoplayer.offline.DownloadNotificationHelper
 import androidx.media3.exoplayer.offline.DownloadRequest
 import androidx.media3.exoplayer.offline.DownloadService
 import androidx.media3.exoplayer.scheduler.PlatformScheduler
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.concurrent.Executors
 
 @OptIn(UnstableApi::class)
@@ -65,11 +69,38 @@ object CinemaDownloadStore {
     private var downloadCache: Cache? = null
     @Volatile
     private var notificationHelper: DownloadNotificationHelper? = null
+    private val subtitleExecutor = Executors.newSingleThreadExecutor()
+
+    private fun safeId(raw: String): String =
+        raw.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(80).ifBlank { "asset" }
+
+    fun getOfflineMediaDir(context: Context): File {
+        val dir = File(context.filesDir, "cinema_offline_media")
+        if (!dir.exists()) dir.mkdirs()
+        return dir
+    }
+
+    fun getOfflineSubsRoot(context: Context): File {
+        val dir = File(context.filesDir, "cinema_offline_subs")
+        if (!dir.exists()) dir.mkdirs()
+        return dir
+    }
+
+    fun getOfflineSubsDir(context: Context, assetId: String): File {
+        return File(getOfflineSubsRoot(context), safeId(assetId))
+    }
+
+    fun getOfflineStorageUsedBytes(context: Context): Long {
+        val mediaBytes = getOfflineMediaDir(context).walkTopDown().filter { it.isFile }.sumOf { it.length() }
+        val subsBytes = getOfflineSubsRoot(context).walkTopDown().filter { it.isFile }.sumOf { it.length() }
+        return mediaBytes + subsBytes
+    }
 
     fun getDownloadCache(context: Context): Cache {
         return downloadCache ?: synchronized(this) {
             downloadCache ?: run {
-                val downloadDir = File(context.getExternalFilesDir(null) ?: context.filesDir, "cinema_offline_media")
+                // Strictly private APK internal storage (never external Downloads) with NoOpCacheEvictor = zero expiry
+                val downloadDir = getOfflineMediaDir(context)
                 val dbProvider = StandaloneDatabaseProvider(context)
                 SimpleCache(downloadDir, NoOpCacheEvictor(), dbProvider).also {
                     downloadCache = it
@@ -80,6 +111,7 @@ object CinemaDownloadStore {
 
     fun getCacheDataSourceFactory(context: Context): CacheDataSource.Factory {
         val upstream = DefaultHttpDataSource.Factory()
+            .setUserAgent("CINEMA/1.0")
             .setAllowCrossProtocolRedirects(true)
         return CacheDataSource.Factory()
             .setCache(getDownloadCache(context))
@@ -93,6 +125,7 @@ object CinemaDownloadStore {
             downloadManager ?: run {
                 val dbProvider = StandaloneDatabaseProvider(context)
                 val upstream = DefaultHttpDataSource.Factory()
+                    .setUserAgent("CINEMA/1.0")
                     .setAllowCrossProtocolRedirects(true)
                 val manager = DownloadManager(
                     context,
@@ -118,7 +151,120 @@ object CinemaDownloadStore {
 
     fun buildRequest(assetId: String, url: String, title: String): DownloadRequest {
         return DownloadRequest.Builder(assetId, Uri.parse(url))
+            .setCustomCacheKey(assetId)
             .setData(title.toByteArray(Charsets.UTF_8))
             .build()
+    }
+
+    fun isSafeDownloadUrl(url: String): Boolean {
+        val parsed = Uri.parse(url)
+        val scheme = parsed.scheme?.lowercase() ?: return false
+        val host = parsed.host?.lowercase() ?: return false
+        if (scheme == "https") return true
+        return scheme == "http" && (host == "localhost" || host == "127.0.0.1" || host == "10.0.2.2")
+    }
+
+    private fun srtToVtt(raw: String): String {
+        val normalized = raw.replace("\r\n", "\n").trim()
+        if (normalized.startsWith("WEBVTT", ignoreCase = true)) {
+            return normalized
+        }
+        val body = normalized.replace(
+            Regex("""(\d{2}:\d{2}:\d{2}),(\d{3})"""),
+            "$1.$2"
+        )
+        return "WEBVTT\n\n$body\n"
+    }
+
+    fun saveOfflineSubtitles(context: Context, assetId: String, subtitles: JSONArray) {
+        if (subtitles.length() == 0) return
+        val appContext = context.applicationContext
+        subtitleExecutor.execute {
+            try {
+                val assetSubsDir = getOfflineSubsDir(appContext, assetId)
+                if (!assetSubsDir.exists()) assetSubsDir.mkdirs()
+                val manifest = JSONArray()
+
+                for (i in 0 until subtitles.length()) {
+                    val obj = subtitles.optJSONObject(i) ?: continue
+                    val rawUrl = obj.optString("url").trim()
+                    if (!isSafeDownloadUrl(rawUrl)) continue
+
+                    val lang = obj.optString("languageCode", "en").ifBlank { "en" }
+                    val label = obj.optString("label", lang).ifBlank { lang }
+
+                    val conn = (URL(rawUrl).openConnection() as HttpURLConnection).apply {
+                        connectTimeout = 10_000
+                        readTimeout = 10_000
+                        instanceFollowRedirects = true
+                        setRequestProperty("User-Agent", "CINEMA/1.0")
+                    }
+                    try {
+                        if (conn.responseCode !in 200..299) continue
+                        val rawText = conn.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
+                            val sb = StringBuilder()
+                            val buf = CharArray(8192)
+                            var total = 0
+                            while (total < 2_000_000) {
+                                val read = reader.read(buf)
+                                if (read == -1) break
+                                sb.append(buf, 0, read)
+                                total += read
+                            }
+                            sb.toString()
+                        }
+                        if (rawText.isBlank()) continue
+                        val vttText = srtToVtt(rawText)
+                        val outFile = File(assetSubsDir, "${i}_${safeId(lang)}.vtt")
+                        outFile.writeText(vttText, Charsets.UTF_8)
+                        manifest.put(JSONObject().apply {
+                            put("languageCode", lang)
+                            put("label", label)
+                            put("url", Uri.fromFile(outFile).toString())
+                        })
+                    } finally {
+                        conn.disconnect()
+                    }
+                }
+
+                if (manifest.length() > 0) {
+                    File(assetSubsDir, "index.json").writeText(manifest.toString(), Charsets.UTF_8)
+                }
+            } catch (_: Exception) {
+                // Non-fatal if optional subtitle caching encounters transient error
+            }
+        }
+    }
+
+    fun readOfflineSubtitles(context: Context, assetId: String): JSONArray {
+        return try {
+            val assetSubsDir = getOfflineSubsDir(context, assetId)
+            val indexFile = File(assetSubsDir, "index.json")
+            if (!indexFile.exists()) return JSONArray()
+            val raw = indexFile.readText(Charsets.UTF_8)
+            val arr = JSONArray(raw)
+            val verified = JSONArray()
+            val dirCanonical = assetSubsDir.canonicalPath
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val fileUri = Uri.parse(obj.optString("url"))
+                val filePath = fileUri.path ?: continue
+                val target = File(filePath)
+                if (target.exists() && target.canonicalPath.startsWith(dirCanonical)) {
+                    verified.put(obj)
+                }
+            }
+            verified
+        } catch (_: Exception) {
+            JSONArray()
+        }
+    }
+
+    fun deleteAssetSubtitles(context: Context, assetId: String) {
+        try {
+            val dir = getOfflineSubsDir(context, assetId)
+            if (dir.exists()) dir.deleteRecursively()
+        } catch (_: Exception) {
+        }
     }
 }

@@ -5,12 +5,15 @@ import {
   Check,
   Download,
   Heart,
+  Pause,
   Play,
+  RefreshCw,
   RotateCcw,
   Send,
   Share2,
   ShieldAlert,
   Subtitles,
+  Trash2,
   X,
 } from 'lucide-react';
 import type {
@@ -41,6 +44,9 @@ interface DetailModalProps {
   onPlay: (contentType: 'movie' | 'episode', contentId: string, startAtZero?: boolean) => void;
   onPlayOffline: (assetId: string, contentType: 'movie' | 'episode', contentId: string, title: string) => void;
   onDownload: (contentType: 'movie' | 'episode', contentId: string, title: string, posterUrl: string | null) => void;
+  onPauseDownload?: (assetId: string) => void;
+  onResumeDownload?: (entry: OfflineDownloadEntry) => void;
+  onDeleteDownload?: (assetId: string) => void;
   onToggleWatchlist: (contentType: 'movie' | 'series', contentId: string) => void;
   onToggleFavorite: (contentType: 'movie' | 'series', contentId: string) => void;
   onRecommendationCreated?: (rec: RecommendationRecord) => void;
@@ -68,6 +74,9 @@ export const DetailModal: React.FC<DetailModalProps> = ({
   onPlay,
   onPlayOffline,
   onDownload,
+  onPauseDownload,
+  onResumeDownload,
+  onDeleteDownload,
   onToggleWatchlist,
   onToggleFavorite,
   onRecommendationCreated,
@@ -119,9 +128,10 @@ export const DetailModal: React.FC<DetailModalProps> = ({
   );
 
   const movieProgress = movie ? progressMap.get(`movie:${movie.id}`) : undefined;
-  const movieOffline = movie
-    ? offlineEntries.find((d) => d.contentType === 'movie' && d.contentId === movie.id && d.status === 'completed')
+  const movieOfflineEntry = movie
+    ? offlineEntries.find((d) => d.contentType === 'movie' && d.contentId === movie.id)
     : undefined;
+  const movieOffline = movieOfflineEntry?.status === 'completed' ? movieOfflineEntry : undefined;
 
   const currentSeason = series?.seasons[selectedSeasonIdx] || series?.seasons[0] || null;
 
@@ -178,9 +188,14 @@ export const DetailModal: React.FC<DetailModalProps> = ({
 
   const renderEpisodeRow = (ep: EpisodeItem) => {
     const epProg = progressMap.get(`episode:${ep.id}`);
-    const epOffline = offlineEntries.find(
-      (d) => d.contentType === 'episode' && d.contentId === ep.id && d.status === 'completed',
+    const epOfflineEntry = offlineEntries.find(
+      (d) => d.contentType === 'episode' && d.contentId === ep.id,
     );
+    const epOffline = epOfflineEntry?.status === 'completed' ? epOfflineEntry : undefined;
+    const epPct =
+      epOfflineEntry && epOfflineEntry.totalBytes > 0
+        ? Math.min(100, Math.round((epOfflineEntry.bytesDownloaded / epOfflineEntry.totalBytes) * 100))
+        : 0;
     const pct =
       epProg && epProg.durationSeconds > 0
         ? Math.round((epProg.positionSeconds / epProg.durationSeconds) * 100)
@@ -218,7 +233,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
             {epOffline && (
               <>
                 <span aria-hidden="true">·</span>
-                <span className="text-emerald-400">Available offline</span>
+                <span className="text-emerald-400 font-medium">Downloaded in app</span>
               </>
             )}
           </div>
@@ -247,7 +262,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
             <span className="text-xs text-zinc-500">Metadata Only</span>
           )}
 
-          {ep.availability.downloadable && !epOffline && (
+          {ep.availability.downloadable && !epOfflineEntry && (
             <button
               type="button"
               onClick={() =>
@@ -265,6 +280,40 @@ export const DetailModal: React.FC<DetailModalProps> = ({
               {ep.availability.maxFileSizeBytes > 0
                 ? `Save (${formatBytes(ep.availability.maxFileSizeBytes)})`
                 : 'Save'}
+            </button>
+          )}
+
+          {epOfflineEntry && (epOfflineEntry.status === 'downloading' || epOfflineEntry.status === 'queued') && (
+            <button
+              type="button"
+              onClick={() => onPauseDownload?.(epOfflineEntry.assetId)}
+              aria-label={`Pause download for ${ep.title}`}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-md border border-[#e50914]/50 bg-[#e50914]/15 px-3 py-2 text-xs font-semibold text-white tabular-nums whitespace-nowrap"
+            >
+              <Pause className="h-3.5 w-3.5" />
+              {epPct > 0 ? `${epPct}%` : 'Saving'}
+            </button>
+          )}
+
+          {epOfflineEntry && (epOfflineEntry.status === 'paused' || epOfflineEntry.status === 'failed') && (
+            <button
+              type="button"
+              onClick={() => onResumeDownload?.(epOfflineEntry)}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-md border border-white/20 bg-white/5 px-3 py-2 text-xs font-medium text-white hover:bg-white/10 whitespace-nowrap"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              {epOfflineEntry.status === 'paused' ? 'Resume' : 'Retry'}
+            </button>
+          )}
+
+          {epOfflineEntry && onDeleteDownload && (
+            <button
+              type="button"
+              onClick={() => onDeleteDownload(epOfflineEntry.assetId)}
+              aria-label={`Delete download for ${ep.title}`}
+              className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-md border border-white/15 bg-white/5 text-zinc-400 hover:text-[#e50914]"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
             </button>
           )}
         </div>
@@ -421,7 +470,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                       </div>
                     )}
 
-                    {movie.availability.downloadable && !movieOffline && (
+                    {movie.availability.downloadable && !movieOfflineEntry && (
                       <button
                         type="button"
                         onClick={() => onDownload('movie', movie.id, movie.title, movie.posterUrl)}
@@ -430,7 +479,68 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                         <Download className="h-4 w-4" />
                         {movie.availability.maxFileSizeBytes > 0
                           ? `Download (${formatBytes(movie.availability.maxFileSizeBytes)})`
-                          : 'Download to Device'}
+                          : 'Download in App'}
+                      </button>
+                    )}
+
+                    {movieOfflineEntry &&
+                      (movieOfflineEntry.status === 'downloading' || movieOfflineEntry.status === 'queued') && (
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => onPauseDownload?.(movieOfflineEntry.assetId)}
+                            className="inline-flex min-h-[44px] items-center gap-2 rounded-md border border-[#e50914]/50 bg-[#e50914]/15 px-4 py-2.5 text-sm font-semibold text-white tabular-nums whitespace-nowrap"
+                          >
+                            <Pause className="h-4 w-4" />
+                            {movieOfflineEntry.totalBytes > 0
+                              ? `Downloading ${Math.min(100, Math.round((movieOfflineEntry.bytesDownloaded / movieOfflineEntry.totalBytes) * 100))}%`
+                              : 'Downloading...'}
+                          </button>
+                          {onDeleteDownload && (
+                            <button
+                              type="button"
+                              onClick={() => onDeleteDownload(movieOfflineEntry.assetId)}
+                              aria-label="Cancel download"
+                              className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-md border border-white/20 bg-white/5 text-zinc-300 hover:text-[#e50914]"
+                            >
+                              <X className="h-4 w-4" />
+                            </button>
+                          )}
+                        </div>
+                      )}
+
+                    {movieOfflineEntry &&
+                      (movieOfflineEntry.status === 'paused' || movieOfflineEntry.status === 'failed') && (
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => onResumeDownload?.(movieOfflineEntry)}
+                            className="inline-flex min-h-[44px] items-center gap-2 rounded-md border border-white/25 bg-white/5 px-4 py-2.5 text-sm font-medium text-white hover:bg-white/10 whitespace-nowrap"
+                          >
+                            <RefreshCw className="h-4 w-4" />
+                            {movieOfflineEntry.status === 'paused' ? 'Resume Download' : 'Retry Download'}
+                          </button>
+                          {onDeleteDownload && (
+                            <button
+                              type="button"
+                              onClick={() => onDeleteDownload(movieOfflineEntry.assetId)}
+                              aria-label="Delete download"
+                              className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-md border border-white/20 bg-white/5 text-zinc-300 hover:text-[#e50914]"
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </button>
+                          )}
+                        </div>
+                      )}
+
+                    {movieOffline && onDeleteDownload && (
+                      <button
+                        type="button"
+                        onClick={() => onDeleteDownload(movieOffline.assetId)}
+                        className="inline-flex min-h-[44px] items-center gap-1.5 rounded-md border border-emerald-500/35 bg-emerald-500/10 px-3.5 py-2.5 text-xs font-medium text-emerald-300 hover:border-[#e50914]/50 hover:text-[#e50914] whitespace-nowrap"
+                      >
+                        <Check className="h-4 w-4" />
+                        Downloaded
                       </button>
                     )}
                   </>

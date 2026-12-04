@@ -18,11 +18,19 @@ export interface OfflineDownloadEntry {
   etaSeconds: number | null;
   errorMessage: string | null;
   checksumSha256: string | null;
+  audioTracks?: string[];
+  seriesId?: string;
+  seriesTitle?: string;
+  seasonNumber?: number;
+  episodeNumber?: number;
   storageBackend?: 'opfs' | 'indexeddb' | 'android_media3';
   opfsFileName?: string;
   nativeLocalUri?: string;
+  cacheKey?: string;
+  nativeSubtitles?: Array<{ languageCode: string; label: string; url: string }>;
   blob?: Blob;
   subtitles?: Array<{ languageCode: string; label: string; vttText: string }>;
+  expiresAt?: null;
   updatedAt: string;
 }
 
@@ -159,23 +167,42 @@ export async function listOfflineDownloads(): Promise<OfflineDownloadEntry[]> {
       }
       for (const item of nativeRes.items) {
         const existing = byId.get(item.assetId);
+        const total = Math.max(0, item.totalBytes > 0 ? item.totalBytes : existing?.totalBytes || 0);
+        const pctBytes =
+          item.percentDownloaded && item.percentDownloaded > 0 && total > 0
+            ? Math.round((item.percentDownloaded / 100) * total)
+            : 0;
+        const downloaded =
+          item.status === 'completed' && total > 0 && item.bytesDownloaded <= 0
+            ? total
+            : Math.max(item.bytesDownloaded, pctBytes);
+
         byId.set(item.assetId, {
           assetId: item.assetId,
           contentType: existing?.contentType || 'movie',
           contentId: existing?.contentId || item.assetId,
-          title: item.title || existing?.title || item.assetId,
+          title: existing?.title || item.title || item.assetId,
           posterUrl: existing?.posterUrl || null,
           quality: existing?.quality || '720p',
           format: existing?.format || 'mp4',
           status: item.status,
-          bytesDownloaded: item.bytesDownloaded,
-          totalBytes: Math.max(0, item.totalBytes),
+          bytesDownloaded: downloaded,
+          totalBytes: total,
           speedBytesPerSec: 0,
           etaSeconds: null,
-          errorMessage: null,
+          errorMessage: item.status === 'failed' ? 'Download interrupted. Tap Retry to resume.' : null,
           checksumSha256: null,
+          audioTracks: existing?.audioTracks,
+          seriesId: existing?.seriesId,
+          seriesTitle: existing?.seriesTitle,
+          seasonNumber: existing?.seasonNumber,
+          episodeNumber: existing?.episodeNumber,
           storageBackend: 'android_media3',
           nativeLocalUri: item.localUri,
+          cacheKey: item.cacheKey || existing?.cacheKey || item.assetId,
+          nativeSubtitles:
+            item.subtitles && item.subtitles.length > 0 ? item.subtitles : existing?.nativeSubtitles || [],
+          expiresAt: null,
           updatedAt: existing?.updatedAt || new Date().toISOString(),
         });
       }
@@ -210,6 +237,8 @@ export async function getOfflinePlayableMedia(assetId: string): Promise<{
   format: MediaFormat;
   subtitles: Array<{ languageCode: string; label: string; url: string }>;
   nativeLocalUri?: string;
+  cacheKey?: string;
+  audioTracks?: string[];
 } | null> {
   const all = await listOfflineDownloads();
   const entry = all.find((d) => d.assetId === assetId);
@@ -219,8 +248,10 @@ export async function getOfflinePlayableMedia(assetId: string): Promise<{
     return {
       objectUrl: entry.nativeLocalUri,
       nativeLocalUri: entry.nativeLocalUri,
+      cacheKey: entry.cacheKey || entry.assetId,
       format: entry.format,
-      subtitles: [],
+      audioTracks: entry.audioTracks,
+      subtitles: entry.nativeSubtitles || [],
     };
   }
 
@@ -233,7 +264,7 @@ export async function getOfflinePlayableMedia(assetId: string): Promise<{
     label: s.label,
     url: URL.createObjectURL(new Blob([s.vttText], { type: 'text/vtt' })),
   }));
-  return { objectUrl, format: entry.format, subtitles };
+  return { objectUrl, format: entry.format, audioTracks: entry.audioTracks, subtitles };
 }
 
 export async function getOfflinePlayableByContent(
@@ -245,6 +276,8 @@ export async function getOfflinePlayableByContent(
   format: MediaFormat;
   subtitles: Array<{ languageCode: string; label: string; url: string }>;
   nativeLocalUri?: string;
+  cacheKey?: string;
+  audioTracks?: string[];
 } | null> {
   const all = await listOfflineDownloads();
   const match = all.find(
@@ -254,45 +287,6 @@ export async function getOfflinePlayableByContent(
   const media = await getOfflinePlayableMedia(match.assetId);
   if (!media) return null;
   return { assetId: match.assetId, ...media };
-}
-
-export async function exportOfflineToDevice(assetId: string): Promise<boolean> {
-  const entry = await getOfflineDownload(assetId);
-  if (!entry || entry.status !== 'completed') return false;
-  const mediaBlob = await resolveEntryMediaBlob(entry);
-  if (!mediaBlob) return false;
-
-  const ext = entry.format === 'webm' ? 'webm' : entry.format === 'mkv' ? 'mkv' : 'mp4';
-  const suggestedName = `${sanitizeFileName(entry.title || entry.assetId)}.${ext}`;
-
-  // Use native File System Access picker when available on desktop/Chromium
-  const win = window as unknown as {
-    showSaveFilePicker?: (opts: { suggestedName: string }) => Promise<{
-      createWritable: () => Promise<{ write: (data: Blob) => Promise<void>; close: () => Promise<void> }>;
-    }>;
-  };
-  if (win.showSaveFilePicker) {
-    try {
-      const handle = await win.showSaveFilePicker({ suggestedName });
-      const writable = await handle.createWritable();
-      await writable.write(mediaBlob);
-      await writable.close();
-      return true;
-    } catch {
-      return false;
-    }
-  }
-
-  // Standard browser local file download fallback
-  const url = URL.createObjectURL(mediaBlob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = suggestedName;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), 5000);
-  return true;
 }
 
 async function computeSha256Hex(blob: Blob): Promise<string> {
@@ -312,6 +306,12 @@ export async function saveNativeDownloadMetadata(params: {
   quality: string;
   format: MediaFormat;
   totalBytes: number;
+  audioTracks?: string[];
+  seriesId?: string;
+  seriesTitle?: string;
+  seasonNumber?: number;
+  episodeNumber?: number;
+  subtitles?: Array<{ languageCode: string; label: string; url: string }>;
 }): Promise<void> {
   const db = await getDb();
   const entry: OfflineDownloadEntry = {
@@ -329,7 +329,15 @@ export async function saveNativeDownloadMetadata(params: {
     etaSeconds: null,
     errorMessage: null,
     checksumSha256: null,
+    audioTracks: params.audioTracks,
+    seriesId: params.seriesId,
+    seriesTitle: params.seriesTitle,
+    seasonNumber: params.seasonNumber,
+    episodeNumber: params.episodeNumber,
     storageBackend: 'android_media3',
+    cacheKey: params.assetId,
+    nativeSubtitles: params.subtitles,
+    expiresAt: null,
     updatedAt: new Date().toISOString(),
   };
   await db.put('downloads', entry);
@@ -347,6 +355,11 @@ export async function startOfflineDownload(params: {
   totalBytes: number;
   checksumSha256: string | null;
   subtitles: Array<{ languageCode: string; label: string; url: string }>;
+  audioTracks?: string[];
+  seriesId?: string;
+  seriesTitle?: string;
+  seasonNumber?: number;
+  episodeNumber?: number;
   onProgress: (entry: OfflineDownloadEntry) => void;
 }): Promise<OfflineDownloadEntry> {
   if (params.format === 'hls' || params.format === 'dash') {
@@ -366,6 +379,12 @@ export async function startOfflineDownload(params: {
       errorMessage:
         'Browser offline downloads support MP4/WebM streams. Use the Android APK for HLS/DASH offline downloads.',
       checksumSha256: params.checksumSha256,
+      audioTracks: params.audioTracks,
+      seriesId: params.seriesId,
+      seriesTitle: params.seriesTitle,
+      seasonNumber: params.seasonNumber,
+      episodeNumber: params.episodeNumber,
+      expiresAt: null,
       updatedAt: new Date().toISOString(),
     };
     const db = await getDb();
@@ -380,7 +399,7 @@ export async function startOfflineDownload(params: {
   if (quota.supported && quota.quotaBytes > 0 && params.totalBytes > 0) {
     const available = quota.quotaBytes - quota.usageBytes;
     if (params.totalBytes > available) {
-      throw new Error('Not enough free device storage for this download.');
+      throw new Error('Not enough free in-app storage for this download.');
     }
   }
 
@@ -408,8 +427,14 @@ export async function startOfflineDownload(params: {
     etaSeconds: null,
     errorMessage: null,
     checksumSha256: params.checksumSha256,
+    audioTracks: params.audioTracks,
+    seriesId: params.seriesId,
+    seriesTitle: params.seriesTitle,
+    seasonNumber: params.seasonNumber,
+    episodeNumber: params.episodeNumber,
     storageBackend: useOpfs ? 'opfs' : 'indexeddb',
     opfsFileName: useOpfs ? opfsFileName : undefined,
+    expiresAt: null,
     updatedAt: new Date().toISOString(),
   };
 
@@ -619,6 +644,29 @@ export async function pauseOfflineDownload(assetId: string): Promise<void> {
   }
   const ctrl = activeControllers.get(assetId);
   if (ctrl) ctrl.abort();
+}
+
+export async function resumeOfflineDownload(assetId: string): Promise<boolean> {
+  const nativeBridge = getNativeMedia3Bridge();
+  if (nativeBridge) {
+    try {
+      await nativeBridge.resumeDownload({ assetId });
+      const db = await getDb();
+      const entry = await getOfflineDownload(assetId);
+      if (entry) {
+        await db.put('downloads', {
+          ...entry,
+          status: 'downloading',
+          errorMessage: null,
+          updatedAt: new Date().toISOString(),
+        });
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
 }
 
 export async function deleteOfflineDownload(assetId: string): Promise<void> {

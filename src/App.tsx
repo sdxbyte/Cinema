@@ -47,6 +47,7 @@ import {
   listOfflineDownloads,
   type OfflineDownloadEntry,
   pauseOfflineDownload,
+  resumeOfflineDownload,
   saveNativeDownloadMetadata,
   startOfflineDownload,
 } from './lib/offline-downloads.ts';
@@ -235,13 +236,21 @@ export default function App() {
     refreshOfflineList();
   }, [refreshOfflineList]);
 
+  const hasActiveDownloads = useMemo(
+    () => offlineEntries.some((e) => e.status === 'queued' || e.status === 'downloading'),
+    [offlineEntries],
+  );
+
   useEffect(() => {
-    if (activeTab !== 'downloads' || !getNativeMedia3Bridge()) return;
+    const shouldPollNative =
+      Boolean(getNativeMedia3Bridge()) &&
+      (activeTab === 'downloads' || Boolean(selectedMovie) || Boolean(selectedSeries) || hasActiveDownloads);
+    if (!shouldPollNative) return;
     const timer = window.setInterval(() => {
       refreshOfflineList();
-    }, 2000);
+    }, 1200);
     return () => window.clearInterval(timer);
-  }, [activeTab, refreshOfflineList]);
+  }, [activeTab, selectedMovie, selectedSeries, hasActiveDownloads, refreshOfflineList]);
 
   useEffect(() => {
     loadFeed();
@@ -427,6 +436,7 @@ export default function App() {
       if (offline) {
         const nativeBridge = getNativeMedia3Bridge();
         if (nativeBridge && offline.nativeLocalUri) {
+          const resolvedAudioTracks = offline.audioTracks?.length ? offline.audioTracks : [audioLanguage];
           const res = await nativeBridge.playMedia({
             contentType,
             contentId,
@@ -434,9 +444,11 @@ export default function App() {
             subtitleText,
             streamUrl: offline.nativeLocalUri,
             offlineLocalUri: offline.nativeLocalUri,
+            cacheKey: offline.cacheKey || offline.assetId,
             format: offline.format,
             qualityLabel,
-            audioLanguage,
+            audioLanguage: resolvedAudioTracks[0] || audioLanguage,
+            audioTracks: resolvedAudioTracks,
             preferredSubtitleLanguage: preferences.subtitleLanguage,
             preferredSubtitleSize: preferences.subtitleSize,
             startPositionSeconds,
@@ -458,6 +470,7 @@ export default function App() {
           }
           return;
         }
+        const resolvedAudioTracks = offline.audioTracks?.length ? offline.audioTracks : [audioLanguage];
         setPlayerSession({
           contentType,
           contentId,
@@ -468,8 +481,8 @@ export default function App() {
           streamUrl: offline.objectUrl,
           format: offline.format,
           qualityLabel,
-          audioLanguage,
-          audioTracks: [audioLanguage],
+          audioLanguage: resolvedAudioTracks[0] || audioLanguage,
+          audioTracks: resolvedAudioTracks,
           startPositionSeconds,
           subtitles: offline.subtitles,
           isOfflinePlayback: true,
@@ -611,6 +624,7 @@ export default function App() {
 
     const nextEp = contentType === 'episode' ? findNextEpisode(contentId) : null;
     const nativeBridge = getNativeMedia3Bridge();
+    const resolvedAudioTracks = media.audioTracks?.length ? media.audioTracks : [audioLanguage];
     if (nativeBridge && media.nativeLocalUri) {
       const res = await nativeBridge.playMedia({
         contentType,
@@ -618,8 +632,10 @@ export default function App() {
         title,
         streamUrl: media.nativeLocalUri,
         offlineLocalUri: media.nativeLocalUri,
+        cacheKey: media.cacheKey || assetId,
         format: media.format,
-        audioLanguage,
+        audioLanguage: resolvedAudioTracks[0] || audioLanguage,
+        audioTracks: resolvedAudioTracks,
         preferredSubtitleLanguage: preferences.subtitleLanguage,
         preferredSubtitleSize: preferences.subtitleSize,
         startPositionSeconds,
@@ -648,8 +664,8 @@ export default function App() {
       backdropUrl,
       streamUrl: media.objectUrl,
       format: media.format,
-      audioLanguage,
-      audioTracks: [audioLanguage],
+      audioLanguage: resolvedAudioTracks[0] || audioLanguage,
+      audioTracks: resolvedAudioTracks,
       startPositionSeconds,
       subtitles: media.subtitles,
       isOfflinePlayback: true,
@@ -665,6 +681,29 @@ export default function App() {
     posterUrl: string | null,
   ) => {
     setBannerNotice(null);
+    let seriesId: string | undefined;
+    let seriesTitle: string | undefined;
+    let seasonNumber: number | undefined;
+    let episodeNumber: number | undefined;
+    let contentAudioFallback = 'en';
+
+    if (contentType === 'movie') {
+      const m = feed?.movies.find((mov) => mov.id === contentId);
+      if (m?.language) contentAudioFallback = m.language;
+    } else {
+      for (const s of feed?.series || []) {
+        const ep = s.seasons.flatMap((sea) => sea.episodes).find((e) => e.id === contentId);
+        if (ep) {
+          seriesId = s.id;
+          seriesTitle = s.title;
+          seasonNumber = ep.seasonNumber;
+          episodeNumber = ep.episodeNumber;
+          if (s.language) contentAudioFallback = s.language;
+          break;
+        }
+      }
+    }
+
     try {
       const auth = await cinemaApi.authorizePlayback({
         contentType,
@@ -673,39 +712,70 @@ export default function App() {
         action: 'download',
       });
 
+      const resolvedAudioTracks =
+        auth.audioTracks && auth.audioTracks.length > 0 ? auth.audioTracks : [contentAudioFallback];
       const nativeBridge = getNativeMedia3Bridge();
       if (nativeBridge) {
+        // On Android Media3, prefer a direct downloadable MKV if available so multi-audio works offline inside APK storage
+        const directMkv = auth.availableStreams?.find(
+          (st) => st.format === 'mkv' && st.streamUrl && !st.streamUrl.includes('/api/media/remux'),
+        );
+        const dlAssetId = directMkv ? directMkv.assetId : auth.assetId;
+        const dlUrl = directMkv ? directMkv.streamUrl : auth.streamUrl;
+        const dlFormat = directMkv ? directMkv.format : auth.format;
+        const dlQuality = directMkv ? directMkv.qualityLabel : auth.qualityLabel;
+        const dlTotalBytes = directMkv ? directMkv.fileSizeBytes : auth.fileSizeBytes;
+        const dlAudioTracks =
+          directMkv && directMkv.audioTracks.length > 0 ? directMkv.audioTracks : resolvedAudioTracks;
+
         const storageInfo = await nativeBridge.getStorageInfo().catch(() => null);
-        if (storageInfo && auth.fileSizeBytes > 0 && auth.fileSizeBytes > storageInfo.availableBytes) {
-          setBannerNotice('Not enough free storage space on this mobile device for this download.');
+        if (storageInfo && dlTotalBytes > 0 && dlTotalBytes > storageInfo.availableBytes) {
+          setBannerNotice('Not enough free in-app storage space on this device.');
           return;
         }
+
+        const absoluteSubtitles = auth.subtitles.map((sub) => ({
+          languageCode: sub.languageCode,
+          label: sub.label,
+          url:
+            sub.url.startsWith('/') && typeof window !== 'undefined' && window.location.origin.startsWith('http')
+              ? `${window.location.origin}${sub.url}`
+              : sub.url,
+        }));
+
         await nativeBridge.enqueueDownload({
-          assetId: auth.assetId,
+          assetId: dlAssetId,
           contentType,
           contentId,
           title,
-          downloadUrl: auth.streamUrl,
-          format: auth.format,
-          quality: auth.qualityLabel,
-          totalBytes: auth.fileSizeBytes,
+          downloadUrl: dlUrl,
+          format: dlFormat,
+          quality: dlQuality,
+          totalBytes: dlTotalBytes,
+          subtitles: absoluteSubtitles,
         });
         await saveNativeDownloadMetadata({
-          assetId: auth.assetId,
+          assetId: dlAssetId,
           contentType,
           contentId,
           title,
           posterUrl,
-          quality: auth.qualityLabel,
-          format: auth.format,
-          totalBytes: auth.fileSizeBytes,
+          quality: dlQuality,
+          format: dlFormat,
+          totalBytes: dlTotalBytes,
+          audioTracks: dlAudioTracks,
+          seriesId,
+          seriesTitle,
+          seasonNumber,
+          episodeNumber,
+          subtitles: absoluteSubtitles,
         });
         await refreshOfflineList();
-        setBannerNotice(`Saving "${title}" directly to mobile device storage...`);
+        setBannerNotice(`Downloading "${title}" inside CINEMA app storage...`);
         return;
       }
 
-      setBannerNotice(`Saving "${title}" directly to your device storage for offline viewing...`);
+      setBannerNotice(`Saving "${title}" into in-app offline storage...`);
       await startOfflineDownload({
         assetId: auth.assetId,
         contentType,
@@ -718,6 +788,11 @@ export default function App() {
         totalBytes: auth.fileSizeBytes,
         checksumSha256: auth.checksumSha256,
         subtitles: auth.subtitles,
+        audioTracks: resolvedAudioTracks,
+        seriesId,
+        seriesTitle,
+        seasonNumber,
+        episodeNumber,
         onProgress: (updated) => {
           setOfflineEntries((prev) => {
             const idx = prev.findIndex((p) => p.assetId === updated.assetId);
@@ -732,6 +807,17 @@ export default function App() {
     } catch (err) {
       setBannerNotice(err instanceof Error ? err.message : 'Download authorization failed.');
     }
+  };
+
+  const handleResumeOrRetryDownload = async (entry: OfflineDownloadEntry) => {
+    if (entry.status === 'paused') {
+      const resumedNatively = await resumeOfflineDownload(entry.assetId);
+      if (resumedNatively) {
+        await refreshOfflineList();
+        return;
+      }
+    }
+    await handleDownload(entry.contentType, entry.contentId, entry.title, entry.posterUrl);
   };
 
   const handleToggleWatchlist = useCallback(
@@ -1703,9 +1789,7 @@ export default function App() {
                 await pauseOfflineDownload(assetId);
                 await refreshOfflineList();
               }}
-              onResumeOrRetry={(entry) =>
-                handleDownload(entry.contentType, entry.contentId, entry.title, entry.posterUrl)
-              }
+              onResumeOrRetry={handleResumeOrRetryDownload}
               onDelete={async (assetId) => {
                 await deleteOfflineDownload(assetId);
                 await refreshOfflineList();
@@ -1777,6 +1861,15 @@ export default function App() {
             handlePlayOffline(assetId, cType, cId, title);
           }}
           onDownload={handleDownload}
+          onPauseDownload={async (assetId) => {
+            await pauseOfflineDownload(assetId);
+            await refreshOfflineList();
+          }}
+          onResumeDownload={handleResumeOrRetryDownload}
+          onDeleteDownload={async (assetId) => {
+            await deleteOfflineDownload(assetId);
+            await refreshOfflineList();
+          }}
           onToggleWatchlist={handleToggleWatchlist}
           onToggleFavorite={async (cType, cId) => {
             await cinemaApi.toggleFavorite(cType, cId);

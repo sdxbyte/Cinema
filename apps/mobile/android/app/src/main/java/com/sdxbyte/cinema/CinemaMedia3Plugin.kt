@@ -14,6 +14,7 @@ import com.getcapacitor.PluginCall
 import com.getcapacitor.PluginMethod
 import com.getcapacitor.annotation.ActivityCallback
 import com.getcapacitor.annotation.CapacitorPlugin
+import org.json.JSONArray
 import java.io.File
 
 @OptIn(UnstableApi::class)
@@ -27,7 +28,14 @@ class CinemaMedia3Plugin : Plugin() {
             call.reject("streamUrl is required")
             return
         }
-        val subsJson = call.getArray("subtitles")?.toString() ?: "[]"
+        val cacheKey = call.getString("cacheKey") ?: ""
+        var subsJson = call.getArray("subtitles")?.toString() ?: "[]"
+        if ((subsJson == "[]" || subsJson.isBlank()) && cacheKey.isNotBlank()) {
+            val localSubs = CinemaDownloadStore.readOfflineSubtitles(context, cacheKey)
+            if (localSubs.length() > 0) {
+                subsJson = localSubs.toString()
+            }
+        }
         val episodesJson = call.getArray("episodes")?.toString() ?: "[]"
         val audioTracksJson = call.getArray("audioTracks")?.toString() ?: "[]"
         val availableStreamsJson = call.getArray("availableStreams")?.toString() ?: "[]"
@@ -39,6 +47,7 @@ class CinemaMedia3Plugin : Plugin() {
             putExtra(CinemaPlayerActivity.EXTRA_TITLE, call.getString("title") ?: "CINEMA")
             putExtra(CinemaPlayerActivity.EXTRA_SUBTITLE_TEXT, call.getString("subtitleText") ?: "")
             putExtra(CinemaPlayerActivity.EXTRA_STREAM_URL, streamUrl)
+            putExtra(CinemaPlayerActivity.EXTRA_CACHE_KEY, cacheKey)
             putExtra(CinemaPlayerActivity.EXTRA_FORMAT, call.getString("format") ?: "mp4")
             putExtra(CinemaPlayerActivity.EXTRA_QUALITY_LABEL, call.getString("qualityLabel") ?: "HD")
             putExtra(CinemaPlayerActivity.EXTRA_AUDIO_LANGUAGE, call.getString("audioLanguage") ?: "en")
@@ -93,8 +102,17 @@ class CinemaMedia3Plugin : Plugin() {
             call.reject("assetId and downloadUrl are required")
             return
         }
+        if (!CinemaDownloadStore.isSafeDownloadUrl(downloadUrl)) {
+            call.reject("Unsupported downloadUrl protocol or host")
+            return
+        }
         val request = CinemaDownloadStore.buildRequest(assetId, downloadUrl, title)
         DownloadService.sendAddDownload(context, CinemaDownloadService::class.java, request, false)
+
+        val subsArray = call.getArray("subtitles")
+        if (subsArray != null && subsArray.length() > 0) {
+            CinemaDownloadStore.saveOfflineSubtitles(context, assetId, JSONArray(subsArray.toString()))
+        }
         call.resolve(JSObject().put("queued", true))
     }
 
@@ -116,6 +134,7 @@ class CinemaMedia3Plugin : Plugin() {
     fun removeDownload(call: PluginCall) {
         val assetId = call.getString("assetId") ?: return call.reject("assetId is required")
         DownloadService.sendRemoveDownload(context, CinemaDownloadService::class.java, assetId, false)
+        CinemaDownloadStore.deleteAssetSubtitles(context, assetId)
         call.resolve()
     }
 
@@ -135,13 +154,27 @@ class CinemaMedia3Plugin : Plugin() {
                     else -> "queued"
                 }
                 val title = dl.request.data.takeIf { it.isNotEmpty() }?.toString(Charsets.UTF_8) ?: dl.request.id
+                val subsRaw = CinemaDownloadStore.readOfflineSubtitles(context, dl.request.id)
+                val subsJs = JSArray()
+                for (i in 0 until subsRaw.length()) {
+                    val s = subsRaw.optJSONObject(i) ?: continue
+                    subsJs.put(JSObject().apply {
+                        put("languageCode", s.optString("languageCode", "en"))
+                        put("label", s.optString("label", "English"))
+                        put("url", s.optString("url", ""))
+                    })
+                }
+                val pct = if (dl.percentDownloaded >= 0f) dl.percentDownloaded.toDouble() else 0.0
                 val obj = JSObject().apply {
                     put("assetId", dl.request.id)
                     put("title", title)
                     put("status", status)
                     put("bytesDownloaded", dl.bytesDownloaded)
                     put("totalBytes", dl.contentLength)
+                    put("percentDownloaded", pct)
                     put("localUri", dl.request.uri.toString())
+                    put("cacheKey", dl.request.customCacheKey ?: dl.request.id)
+                    put("subtitles", subsJs)
                 }
                 items.put(obj)
             }
@@ -151,10 +184,10 @@ class CinemaMedia3Plugin : Plugin() {
 
     @PluginMethod
     fun getStorageInfo(call: PluginCall) {
-        val dir: File = context.getExternalFilesDir(null) ?: context.filesDir
-        val stat = StatFs(dir.absolutePath)
+        val internalDir: File = context.filesDir
+        val stat = StatFs(internalDir.absolutePath)
         val available = stat.availableBytes
-        val used = dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+        val used = CinemaDownloadStore.getOfflineStorageUsedBytes(context)
         call.resolve(JSObject().put("availableBytes", available).put("usedBytes", used))
     }
 }

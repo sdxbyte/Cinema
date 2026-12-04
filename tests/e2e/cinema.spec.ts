@@ -95,9 +95,10 @@ test('CINEMA Netflix E2E: billboard, swimlanes, My List, search, offline playbac
   await expect(page.getByRole('heading', { name: 'My List', exact: true })).toBeVisible();
 
   await page.getByRole('button', { name: 'Downloads', exact: true }).first().click();
-  await expect(page.getByRole('heading', { name: 'Offline Downloads' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Downloads', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Play Offline' }).first()).toBeVisible({ timeout: 15000 });
-  await expect(page.getByRole('button', { name: 'Save File' }).first()).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Save File' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /^Delete /i }).first()).toBeVisible();
 
   offlineSimulated = true;
   await context.setOffline(true);
