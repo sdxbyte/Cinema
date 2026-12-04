@@ -44,7 +44,30 @@ export interface NativeDownloadRequest {
   format: string;
   quality: string;
   totalBytes: number;
+  checksumSha256?: string | null;
   subtitles?: Array<{ languageCode: string; label: string; url: string }>;
+}
+
+export interface GitHubUpdateCheck {
+  currentVersionName: string;
+  currentVersionCode: number;
+  latestVersion: string;
+  updateAvailable: boolean;
+  releaseNotes: string;
+  releaseUrl: string;
+  apkDownloadUrl?: string;
+  apkSizeBytes: number;
+  expectedSha256?: string;
+  publishedAt?: string;
+}
+
+export interface GitHubUpdateProgress {
+  status: 'idle' | 'downloading' | 'verifying' | 'ready' | 'failed';
+  bytesDownloaded: number;
+  totalBytes: number;
+  percent: number;
+  errorMessage?: string;
+  readyVersion?: string;
 }
 
 export interface CinemaMedia3Plugin {
@@ -70,12 +93,30 @@ export interface CinemaMedia3Plugin {
       bytesDownloaded: number;
       totalBytes: number;
       percentDownloaded?: number;
+      speedBytesPerSec?: number;
+      etaSeconds?: number;
+      supportsParallelSegments?: boolean;
+      errorMessage?: string;
       localUri?: string;
       cacheKey?: string;
       subtitles?: Array<{ languageCode: string; label: string; url: string }>;
     }>;
   }>;
   getStorageInfo(): Promise<{ availableBytes: number; usedBytes: number }>;
+  getAppVersion(): Promise<{
+    versionName: string;
+    versionCode: number;
+    packageId: string;
+    signingCertSha256Prefix?: string;
+  }>;
+  checkGitHubUpdate(): Promise<GitHubUpdateCheck>;
+  downloadGitHubUpdate(options: {
+    apkDownloadUrl: string;
+    expectedSha256?: string | null;
+    targetVersion?: string;
+  }): Promise<{ started: boolean }>;
+  getGitHubUpdateProgress(): Promise<GitHubUpdateProgress>;
+  installGitHubUpdate(): Promise<{ started: boolean; reason: string }>;
 }
 
 const CinemaMedia3 = registerPlugin<CinemaMedia3Plugin>('CinemaMedia3');

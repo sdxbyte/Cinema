@@ -104,10 +104,18 @@ export interface ScrapedSeriesCandidate {
   }>;
 }
 
+export interface SourceDiagnostic {
+  name: string;
+  status: 'success' | 'degraded' | 'failed';
+  count: number;
+  error?: string;
+}
+
 export interface MultiScrapeResult {
   movies: ScrapedMovieCandidate[];
   series: ScrapedSeriesCandidate[];
   sourcesChecked: string[];
+  sourceDetails: SourceDiagnostic[];
 }
 
 const ARCHIVE_LANGUAGE_EXPRESSIONS: Record<string, string> = {
@@ -1318,9 +1326,25 @@ export async function scrapeMultiSiteCatalog(
     'Scrapling Spider',
   ];
 
+  const sourceDiagnostics: SourceDiagnostic[] = [];
   tasks.forEach((res, idx) => {
-    if (res.status !== 'fulfilled' || res.value.length === 0) return;
-    sourcesChecked.push(sourceLabels[idx]);
+    const label = sourceLabels[idx];
+    if (res.status === 'rejected') {
+      sourceDiagnostics.push({
+        name: label,
+        status: 'failed',
+        count: 0,
+        error: res.reason instanceof Error ? res.reason.message : 'Source request failed',
+      });
+      return;
+    }
+    const count = res.value.length;
+    if (count === 0) {
+      sourceDiagnostics.push({ name: label, status: 'degraded', count: 0 });
+      return;
+    }
+    sourcesChecked.push(label);
+    sourceDiagnostics.push({ name: label, status: 'success', count });
     if (idx === 1) {
       rawSeries.push(...(res.value as ScrapedSeriesCandidate[]));
     } else {
@@ -1379,7 +1403,7 @@ export async function scrapeMultiSiteCatalog(
     )
   ).filter((s): s is ScrapedSeriesCandidate => s !== null);
 
-  return { movies: verifiedMovies, series: verifiedSeries, sourcesChecked };
+  return { movies: verifiedMovies, series: verifiedSeries, sourcesChecked, sourceDetails: sourceDiagnostics };
 }
 
 export async function syncScrapedCatalog(
@@ -1389,23 +1413,43 @@ export async function syncScrapedCatalog(
   page = 1,
   language?: string,
   yearRange?: string,
+  triggerType: 'scheduled' | 'manual' | 'search' = 'manual',
 ): Promise<{ addedMovies: number; addedSeries: number; sourcesChecked: string[] }> {
-  const scraped = await scrapeMultiSiteCatalog(query, limitPerSource, page, language, yearRange);
-  let addedMovies = 0;
-  let addedSeries = 0;
+  try {
+    const scraped = await scrapeMultiSiteCatalog(query, limitPerSource, page, language, yearRange);
+    let addedMovies = 0;
+    let addedSeries = 0;
 
-  for (const m of scraped.movies) {
-    const created = db.upsertScrapedMovie(m);
-    if (created) addedMovies += 1;
-  }
-  for (const s of scraped.series) {
-    const created = db.upsertScrapedSeries(s);
-    if (created) addedSeries += 1;
-  }
+    for (const m of scraped.movies) {
+      const created = db.upsertScrapedMovie(m);
+      if (created) addedMovies += 1;
+    }
+    for (const s of scraped.series) {
+      const created = db.upsertScrapedSeries(s);
+      if (created) addedSeries += 1;
+    }
 
-  return {
-    addedMovies,
-    addedSeries,
-    sourcesChecked: scraped.sourcesChecked,
-  };
+    db.recordScrapeRun({
+      triggerType,
+      addedMovies,
+      addedSeries,
+      sourcesChecked: scraped.sourcesChecked,
+      sourceDetails: scraped.sourceDetails,
+    });
+
+    return {
+      addedMovies,
+      addedSeries,
+      sourcesChecked: scraped.sourcesChecked,
+    };
+  } catch (err) {
+    db.recordScrapeRun({
+      triggerType,
+      addedMovies: 0,
+      addedSeries: 0,
+      sourcesChecked: [],
+      errorMessage: err instanceof Error ? err.message : 'Scrape run failed',
+    });
+    throw err;
+  }
 }

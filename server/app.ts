@@ -195,6 +195,25 @@ export function createCinemaApp(db: CinemaDatabase) {
     });
   });
 
+  app.get('/api/system/info', (_req, res) => {
+    const migrations = db.listSchemaMigrations();
+    res.json({
+      service: 'cinema',
+      githubRepo: 'sdxbyte/Cinema',
+      schemaVersion: migrations.length > 0 ? migrations[migrations.length - 1].version : 1,
+      migrationsCount: migrations.length,
+      aiEnabled: false,
+    });
+  });
+
+  app.get('/api/scraper/status', (_req, res) => {
+    res.json({
+      scheduledIntervalMinutes: 360,
+      aiEnabled: false,
+      ...db.getScraperStatus(),
+    });
+  });
+
   // ---------------- AUTH & INVITATION ROUTES ----------------
   app.get('/api/auth/bootstrap-status', (_req, res) => {
     res.json({
@@ -365,7 +384,7 @@ export function createCinemaApp(db: CinemaDatabase) {
     // On live web/Vercel cold starts (non-test), populate multi-site scraped catalog if empty
     if (!db.hasScrapedContent() && process.env.NODE_ENV !== 'test' && !process.env.VITEST) {
       if (!activeScrapePromise) {
-        activeScrapePromise = syncScrapedCatalog(db, undefined, 6, 1).finally(() => {
+        activeScrapePromise = syncScrapedCatalog(db, undefined, 6, 1, undefined, undefined, 'scheduled').finally(() => {
           activeScrapePromise = null;
         });
       }
@@ -410,7 +429,15 @@ export function createCinemaApp(db: CinemaDatabase) {
     const yearRange = typeof req.body?.yearRange === 'string' ? req.body.yearRange.trim() : undefined;
     const page = typeof req.body?.page === 'number' && Number.isFinite(req.body.page) ? Math.max(1, Math.round(req.body.page)) : 1;
     try {
-      const summary = await syncScrapedCatalog(db, q || undefined, 6, page, language || undefined, yearRange || undefined);
+      const summary = await syncScrapedCatalog(
+        db,
+        q || undefined,
+        6,
+        page,
+        language || undefined,
+        yearRange || undefined,
+        'manual',
+      );
       res.json({ ok: true, page, ...summary });
     } catch (err) {
       res.status(502).json({
@@ -449,7 +476,7 @@ export function createCinemaApp(db: CinemaDatabase) {
     // Trigger live multi-site scraping for search, year, or language queries outside test mode
     if ((q.trim().length >= 2 || language || resolvedRange) && process.env.NODE_ENV !== 'test' && !process.env.VITEST) {
       await Promise.race([
-        syncScrapedCatalog(db, q.trim() || undefined, 4, 1, language, resolvedRange),
+        syncScrapedCatalog(db, q.trim() || undefined, 4, 1, language, resolvedRange, 'search'),
         new Promise((resolve) => setTimeout(resolve, 4000)),
       ]).catch(() => {});
     }

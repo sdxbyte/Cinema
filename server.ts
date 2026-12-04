@@ -4,6 +4,54 @@ import path from 'node:path';
 import express from 'express';
 import { CinemaDatabase } from './packages/database/src/sqlite-store.ts';
 import { createCinemaApp } from './server/app.ts';
+import { syncScrapedCatalog } from './services/metadata/src/multi-scraper.ts';
+
+const AUTO_SCRAPE_INTERVAL_MS = 6 * 60 * 60 * 1000;
+
+function startAutomatedScraperScheduler(db: CinemaDatabase): () => void {
+  if (process.env.NODE_ENV === 'test' || process.env.VITEST || process.env.CINEMA_DISABLE_SCHEDULER === '1') {
+    return () => {};
+  }
+
+  let running = false;
+  let pageCursor = 1;
+
+  const runCycleIfDue = async (forceCheckStaleOnly = false) => {
+    if (running) return;
+    const status = db.getScraperStatus();
+    if (forceCheckStaleOnly && status.lastRunAt) {
+      const elapsed = Date.now() - Date.parse(status.lastRunAt);
+      if (Number.isFinite(elapsed) && elapsed < AUTO_SCRAPE_INTERVAL_MS) {
+        return;
+      }
+    }
+    running = true;
+    const pageToSync = pageCursor;
+    pageCursor = (pageCursor % 8) + 1;
+    try {
+      await syncScrapedCatalog(db, undefined, 5, pageToSync, undefined, undefined, 'scheduled');
+    } catch {
+      // Errors are persisted cleanly in scrape_runs without interrupting server lifecycle
+    } finally {
+      running = false;
+    }
+  };
+
+  const bootTimer = setTimeout(() => {
+    void runCycleIfDue(true);
+  }, 45_000);
+  bootTimer.unref();
+
+  const intervalTimer = setInterval(() => {
+    void runCycleIfDue(false);
+  }, AUTO_SCRAPE_INTERVAL_MS);
+  intervalTimer.unref();
+
+  return () => {
+    clearTimeout(bootTimer);
+    clearInterval(intervalTimer);
+  };
+}
 
 async function startServer() {
   const port = Number(process.env.PORT || 3000);
@@ -33,6 +81,18 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   }
+
+  const stopScheduler = startAutomatedScraperScheduler(db);
+
+  const shutdown = () => {
+    stopScheduler();
+    server.close(() => {
+      db.close();
+      process.exit(0);
+    });
+  };
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
 
   server.listen(port, '0.0.0.0', () => {
     console.log(`CINEMA server listening on http://0.0.0.0:${port}`);

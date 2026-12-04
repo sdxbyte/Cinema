@@ -1,0 +1,564 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  CheckCircle2,
+  Download,
+  ExternalLink,
+  HardDrive,
+  RefreshCw,
+  ShieldCheck,
+  Smartphone,
+  Upload,
+  User,
+} from 'lucide-react';
+import {
+  getNativeMedia3Bridge,
+  type GitHubUpdateCheck,
+  type GitHubUpdateProgress,
+} from '../../packages/playback/src/native-bridge.ts';
+import type {
+  SchemaMigrationRecord,
+  ScrapeSourceHealth,
+  UserPreferences,
+} from '../../packages/shared/src/types.ts';
+import { getLanguageLabel } from '../../services/metadata/src/language-utils.ts';
+import { cinemaApi } from '../lib/api.ts';
+import { exportCinemaLibraryBackup, restoreCinemaLibraryBackup } from '../lib/recommendations.ts';
+
+interface ProfileViewProps {
+  preferences: UserPreferences;
+  watchlistCount: number;
+  favoritesCount: number;
+  downloadsCount: number;
+  watchedCount: number;
+  catalogCounts: { movies: number; series: number };
+  scraping: boolean;
+  onUpdatePreferences: (patch: Partial<Omit<UserPreferences, 'userId'>>) => void;
+  onSyncCatalog: () => void;
+  onOpenDownloads: () => void;
+  onOpenMyList: () => void;
+  onBackupRestored: () => void;
+}
+
+const LANGUAGE_CHOICES = ['en', 'hi', 'es', 'fr', 'de', 'ja', 'ko'];
+const SUBTITLE_CHOICES = ['off', 'en', 'hi', 'es', 'fr', 'de', 'ja'];
+const QUALITY_CHOICES = [
+  { value: 'auto', label: 'Auto (Best)' },
+  { value: '1080p', label: '1080p Full HD' },
+  { value: '720p', label: '720p HD' },
+];
+
+function formatBytesShort(bytes: number): string {
+  if (!bytes || bytes <= 0) return '';
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+export const ProfileView: React.FC<ProfileViewProps> = ({
+  preferences,
+  watchlistCount,
+  favoritesCount,
+  downloadsCount,
+  watchedCount,
+  catalogCounts,
+  scraping,
+  onUpdatePreferences,
+  onSyncCatalog,
+  onOpenDownloads,
+  onOpenMyList,
+  onBackupRestored,
+}) => {
+  const nativeBridge = getNativeMedia3Bridge();
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const [appVersion, setAppVersion] = useState<{ versionName: string; versionCode: number }>({
+    versionName: '1.0.0',
+    versionCode: 1,
+  });
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateCheck, setUpdateCheck] = useState<GitHubUpdateCheck | null>(null);
+  const [updateProgress, setUpdateProgress] = useState<GitHubUpdateProgress | null>(null);
+  const [updateError, setUpdateError] = useState<string | null>(null);
+  const [backupNotice, setBackupNotice] = useState<string | null>(null);
+
+  const [scraperStatus, setScraperStatus] = useState<{
+    scheduledIntervalMinutes: number;
+    lastRunAt: string | null;
+    sources: ScrapeSourceHealth[];
+    migrations: SchemaMigrationRecord[];
+  } | null>(null);
+  const [showSources, setShowSources] = useState(false);
+
+  useEffect(() => {
+    if (nativeBridge) {
+      nativeBridge
+        .getAppVersion()
+        .then((info) => setAppVersion({ versionName: info.versionName, versionCode: info.versionCode }))
+        .catch(() => {});
+    }
+    cinemaApi.getScraperStatus().then((st) => {
+      if (st) {
+        setScraperStatus({
+          scheduledIntervalMinutes: st.scheduledIntervalMinutes,
+          lastRunAt: st.lastRunAt,
+          sources: st.sources,
+          migrations: st.migrations,
+        });
+      }
+    });
+  }, [nativeBridge, scraping]);
+
+  useEffect(() => {
+    if (!nativeBridge) return;
+    if (!updateProgress || (updateProgress.status !== 'downloading' && updateProgress.status !== 'verifying')) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      nativeBridge
+        .getGitHubUpdateProgress()
+        .then((prog) => setUpdateProgress(prog))
+        .catch(() => {});
+    }, 350);
+    return () => window.clearInterval(timer);
+  }, [nativeBridge, updateProgress]);
+
+  const handleCheckUpdates = async () => {
+    setCheckingUpdate(true);
+    setUpdateError(null);
+    try {
+      if (nativeBridge) {
+        const res = await nativeBridge.checkGitHubUpdate();
+        setUpdateCheck(res);
+      } else {
+        const res = await cinemaApi.checkPublicGitHubRelease(appVersion.versionName);
+        setUpdateCheck(res);
+      }
+    } catch (err) {
+      setUpdateError(err instanceof Error ? err.message : 'Unable to check GitHub updates.');
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
+
+  const handleDownloadApk = async () => {
+    if (!nativeBridge || !updateCheck?.apkDownloadUrl) return;
+    setUpdateError(null);
+    try {
+      await nativeBridge.downloadGitHubUpdate({
+        apkDownloadUrl: updateCheck.apkDownloadUrl,
+        expectedSha256: updateCheck.expectedSha256 || null,
+        targetVersion: updateCheck.latestVersion,
+      });
+      setUpdateProgress({
+        status: 'downloading',
+        bytesDownloaded: 0,
+        totalBytes: updateCheck.apkSizeBytes || 0,
+        percent: 0,
+      });
+    } catch (err) {
+      setUpdateError(err instanceof Error ? err.message : 'Failed to start APK download.');
+    }
+  };
+
+  const handleInstallApk = async () => {
+    if (!nativeBridge) return;
+    setUpdateError(null);
+    try {
+      const res = await nativeBridge.installGitHubUpdate();
+      if (!res.started && res.reason === 'permission_required') {
+        setBackupNotice('Allow "Install unknown apps" for CINEMA, then tap Install Verified Update again.');
+      }
+    } catch (err) {
+      setUpdateError(err instanceof Error ? err.message : 'APK installation could not be launched.');
+    }
+  };
+
+  const handleExportBackup = () => {
+    try {
+      const payload = exportCinemaLibraryBackup();
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `cinema-library-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      setBackupNotice('Exported My List, Favorites, Watch Progress, and Playback Preferences.');
+    } catch {
+      setBackupNotice('Unable to export library backup on this device.');
+    }
+  };
+
+  const handleImportBackup = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const res = restoreCinemaLibraryBackup(text);
+      setBackupNotice(`Restored ${res.restoredItems} library records and saved preferences.`);
+      onBackupRestored();
+    } catch (err) {
+      setBackupNotice(err instanceof Error ? err.message : 'Invalid CINEMA backup JSON file.');
+    }
+  };
+
+  return (
+    <section className="mx-auto max-w-[1440px] px-4 sm:px-6 lg:px-12 pt-5 pb-10 space-y-6">
+      {/* Netflix-Inspired Profile Banner */}
+      <div className="rounded-xl border border-white/[0.08] bg-[#181818] p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="flex items-center gap-4">
+          <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-[#e50914] to-[#831010] shadow-lg">
+            <User className="h-7 w-7 text-white" aria-hidden="true" />
+          </div>
+          <div>
+            <h1 className="font-display text-xl sm:text-2xl font-bold tracking-tight text-white">
+              CINEMA Viewer
+            </h1>
+            <p className="text-xs text-[#b3b3b3] mt-0.5 tabular-nums">
+              {nativeBridge ? 'Android Native App' : 'Web & PWA'} · v{appVersion.versionName}
+              {nativeBridge ? ` (${appVersion.versionCode})` : ''} · {catalogCounts.movies} Movies · {catalogCounts.series} Series
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={onOpenMyList}
+            className="min-h-[42px] rounded-md border border-white/15 bg-white/5 px-3.5 py-2 text-xs font-medium text-white hover:bg-white/10 tabular-nums"
+          >
+            My List ({watchlistCount + favoritesCount})
+          </button>
+          <button
+            type="button"
+            onClick={onOpenDownloads}
+            className="min-h-[42px] rounded-md border border-white/15 bg-white/5 px-3.5 py-2 text-xs font-medium text-white hover:bg-white/10 tabular-nums"
+          >
+            Downloads ({downloadsCount})
+          </button>
+          <span className="text-xs text-[#b3b3b3] px-2 tabular-nums">{watchedCount} Watched</span>
+        </div>
+      </div>
+
+      {backupNotice && (
+        <div
+          role="status"
+          className="flex items-center justify-between gap-3 rounded-lg border border-white/15 bg-[#181818] px-4 py-3 text-xs text-zinc-200"
+        >
+          <span>{backupNotice}</span>
+          <button type="button" onClick={() => setBackupNotice(null)} className="text-[#b3b3b3] hover:text-white">
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+        {/* 1. GitHub Releases App Updater */}
+        <div className="rounded-xl border border-white/[0.08] bg-[#181818] p-5 space-y-4">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <Smartphone className="h-5 w-5 text-[#e50914]" aria-hidden="true" />
+              <div>
+                <h2 className="font-display text-base font-bold text-white">App Updates</h2>
+                <p className="text-xs text-[#b3b3b3]">Verified APK releases from github.com/sdxbyte/Cinema</p>
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={checkingUpdate}
+              onClick={handleCheckUpdates}
+              className="inline-flex min-h-[42px] items-center gap-1.5 rounded-md bg-white px-4 py-2 text-xs font-bold text-black hover:bg-white/90 disabled:opacity-50 whitespace-nowrap"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${checkingUpdate ? 'animate-spin' : ''}`} />
+              {checkingUpdate ? 'Checking...' : 'Check for Updates'}
+            </button>
+          </div>
+
+          {updateError && <p className="text-xs text-[#e50914]">{updateError}</p>}
+
+          {updateCheck && (
+            <div className="rounded-lg border border-white/10 bg-[#141414] p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  {updateCheck.updateAvailable ? (
+                    <span className="text-xs font-bold text-[#e50914] tabular-nums">
+                      Update Available: v{updateCheck.latestVersion}
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-400 tabular-nums">
+                      <CheckCircle2 className="h-4 w-4" />
+                      Up to date (v{updateCheck.latestVersion})
+                    </span>
+                  )}
+                </div>
+                {updateCheck.apkSizeBytes > 0 && (
+                  <span className="text-[11px] font-mono text-[#b3b3b3] tabular-nums">
+                    {formatBytesShort(updateCheck.apkSizeBytes)}
+                  </span>
+                )}
+              </div>
+
+              {updateCheck.releaseNotes && (
+                <p className="text-xs text-zinc-300 line-clamp-3 leading-relaxed whitespace-pre-line">
+                  {updateCheck.releaseNotes}
+                </p>
+              )}
+
+              {nativeBridge && updateProgress && (updateProgress.status === 'downloading' || updateProgress.status === 'verifying') && (
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-xs text-zinc-200 tabular-nums">
+                    <span>
+                      {updateProgress.status === 'verifying'
+                        ? 'Verifying SHA-256 & signing certificate...'
+                        : `Downloading APK ${updateProgress.percent}%`}
+                    </span>
+                    <span className="font-mono text-[#b3b3b3]">
+                      {formatBytesShort(updateProgress.bytesDownloaded)}
+                    </span>
+                  </div>
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/15">
+                    <div
+                      className="h-full bg-[#e50914] transition-all"
+                      style={{ width: `${Math.max(5, updateProgress.percent)}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {updateProgress?.errorMessage && (
+                <p className="text-xs text-[#e50914]">{updateProgress.errorMessage}</p>
+              )}
+
+              <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                {nativeBridge ? (
+                  updateProgress?.status === 'ready' ? (
+                    <button
+                      type="button"
+                      onClick={handleInstallApk}
+                      className="inline-flex min-h-[42px] items-center gap-1.5 rounded-md bg-emerald-500 px-4 py-2 text-xs font-bold text-black hover:bg-emerald-400"
+                    >
+                      <ShieldCheck className="h-4 w-4" />
+                      Install Verified Update
+                    </button>
+                  ) : (
+                    updateCheck.updateAvailable &&
+                    updateCheck.apkDownloadUrl && (
+                      <button
+                        type="button"
+                        disabled={updateProgress?.status === 'downloading' || updateProgress?.status === 'verifying'}
+                        onClick={handleDownloadApk}
+                        className="inline-flex min-h-[42px] items-center gap-1.5 rounded-md bg-[#e50914] px-4 py-2 text-xs font-bold text-white hover:bg-[#f40612] disabled:opacity-50"
+                      >
+                        <Download className="h-4 w-4" />
+                        Download Update APK
+                      </button>
+                    )
+                  )
+                ) : (
+                  updateCheck.apkDownloadUrl && (
+                    <a
+                      href={updateCheck.apkDownloadUrl}
+                      rel="noopener noreferrer"
+                      className="inline-flex min-h-[42px] items-center gap-1.5 rounded-md bg-[#e50914] px-4 py-2 text-xs font-bold text-white hover:bg-[#f40612]"
+                    >
+                      <Download className="h-4 w-4" />
+                      Download Android APK
+                    </a>
+                  )
+                )}
+
+                <a
+                  href={updateCheck.releaseUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex min-h-[42px] items-center gap-1.5 rounded-md border border-white/15 bg-white/5 px-3.5 py-2 text-xs font-medium text-zinc-200 hover:bg-white/10"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                  Release Notes
+                </a>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* 2. Playback & Language Preferences */}
+        <div className="rounded-xl border border-white/[0.08] bg-[#181818] p-5 space-y-4">
+          <h2 className="font-display text-base font-bold text-white">Playback & Subtitles</h2>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+            <label className="space-y-1.5 block">
+              <span className="text-xs font-medium text-[#b3b3b3]">Preferred Video Quality</span>
+              <select
+                value={preferences.preferredQuality}
+                onChange={(e) => onUpdatePreferences({ preferredQuality: e.target.value })}
+                className="w-full min-h-[42px] rounded-md border border-white/15 bg-[#141414] px-3 text-xs font-medium text-white"
+              >
+                {QUALITY_CHOICES.map((q) => (
+                  <option key={q.value} value={q.value}>
+                    {q.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="space-y-1.5 block">
+              <span className="text-xs font-medium text-[#b3b3b3]">Preferred Audio Language</span>
+              <select
+                value={preferences.audioLanguage}
+                onChange={(e) => onUpdatePreferences({ audioLanguage: e.target.value })}
+                className="w-full min-h-[42px] rounded-md border border-white/15 bg-[#141414] px-3 text-xs font-medium text-white"
+              >
+                {LANGUAGE_CHOICES.map((code) => (
+                  <option key={code} value={code}>
+                    {getLanguageLabel(code)}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="space-y-1.5 block">
+              <span className="text-xs font-medium text-[#b3b3b3]">Default Subtitles</span>
+              <select
+                value={preferences.subtitleLanguage}
+                onChange={(e) => onUpdatePreferences({ subtitleLanguage: e.target.value })}
+                className="w-full min-h-[42px] rounded-md border border-white/15 bg-[#141414] px-3 text-xs font-medium text-white"
+              >
+                {SUBTITLE_CHOICES.map((code) => (
+                  <option key={code} value={code}>
+                    {code === 'off' ? 'Off' : getLanguageLabel(code)}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="space-y-1.5 block">
+              <span className="text-xs font-medium text-[#b3b3b3]">Subtitle Size</span>
+              <select
+                value={preferences.subtitleSize}
+                onChange={(e) =>
+                  onUpdatePreferences({ subtitleSize: e.target.value as 'small' | 'medium' | 'large' })
+                }
+                className="w-full min-h-[42px] rounded-md border border-white/15 bg-[#141414] px-3 text-xs font-medium text-white"
+              >
+                <option value="small">Small</option>
+                <option value="medium">Medium</option>
+                <option value="large">Large</option>
+              </select>
+            </label>
+          </div>
+
+          <label className="flex items-center justify-between gap-3 pt-1 cursor-pointer">
+            <span className="text-xs text-zinc-200">Autoplay next episode automatically</span>
+            <input
+              type="checkbox"
+              checked={preferences.autoplayNext}
+              onChange={(e) => onUpdatePreferences({ autoplayNext: e.target.checked })}
+              className="h-4 w-4 accent-[#e50914]"
+            />
+          </label>
+        </div>
+
+        {/* 3. Automated Catalog Sync & Source Health (Non-AI) */}
+        <div className="rounded-xl border border-white/[0.08] bg-[#181818] p-5 space-y-4">
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <h2 className="font-display text-base font-bold text-white">Catalog Sync & Sources</h2>
+              <p className="text-xs text-[#b3b3b3]">
+                Automated deterministic indexing every {scraperStatus?.scheduledIntervalMinutes ? Math.round(scraperStatus.scheduledIntervalMinutes / 60) : 6}h
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={scraping}
+              onClick={onSyncCatalog}
+              className="inline-flex min-h-[42px] items-center gap-1.5 rounded-md border border-white/15 bg-white/5 px-3.5 py-2 text-xs font-semibold text-white hover:bg-white/10 disabled:opacity-50"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${scraping ? 'animate-spin' : ''}`} />
+              {scraping ? 'Syncing...' : 'Sync Catalog'}
+            </button>
+          </div>
+
+          {scraperStatus && (
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between text-xs text-[#b3b3b3] tabular-nums">
+                <span>
+                  Last sync:{' '}
+                  {scraperStatus.lastRunAt ? new Date(scraperStatus.lastRunAt).toLocaleString() : 'Automatic startup'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowSources((s) => !s)}
+                  className="text-white hover:underline font-medium"
+                >
+                  {showSources ? 'Hide sources' : `${scraperStatus.sources.length} sources`}
+                </button>
+              </div>
+
+              {showSources && (
+                <div className="divide-y divide-white/[0.06] rounded-lg border border-white/[0.08] bg-[#141414]">
+                  {scraperStatus.sources.map((src) => (
+                    <div key={src.id} className="flex items-center justify-between gap-2 px-3.5 py-2 text-xs">
+                      <span className="text-zinc-200 truncate">{src.name}</span>
+                      <span
+                        className={`font-medium shrink-0 ${
+                          src.lastStatus === 'success'
+                            ? 'text-emerald-400'
+                            : src.lastStatus === 'failed'
+                              ? 'text-[#e50914]'
+                              : 'text-zinc-400'
+                        }`}
+                      >
+                        {src.lastStatus === 'idle' ? 'Ready' : src.lastStatus}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* 4. Data Persistence & Backup */}
+        <div className="rounded-xl border border-white/[0.08] bg-[#181818] p-5 space-y-4">
+          <div className="flex items-center gap-2.5">
+            <HardDrive className="h-5 w-5 text-[#e50914]" aria-hidden="true" />
+            <div>
+              <h2 className="font-display text-base font-bold text-white">Library Backup & Recovery</h2>
+              <p className="text-xs text-[#b3b3b3]">
+                Preserve My List, Favorites, watch progress, and preferences across updates or devices.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              onClick={handleExportBackup}
+              className="inline-flex min-h-[42px] items-center gap-1.5 rounded-md border border-white/15 bg-white/5 px-4 py-2 text-xs font-semibold text-white hover:bg-white/10"
+            >
+              <Download className="h-3.5 w-3.5" />
+              Export Backup
+            </button>
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="inline-flex min-h-[42px] items-center gap-1.5 rounded-md border border-white/15 bg-white/5 px-4 py-2 text-xs font-semibold text-white hover:bg-white/10"
+            >
+              <Upload className="h-3.5 w-3.5" />
+              Restore Backup
+            </button>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="application/json,.json"
+              onChange={handleImportBackup}
+              className="hidden"
+            />
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+};

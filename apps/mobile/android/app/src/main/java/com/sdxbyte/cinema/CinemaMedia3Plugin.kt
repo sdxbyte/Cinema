@@ -16,10 +16,13 @@ import com.getcapacitor.annotation.ActivityCallback
 import com.getcapacitor.annotation.CapacitorPlugin
 import org.json.JSONArray
 import java.io.File
+import java.util.concurrent.Executors
 
 @OptIn(UnstableApi::class)
 @CapacitorPlugin(name = "CinemaMedia3")
 class CinemaMedia3Plugin : Plugin() {
+
+    private val updaterExecutor = Executors.newSingleThreadExecutor()
 
     @PluginMethod
     fun playMedia(call: PluginCall) {
@@ -98,6 +101,9 @@ class CinemaMedia3Plugin : Plugin() {
         val assetId = call.getString("assetId")
         val downloadUrl = call.getString("downloadUrl")
         val title = call.getString("title") ?: "CINEMA Title"
+        val format = call.getString("format") ?: "mp4"
+        val totalBytes = (call.getDouble("totalBytes") ?: 0.0).toLong()
+        val checksumSha256 = call.getString("checksumSha256")
         if (assetId.isNullOrBlank() || downloadUrl.isNullOrBlank()) {
             call.reject("assetId and downloadUrl are required")
             return
@@ -106,46 +112,98 @@ class CinemaMedia3Plugin : Plugin() {
             call.reject("Unsupported downloadUrl protocol or host")
             return
         }
-        val request = CinemaDownloadStore.buildRequest(assetId, downloadUrl, title)
-        DownloadService.sendAddDownload(context, CinemaDownloadService::class.java, request, false)
 
         val subsArray = call.getArray("subtitles")
         if (subsArray != null && subsArray.length() > 0) {
             CinemaDownloadStore.saveOfflineSubtitles(context, assetId, JSONArray(subsArray.toString()))
         }
+
+        if (CinemaFastDownloader.supportsProgressiveFastDownload(format, downloadUrl)) {
+            CinemaFastDownloader.enqueue(
+                context = context,
+                assetId = assetId,
+                title = title,
+                url = downloadUrl,
+                format = format,
+                hintTotalBytes = totalBytes,
+                expectedSha256 = checksumSha256
+            )
+        } else {
+            val request = CinemaDownloadStore.buildRequest(assetId, downloadUrl, title)
+            DownloadService.sendAddDownload(context, CinemaDownloadService::class.java, request, false)
+        }
+
         call.resolve(JSObject().put("queued", true))
     }
 
     @PluginMethod
     fun pauseDownload(call: PluginCall) {
         val assetId = call.getString("assetId") ?: return call.reject("assetId is required")
-        DownloadService.sendSetStopReason(context, CinemaDownloadService::class.java, assetId, 1, false)
+        val pausedFast = CinemaFastDownloader.pause(context, assetId)
+        if (!pausedFast) {
+            DownloadService.sendSetStopReason(context, CinemaDownloadService::class.java, assetId, 1, false)
+        }
         call.resolve()
     }
 
     @PluginMethod
     fun resumeDownload(call: PluginCall) {
         val assetId = call.getString("assetId") ?: return call.reject("assetId is required")
-        DownloadService.sendSetStopReason(context, CinemaDownloadService::class.java, assetId, Download.STOP_REASON_NONE, false)
+        val resumedFast = CinemaFastDownloader.resume(context, assetId)
+        if (!resumedFast) {
+            DownloadService.sendSetStopReason(context, CinemaDownloadService::class.java, assetId, Download.STOP_REASON_NONE, false)
+        }
         call.resolve()
     }
 
     @PluginMethod
     fun removeDownload(call: PluginCall) {
         val assetId = call.getString("assetId") ?: return call.reject("assetId is required")
-        DownloadService.sendRemoveDownload(context, CinemaDownloadService::class.java, assetId, false)
-        CinemaDownloadStore.deleteAssetSubtitles(context, assetId)
+        val removedFast = CinemaFastDownloader.remove(context, assetId)
+        if (!removedFast) {
+            DownloadService.sendRemoveDownload(context, CinemaDownloadService::class.java, assetId, false)
+            CinemaDownloadStore.deleteAssetSubtitles(context, assetId)
+        }
         call.resolve()
     }
 
     @PluginMethod
     fun getDownloads(call: PluginCall) {
+        val items = JSArray()
+        val seenIds = mutableSetOf<String>()
+
+        // 1. Multi-segment fast downloads stored privately in filesDir/cinema_offline_fast
+        for (fast in CinemaFastDownloader.listEntries(context)) {
+            seenIds.add(fast.assetId)
+            val pct = if (fast.totalBytes > 0L) {
+                ((fast.bytesDownloaded * 100.0) / fast.totalBytes).coerceIn(0.0, 100.0)
+            } else if (fast.status == "completed") 100.0 else 0.0
+
+            val subsJs = buildSubsJsArray(fast.assetId)
+            items.put(JSObject().apply {
+                put("assetId", fast.assetId)
+                put("title", fast.title)
+                put("status", fast.status)
+                put("bytesDownloaded", fast.bytesDownloaded)
+                put("totalBytes", fast.totalBytes)
+                put("percentDownloaded", pct)
+                put("speedBytesPerSec", fast.speedBytesPerSec)
+                put("etaSeconds", fast.etaSeconds)
+                put("supportsParallelSegments", fast.supportsRanges)
+                put("localUri", fast.localPath ?: fast.url)
+                put("cacheKey", fast.assetId)
+                fast.errorMessage?.let { put("errorMessage", it) }
+                put("subtitles", subsJs)
+            })
+        }
+
+        // 2. Adaptive HLS / DASH offline downloads managed by Media3 DownloadManager
         val manager = CinemaDownloadStore.getDownloadManager(context)
         val cursor = manager.downloadIndex.getDownloads()
-        val items = JSArray()
         cursor.use {
             while (it.moveToNext()) {
                 val dl = it.download
+                if (seenIds.contains(dl.request.id)) continue
                 val status = when (dl.state) {
                     Download.STATE_COMPLETED -> "completed"
                     Download.STATE_DOWNLOADING -> "downloading"
@@ -154,32 +212,38 @@ class CinemaMedia3Plugin : Plugin() {
                     else -> "queued"
                 }
                 val title = dl.request.data.takeIf { it.isNotEmpty() }?.toString(Charsets.UTF_8) ?: dl.request.id
-                val subsRaw = CinemaDownloadStore.readOfflineSubtitles(context, dl.request.id)
-                val subsJs = JSArray()
-                for (i in 0 until subsRaw.length()) {
-                    val s = subsRaw.optJSONObject(i) ?: continue
-                    subsJs.put(JSObject().apply {
-                        put("languageCode", s.optString("languageCode", "en"))
-                        put("label", s.optString("label", "English"))
-                        put("url", s.optString("url", ""))
-                    })
-                }
+                val subsJs = buildSubsJsArray(dl.request.id)
                 val pct = if (dl.percentDownloaded >= 0f) dl.percentDownloaded.toDouble() else 0.0
-                val obj = JSObject().apply {
+                items.put(JSObject().apply {
                     put("assetId", dl.request.id)
                     put("title", title)
                     put("status", status)
                     put("bytesDownloaded", dl.bytesDownloaded)
                     put("totalBytes", dl.contentLength)
                     put("percentDownloaded", pct)
+                    put("speedBytesPerSec", 0)
                     put("localUri", dl.request.uri.toString())
                     put("cacheKey", dl.request.customCacheKey ?: dl.request.id)
                     put("subtitles", subsJs)
-                }
-                items.put(obj)
+                })
             }
         }
+
         call.resolve(JSObject().put("items", items))
+    }
+
+    private fun buildSubsJsArray(assetId: String): JSArray {
+        val subsRaw = CinemaDownloadStore.readOfflineSubtitles(context, assetId)
+        val subsJs = JSArray()
+        for (i in 0 until subsRaw.length()) {
+            val s = subsRaw.optJSONObject(i) ?: continue
+            subsJs.put(JSObject().apply {
+                put("languageCode", s.optString("languageCode", "en"))
+                put("label", s.optString("label", "English"))
+                put("url", s.optString("url", ""))
+            })
+        }
+        return subsJs
     }
 
     @PluginMethod
@@ -189,5 +253,84 @@ class CinemaMedia3Plugin : Plugin() {
         val available = stat.availableBytes
         val used = CinemaDownloadStore.getOfflineStorageUsedBytes(context)
         call.resolve(JSObject().put("availableBytes", available).put("usedBytes", used))
+    }
+
+    // ---------------- GITHUB-BASED IN-APP UPDATER ----------------
+
+    @PluginMethod
+    fun getAppVersion(call: PluginCall) {
+        val (verName, verCode, certSha) = CinemaUpdater.getCurrentAppInfo(context)
+        call.resolve(JSObject().apply {
+            put("versionName", verName)
+            put("versionCode", verCode)
+            put("packageId", context.packageName)
+            put("signingCertSha256Prefix", certSha.take(16))
+        })
+    }
+
+    @PluginMethod
+    fun checkGitHubUpdate(call: PluginCall) {
+        updaterExecutor.execute {
+            try {
+                val res = CinemaUpdater.checkForUpdate(context)
+                call.resolve(JSObject().apply {
+                    put("currentVersionName", res.currentVersionName)
+                    put("currentVersionCode", res.currentVersionCode)
+                    put("latestVersion", res.latestVersion)
+                    put("updateAvailable", res.updateAvailable)
+                    put("releaseNotes", res.releaseNotes)
+                    put("releaseUrl", res.releaseUrl)
+                    res.apkDownloadUrl?.let { put("apkDownloadUrl", it) }
+                    put("apkSizeBytes", res.apkSizeBytes)
+                    res.expectedSha256?.let { put("expectedSha256", it) }
+                    res.publishedAt?.let { put("publishedAt", it) }
+                })
+            } catch (e: Exception) {
+                call.reject(e.message ?: "Unable to check GitHub releases")
+            }
+        }
+    }
+
+    @PluginMethod
+    fun downloadGitHubUpdate(call: PluginCall) {
+        val apkUrl = call.getString("apkDownloadUrl")
+        if (apkUrl.isNullOrBlank()) {
+            call.reject("apkDownloadUrl is required")
+            return
+        }
+        val expectedSha256 = call.getString("expectedSha256")
+        val targetVersion = call.getString("targetVersion")
+        try {
+            CinemaUpdater.startDownload(context, apkUrl, expectedSha256, targetVersion)
+            call.resolve(JSObject().put("started", true))
+        } catch (e: Exception) {
+            call.reject(e.message ?: "Unable to start update download")
+        }
+    }
+
+    @PluginMethod
+    fun getGitHubUpdateProgress(call: PluginCall) {
+        val state = CinemaUpdater.getProgress()
+        call.resolve(JSObject().apply {
+            put("status", state.status)
+            put("bytesDownloaded", state.bytesDownloaded)
+            put("totalBytes", state.totalBytes)
+            put("percent", state.percent)
+            state.errorMessage?.let { put("errorMessage", it) }
+            state.readyVersion?.let { put("readyVersion", it) }
+        })
+    }
+
+    @PluginMethod
+    fun installGitHubUpdate(call: PluginCall) {
+        try {
+            val (started, reason) = CinemaUpdater.installDownloadedApk(context)
+            call.resolve(JSObject().apply {
+                put("started", started)
+                put("reason", reason)
+            })
+        } catch (e: Exception) {
+            call.reject(e.message ?: "APK installation failed")
+        }
     }
 }

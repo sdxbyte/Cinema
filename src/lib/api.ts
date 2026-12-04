@@ -4,12 +4,15 @@ import type {
   DownloadRecord,
   MovieItem,
   RecommendationRecord,
+  SchemaMigrationRecord,
+  ScrapeSourceHealth,
   SeriesItem,
   SubtitleTrack,
   UserPreferences,
   UserProfile,
   WatchProgressRecord,
 } from '../../packages/shared/src/types.ts';
+import type { GitHubUpdateCheck } from '../../packages/playback/src/native-bridge.ts';
 import { authorizeStandalonePlayback, scrapeStandaloneCatalog } from './client-scraper.ts';
 import { matchesYearRange } from '../../services/metadata/src/language-utils.ts';
 import {
@@ -510,4 +513,76 @@ export const cinemaApi = {
       method: 'PATCH',
       body: JSON.stringify(patch),
     }),
+
+  getScraperStatus: async (): Promise<{
+    scheduledIntervalMinutes: number;
+    aiEnabled: boolean;
+    lastRunAt: string | null;
+    sources: ScrapeSourceHealth[];
+    totalMovies: number;
+    totalSeries: number;
+    migrations: SchemaMigrationRecord[];
+  } | null> => {
+    try {
+      return await apiFetch('/api/scraper/status');
+    } catch {
+      return null;
+    }
+  },
+
+  checkPublicGitHubRelease: async (currentVersion = '1.0.0'): Promise<GitHubUpdateCheck> => {
+    const resp = await fetch('https://api.github.com/repos/sdxbyte/Cinema/releases/latest', {
+      headers: { Accept: 'application/vnd.github+json' },
+    });
+    if (!resp.ok) {
+      throw new Error(`Unable to reach GitHub Releases (${resp.status}).`);
+    }
+    const data = (await resp.json()) as {
+      tag_name?: string;
+      body?: string;
+      html_url?: string;
+      published_at?: string;
+      assets?: Array<{ name?: string; browser_download_url?: string; size?: number; digest?: string }>;
+    };
+    const latestVersion = (data.tag_name || currentVersion).trim().replace(/^v/, '');
+    const apkAsset = data.assets?.find(
+      (a) =>
+        a.name?.toLowerCase().endsWith('.apk') &&
+        typeof a.browser_download_url === 'string' &&
+        a.browser_download_url.startsWith('https://github.com/'),
+    );
+    const digest = apkAsset?.digest?.startsWith('sha256:') ? apkAsset.digest.slice(7) : undefined;
+    return {
+      currentVersionName: currentVersion,
+      currentVersionCode: 1,
+      latestVersion,
+      updateAvailable: compareSemverVersions(latestVersion, currentVersion) > 0,
+      releaseNotes: (data.body || '').slice(0, 1600),
+      releaseUrl: data.html_url || 'https://github.com/sdxbyte/Cinema/releases/latest',
+      apkDownloadUrl: apkAsset?.browser_download_url,
+      apkSizeBytes: apkAsset?.size || 0,
+      expectedSha256: digest,
+      publishedAt: data.published_at,
+    };
+  },
 };
+
+export function compareSemverVersions(a: string, b: string): number {
+  const pa = a
+    .trim()
+    .replace(/^v/i, '')
+    .split('.')
+    .map((part) => Number.parseInt(part.replace(/\D.*$/, ''), 10) || 0);
+  const pb = b
+    .trim()
+    .replace(/^v/i, '')
+    .split('.')
+    .map((part) => Number.parseInt(part.replace(/\D.*$/, ''), 10) || 0);
+  const len = Math.max(pa.length, pb.length);
+  for (let i = 0; i < len; i += 1) {
+    const va = pa[i] ?? 0;
+    const vb = pb[i] ?? 0;
+    if (va !== vb) return va > vb ? 1 : -1;
+  }
+  return 0;
+}

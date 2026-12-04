@@ -36,6 +36,8 @@ import type {
   MovieItem,
   PlatformType,
   RecommendationRecord,
+  SchemaMigrationRecord,
+  ScrapeSourceHealth,
   SeasonItem,
   SeriesItem,
   SourceAdapterConfig,
@@ -70,8 +72,10 @@ interface ProfileRow {
 
 export class CinemaDatabase {
   private readonly db: DatabaseSync;
+  private readonly dbPath: string;
 
   constructor(dbPath = path.resolve(process.cwd(), 'data/cinema.sqlite')) {
+    this.dbPath = dbPath;
     if (dbPath !== ':memory:') {
       fs.mkdirSync(path.dirname(dbPath), { recursive: true });
     }
@@ -79,6 +83,7 @@ export class CinemaDatabase {
     this.db.exec('PRAGMA foreign_keys = ON;');
     this.db.exec('PRAGMA journal_mode = WAL;');
     this.initSchema();
+    this.runSchemaMigrations();
     this.seedFixturesIfEmpty();
     this.ensurePermanentAdmin();
     this.backfillDualAudioAssets();
@@ -359,6 +364,12 @@ export class CinemaDatabase {
         value TEXT NOT NULL
       );
 
+      CREATE TABLE IF NOT EXISTS schema_migrations (
+        version INTEGER PRIMARY KEY,
+        name TEXT NOT NULL,
+        applied_at TEXT NOT NULL
+      );
+
       CREATE INDEX IF NOT EXISTS idx_watch_progress_user ON watch_progress(user_id, last_playback_at DESC);
       CREATE INDEX IF NOT EXISTS idx_media_sources_content ON media_sources(content_type, content_id);
       CREATE INDEX IF NOT EXISTS idx_media_sources_extref ON media_sources(external_ref);
@@ -366,6 +377,142 @@ export class CinemaDatabase {
       CREATE INDEX IF NOT EXISTS idx_downloads_user ON downloads(user_id, status);
       CREATE INDEX IF NOT EXISTS idx_recommendations_code ON recommendations(share_code);
     `);
+  }
+
+  createDatabaseBackup(tag = 'manual'): { backupPath: string | null; sizeBytes: number } {
+    if (this.dbPath === ':memory:' || !fs.existsSync(this.dbPath)) {
+      return { backupPath: null, sizeBytes: 0 };
+    }
+    try {
+      const dir = path.dirname(this.dbPath);
+      const base = path.basename(this.dbPath);
+      const safeTag = tag.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 32);
+      const backupPath = path.join(dir, `${base}.bak-${safeTag}-${Date.now()}`);
+      try {
+        this.db.exec('PRAGMA wal_checkpoint(PASSIVE);');
+      } catch {
+        // Ignore checkpoint failures on read-only handles
+      }
+      fs.copyFileSync(this.dbPath, backupPath);
+      const sizeBytes = fs.statSync(backupPath).size;
+
+      // Retain only 3 most recent backups to keep storage clean
+      const backups = fs
+        .readdirSync(dir)
+        .filter((f) => f.startsWith(`${base}.bak-`))
+        .map((f) => ({ name: f, full: path.join(dir, f), mtime: fs.statSync(path.join(dir, f)).mtimeMs }))
+        .sort((a, b) => b.mtime - a.mtime);
+      for (const old of backups.slice(3)) {
+        fs.rmSync(old.full, { force: true });
+      }
+      return { backupPath, sizeBytes };
+    } catch {
+      return { backupPath: null, sizeBytes: 0 };
+    }
+  }
+
+  private runSchemaMigrations(): void {
+    const appliedRows = this.db
+      .prepare('SELECT version FROM schema_migrations')
+      .all() as Array<{ version: number }>;
+    const applied = new Set(appliedRows.map((r) => Number(r.version)));
+
+    const migrations: Array<{ version: number; name: string; up: () => void }> = [
+      {
+        version: 1,
+        name: 'baseline_core_schema',
+        up: () => {
+          // Baseline schema already created cleanly via initSchema()
+        },
+      },
+      {
+        version: 2,
+        name: 'scrape_sources_and_runs',
+        up: () => {
+          this.db.exec(`
+            CREATE TABLE IF NOT EXISTS scrape_sources (
+              id TEXT PRIMARY KEY,
+              name TEXT NOT NULL,
+              enabled INTEGER NOT NULL DEFAULT 1,
+              interval_minutes INTEGER NOT NULL DEFAULT 360,
+              last_run_at TEXT,
+              last_status TEXT NOT NULL DEFAULT 'idle' CHECK (last_status IN ('idle', 'success', 'degraded', 'failed')),
+              last_error TEXT,
+              items_added INTEGER NOT NULL DEFAULT 0,
+              total_runs INTEGER NOT NULL DEFAULT 0,
+              updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS scrape_runs (
+              id TEXT PRIMARY KEY,
+              started_at TEXT NOT NULL,
+              finished_at TEXT,
+              trigger_type TEXT NOT NULL CHECK (trigger_type IN ('scheduled', 'manual', 'search')),
+              added_movies INTEGER NOT NULL DEFAULT 0,
+              added_series INTEGER NOT NULL DEFAULT 0,
+              sources_checked_json TEXT NOT NULL DEFAULT '[]',
+              status TEXT NOT NULL CHECK (status IN ('success', 'partial', 'failed')),
+              error_message TEXT
+            );
+          `);
+          const now = new Date().toISOString();
+          const defaultSources = [
+            'Internet Archive',
+            'Internet Archive TV',
+            'WikiFlix',
+            'GitHub Public Domain Index',
+            'Cinemata',
+            'RetroFlix',
+            'FMHY Archives',
+            'Agent-Reach Exa',
+            'Agent-Reach Jina',
+            'Scrapling Spider',
+          ];
+          const insertSource = this.db.prepare(`
+            INSERT OR IGNORE INTO scrape_sources (id, name, enabled, interval_minutes, last_run_at, last_status, items_added, total_runs, updated_at)
+            VALUES (?, ?, 1, 360, NULL, 'idle', 0, 0, ?)
+          `);
+          for (const name of defaultSources) {
+            const id = name.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+            insertSource.run(id, name, now);
+          }
+        },
+      },
+      {
+        version: 3,
+        name: 'catalog_and_download_indexes',
+        up: () => {
+          this.db.exec(`
+            CREATE INDEX IF NOT EXISTS idx_downloads_content ON downloads(content_type, content_id);
+            CREATE INDEX IF NOT EXISTS idx_movies_created ON movies(created_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_series_created ON series(created_at DESC);
+          `);
+        },
+      },
+    ];
+
+    const pending = migrations.filter((m) => !applied.has(m.version));
+    if (pending.length === 0) return;
+
+    // Pre-migration safeguard snapshot whenever upgrading an existing non-empty DB
+    if (applied.size > 0) {
+      this.createDatabaseBackup(`v${Math.max(...Array.from(applied))}`);
+    }
+
+    const insertMig = this.db.prepare(
+      'INSERT OR REPLACE INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)',
+    );
+    for (const mig of pending) {
+      this.db.exec('BEGIN IMMEDIATE');
+      try {
+        mig.up();
+        insertMig.run(mig.version, mig.name, new Date().toISOString());
+        this.db.exec('COMMIT');
+      } catch (err) {
+        this.db.exec('ROLLBACK');
+        throw err;
+      }
+    }
   }
 
   private seedFixturesIfEmpty(): void {
@@ -2611,6 +2758,110 @@ export class CinemaDatabase {
       metadata: JSON.parse(String(r.metadata_json || '{}')) as Record<string, unknown>,
       createdAt: String(r.created_at),
     }));
+  }
+
+  listSchemaMigrations(): SchemaMigrationRecord[] {
+    const rows = this.db
+      .prepare('SELECT version, name, applied_at FROM schema_migrations ORDER BY version ASC')
+      .all() as Array<{ version: number; name: string; applied_at: string }>;
+    return rows.map((r) => ({
+      version: Number(r.version),
+      name: String(r.name),
+      appliedAt: String(r.applied_at),
+    }));
+  }
+
+  listScrapeSources(): ScrapeSourceHealth[] {
+    const rows = this.db
+      .prepare('SELECT * FROM scrape_sources ORDER BY name ASC')
+      .all() as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: String(r.id),
+      name: String(r.name),
+      enabled: Boolean(r.enabled),
+      intervalMinutes: Number(r.interval_minutes),
+      lastRunAt: r.last_run_at ? String(r.last_run_at) : null,
+      lastStatus: (r.last_status as ScrapeSourceHealth['lastStatus']) || 'idle',
+      lastError: r.last_error ? String(r.last_error) : null,
+      itemsAdded: Number(r.items_added || 0),
+      totalRuns: Number(r.total_runs || 0),
+    }));
+  }
+
+  recordScrapeRun(entry: {
+    triggerType: 'scheduled' | 'manual' | 'search';
+    addedMovies: number;
+    addedSeries: number;
+    sourcesChecked: string[];
+    sourceDetails?: Array<{ name: string; status: 'success' | 'degraded' | 'failed'; count: number; error?: string }>;
+    errorMessage?: string | null;
+  }): void {
+    const now = new Date().toISOString();
+    const runStatus = entry.errorMessage
+      ? 'failed'
+      : entry.sourcesChecked.length > 0
+        ? 'success'
+        : 'partial';
+
+    this.db
+      .prepare(
+        `INSERT INTO scrape_runs (id, started_at, finished_at, trigger_type, added_movies, added_series, sources_checked_json, status, error_message)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        crypto.randomUUID(),
+        now,
+        now,
+        entry.triggerType,
+        entry.addedMovies,
+        entry.addedSeries,
+        JSON.stringify(entry.sourcesChecked),
+        runStatus,
+        entry.errorMessage ?? null,
+      );
+
+    const details =
+      entry.sourceDetails && entry.sourceDetails.length > 0
+        ? entry.sourceDetails
+        : entry.sourcesChecked.map((name) => ({
+            name,
+            status: 'success' as const,
+            count: Math.max(0, entry.addedMovies + entry.addedSeries),
+            error: undefined,
+          }));
+
+    const upsertSource = this.db.prepare(`
+      INSERT INTO scrape_sources (id, name, enabled, interval_minutes, last_run_at, last_status, last_error, items_added, total_runs, updated_at)
+      VALUES (?, ?, 1, 360, ?, ?, ?, ?, 1, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        last_run_at = excluded.last_run_at,
+        last_status = excluded.last_status,
+        last_error = excluded.last_error,
+        items_added = scrape_sources.items_added + excluded.items_added,
+        total_runs = scrape_sources.total_runs + 1,
+        updated_at = excluded.updated_at
+    `);
+
+    for (const d of details) {
+      const id = d.name.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+      upsertSource.run(id, d.name, now, d.status, d.error ?? null, d.count, now);
+    }
+  }
+
+  getScraperStatus() {
+    const sources = this.listScrapeSources();
+    const lastRunRow = this.db
+      .prepare('SELECT finished_at FROM scrape_runs ORDER BY finished_at DESC LIMIT 1')
+      .get() as { finished_at: string | null } | undefined;
+    const totalMovies = (this.db.prepare('SELECT COUNT(*) as c FROM movies').get() as { c: number }).c;
+    const totalSeries = (this.db.prepare('SELECT COUNT(*) as c FROM series').get() as { c: number }).c;
+    return {
+      lastRunAt: lastRunRow?.finished_at ? String(lastRunRow.finished_at) : null,
+      sources,
+      totalMovies,
+      totalSeries,
+      migrations: this.listSchemaMigrations(),
+    };
   }
 
   // ---------------- MAPPERS ----------------

@@ -273,3 +273,22 @@ export interface RecommendationRecord {
   shareCode: string;
   createdAt: string;
 }
+
+export interface ScrapeSourceHealth {
+  id: string;
+  name: string;
+  enabled: boolean;
+  intervalMinutes: number;
+  lastRunAt: string | null;
+  lastStatus: 'idle' | 'success' | 'degraded' | 'failed';
+  lastError: string | null;
+  itemsAdded: number;
+  totalRuns: number;
+}
+
+export interface SchemaMigrationRecord {
+  version: number;
+  name: string;
+  appliedAt: string;
+}
+

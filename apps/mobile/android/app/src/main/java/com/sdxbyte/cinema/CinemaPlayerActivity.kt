@@ -315,7 +315,7 @@ class CinemaPlayerActivity : AppCompatActivity() {
         val builder = MediaItem.Builder()
             .setUri(Uri.parse(streamUrl))
             .setMimeType(mimeType)
-        if (currentCacheKey.isNotBlank()) {
+        if (currentCacheKey.isNotBlank() && !streamUrl.startsWith("file://")) {
             builder.setCustomCacheKey(currentCacheKey)
         }
 

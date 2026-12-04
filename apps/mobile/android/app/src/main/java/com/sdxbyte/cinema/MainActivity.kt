@@ -2,6 +2,7 @@ package com.sdxbyte.cinema
 
 import android.graphics.Color
 import android.os.Bundle
+import android.view.View
 import android.webkit.JavascriptInterface
 import androidx.activity.OnBackPressedCallback
 import androidx.core.view.WindowCompat
@@ -31,7 +32,15 @@ class MainActivity : BridgeActivity() {
         controller.isAppearanceLightStatusBars = false
         controller.isAppearanceLightNavigationBars = false
 
-        bridge?.webView?.addJavascriptInterface(CinemaBackBridge(), "CinemaBackBridge")
+        CinemaDownloadStore.ensureSilentNotificationChannel(this)
+
+        bridge?.webView?.apply {
+            setBackgroundColor(Color.parseColor("#141414"))
+            overScrollMode = View.OVER_SCROLL_NEVER
+            settings.domStorageEnabled = true
+            settings.databaseEnabled = true
+            addJavascriptInterface(CinemaBackBridge(), "CinemaBackBridge")
+        }
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
@@ -50,5 +59,15 @@ class MainActivity : BridgeActivity() {
                 }
             }
         })
+    }
+
+    override fun onPause() {
+        bridge?.webView?.post {
+            bridge?.webView?.evaluateJavascript(
+                "window.dispatchEvent(new CustomEvent('cinema:app-pause'));",
+                null
+            )
+        }
+        super.onPause()
     }
 }

@@ -188,9 +188,10 @@ export async function listOfflineDownloads(): Promise<OfflineDownloadEntry[]> {
           status: item.status,
           bytesDownloaded: downloaded,
           totalBytes: total,
-          speedBytesPerSec: 0,
-          etaSeconds: null,
-          errorMessage: item.status === 'failed' ? 'Download interrupted. Tap Retry to resume.' : null,
+          speedBytesPerSec: item.speedBytesPerSec ?? 0,
+          etaSeconds: typeof item.etaSeconds === 'number' && item.etaSeconds > 0 ? item.etaSeconds : null,
+          errorMessage:
+            item.errorMessage || (item.status === 'failed' ? 'Download interrupted. Tap Retry to resume.' : null),
           checksumSha256: null,
           audioTracks: existing?.audioTracks,
           seriesId: existing?.seriesId,

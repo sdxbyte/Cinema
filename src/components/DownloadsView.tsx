@@ -239,6 +239,9 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
                 {item.speedBytesPerSec > 0 && (
                   <span className="text-[11px] font-mono text-zinc-400 tabular-nums shrink-0">
                     {formatBytes(item.speedBytesPerSec)}/s
+                    {item.etaSeconds && item.etaSeconds > 0
+                      ? ` · ${item.etaSeconds >= 60 ? `${Math.ceil(item.etaSeconds / 60)}m` : `${item.etaSeconds}s`}`
+                      : ''}
                   </span>
                 )}
               </div>

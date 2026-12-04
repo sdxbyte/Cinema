@@ -22,6 +22,9 @@ All authenticated routes require `Authorization: Bearer <token>` and verify `pro
 - `POST /api/watchlist/toggle` & `POST /api/favorites/toggle` — Per-user saved states.
 - `GET /api/downloads`, `POST /api/downloads/records`, `DELETE /api/downloads/:id` — Per-device download status tracking.
 - `PATCH /api/preferences` — Playback quality, autoplay next, subtitle language/size, audio language.
+- `POST /api/catalog/scrape` — Triggers non-AI multi-source public-domain discovery and persists newly discovered playable titles + HD artwork.
+- `GET /api/scraper/status` — Returns scheduler interval (`360` minutes), `aiEnabled: false`, last run timestamp, per-source health telemetry, catalog counts, and applied SQLite `schema_migrations`.
+- `GET /api/system/info` — Returns current backend service version, database migration history, and catalog totals.
 
 ## Administrator (`/api/admin/*`, `role = 'admin'`)
 - `GET /api/admin/overview` — Real database stats, users, invitations, adapters, audit logs, movies, series.

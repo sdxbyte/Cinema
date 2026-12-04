@@ -30,8 +30,14 @@ import {
   isLowQualityThumbnailUrl,
   upgradeArtworkUrl,
 } from '../../services/metadata/src/hd-artwork.ts';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { findActiveCues, parseVttCues } from '../../src/lib/subtitle-cues.ts';
-import type { MediaSource, SourceAdapterConfig } from '../../packages/shared/src/types.ts';
+import { computeDeterministicRecommendations } from '../../src/lib/recommendations.ts';
+import { compareSemverVersions } from '../../src/lib/api.ts';
+import { CinemaDatabase } from '../../packages/database/src/sqlite-store.ts';
+import type { MediaSource, MovieItem, SourceAdapterConfig } from '../../packages/shared/src/types.ts';
 
 describe('Auth & Media Cryptography', () => {
   it('hashes and verifies passwords with scrypt', async () => {
@@ -406,5 +412,117 @@ describe('HD Artwork Resolver & Quality Guards', () => {
     expect(selected.selected?.asset.id).toBe('as-mp4');
     const allAssets = listAuthorizedAssets(sources, adapters, 'stream');
     expect(allAssets.map((a) => a.asset.format)).toEqual(['mkv', 'mp4']);
+  });
+});
+
+describe('Deterministic Recommendations, SQLite Migrations & Semver Updater Helpers', () => {
+  it('ranks deterministic recommendations without AI and excludes completed or watchlisted titles', () => {
+    const baseAvailability = {
+      playable: true,
+      downloadable: true,
+      licenseType: 'public_domain' as const,
+      attributionText: null,
+      formats: ['mp4' as const],
+      qualities: ['1080p'],
+      maxFileSizeBytes: 1000,
+    };
+    const makeMovie = (id: string, title: string, genres: string[], language: string, releaseYear: number, rating: number): MovieItem => ({
+      id,
+      tmdbId: null,
+      title,
+      originalTitle: null,
+      overview: `${title} overview`,
+      releaseYear,
+      runtimeMinutes: 110,
+      language,
+      posterUrl: 'https://cdn.example.org/poster.jpg',
+      backdropUrl: null,
+      rating,
+      cast: [],
+      genres,
+      categories: [],
+      isPublished: true,
+      isFeatured: false,
+      isTestFixture: false,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      availability: baseAvailability,
+      subtitleLanguages: ['en'],
+    });
+
+    const mWatchlisted = makeMovie('m-watch', 'Liked Noir', ['Noir', 'Thriller'], 'en', 1955, 8.2);
+    const mCompleted = makeMovie('m-done', 'Finished Noir', ['Noir'], 'en', 1958, 8.0);
+    const mMatch = makeMovie('m-match', 'Shadow Thriller', ['Thriller', 'Noir'], 'hi', 2023, 8.1);
+    const mOther = makeMovie('m-other', 'Light Comedy', ['Comedy'], 'fr', 2010, 7.0);
+
+    const recs = computeDeterministicRecommendations({
+      movies: [mWatchlisted, mCompleted, mMatch, mOther],
+      series: [],
+      progress: [
+        {
+          id: 'p1',
+          userId: 'u1',
+          contentType: 'movie',
+          contentId: 'm-done',
+          positionSeconds: 100,
+          durationSeconds: 100,
+          completed: true,
+          lastPlaybackAt: '2026-11-28T10:00:00.000Z',
+          lastSyncedAt: '2026-11-28T10:00:00.000Z',
+        },
+      ],
+      watchlistKeys: new Set(['movie:m-watch']),
+      favoriteKeys: new Set(['movie:m-watch']),
+      preferredAudioLanguage: 'hi',
+    });
+
+    expect(recs.map((r) => r.item.id)).toEqual(['m-match', 'm-other']);
+    expect(recs[0].reason).toMatch(/Matches/i);
+  });
+
+  it('tracks schema migrations, creates pre-upgrade SQLite backups, and records scrape telemetry', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cinema-db-test-'));
+    const dbFile = path.join(tmpDir, 'cinema.sqlite');
+    let db: CinemaDatabase | null = null;
+    try {
+      db = new CinemaDatabase(dbFile);
+      const migrations = db.listSchemaMigrations();
+      expect(migrations.map((m) => m.version)).toEqual([1, 2, 3]);
+
+      const backup = db.createDatabaseBackup('test-pre-upgrade');
+      expect(backup.backupPath).toBeTruthy();
+      expect(backup.sizeBytes).toBeGreaterThan(0);
+      expect(fs.existsSync(backup.backupPath!)).toBe(true);
+
+      db.recordScrapeRun({
+        triggerType: 'scheduled',
+        addedMovies: 3,
+        addedSeries: 1,
+        sourcesChecked: ['Internet Archive', 'WikiFlix'],
+        sourceDetails: [
+          { name: 'Internet Archive', status: 'success', count: 3 },
+          { name: 'WikiFlix', status: 'degraded', count: 1, error: 'Rate limit' },
+        ],
+      });
+
+      const status = db.getScraperStatus();
+      expect(status.lastRunAt).toBeTruthy();
+      expect(status.migrations).toHaveLength(3);
+      const ia = status.sources.find((s) => s.name === 'Internet Archive');
+      const wiki = status.sources.find((s) => s.name === 'WikiFlix');
+      expect(ia?.lastStatus).toBe('success');
+      expect(ia?.itemsAdded).toBe(3);
+      expect(wiki?.lastStatus).toBe('degraded');
+      expect(wiki?.lastError).toBe('Rate limit');
+    } finally {
+      db?.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('compares semantic version tags accurately for GitHub update checks', () => {
+    expect(compareSemverVersions('v1.0.28', '1.0.27')).toBe(1);
+    expect(compareSemverVersions('1.1.0', '1.0.99')).toBe(1);
+    expect(compareSemverVersions('1.0.28', 'v1.0.28')).toBe(0);
+    expect(compareSemverVersions('1.0.5', '1.0.12')).toBe(-1);
   });
 });

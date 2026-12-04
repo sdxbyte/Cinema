@@ -6,13 +6,13 @@ import {
   ChevronDown,
   Clapperboard,
   Download,
-  Film,
   Heart,
   Home,
   RefreshCw,
   Search,
   Share2,
   Tv,
+  User,
   X,
 } from 'lucide-react';
 import { calculateProgressMetrics } from '../packages/playback/src/sync.ts';
@@ -36,6 +36,7 @@ import { DownloadsView } from './components/DownloadsView.tsx';
 import { HeroBillboard } from './components/HeroBillboard.tsx';
 import { MediaPosterCard } from './components/MediaPosterCard.tsx';
 import { OfflineIndicator } from './components/OfflineIndicator.tsx';
+import { ProfileView } from './components/ProfileView.tsx';
 import { PWAInstallButton } from './components/PWAInstallButton.tsx';
 import { SearchView } from './components/SearchView.tsx';
 import { type PlayerSessionInput, VideoPlayerModal } from './components/VideoPlayerModal.tsx';
@@ -51,9 +52,10 @@ import {
   saveNativeDownloadMetadata,
   startOfflineDownload,
 } from './lib/offline-downloads.ts';
+import { computeDeterministicRecommendations } from './lib/recommendations.ts';
 import { useOnlineStatus } from './lib/useOnlineStatus.ts';
 
-type MainTab = 'home' | 'series' | 'movies' | 'mylist' | 'search' | 'downloads';
+type MainTab = 'home' | 'series' | 'movies' | 'mylist' | 'search' | 'downloads' | 'profile';
 
 const DEFAULT_PREFS: UserPreferences = {
   userId: '',
@@ -107,10 +109,29 @@ function readSavedAudioLang(): string {
   }
 }
 
+function readSavedPreferredQuality(): string {
+  try {
+    return window.localStorage.getItem('cinema_preferred_quality_v1') || 'auto';
+  } catch {
+    return 'auto';
+  }
+}
+
+function readSavedAutoplayNext(): boolean {
+  try {
+    const raw = window.localStorage.getItem('cinema_autoplay_next_v1');
+    return raw === null ? true : raw !== 'false';
+  } catch {
+    return true;
+  }
+}
+
 export default function App() {
   const isOnline = useOnlineStatus();
   const [preferences, setPreferences] = useState<UserPreferences>(() => ({
     ...DEFAULT_PREFS,
+    preferredQuality: typeof window !== 'undefined' ? readSavedPreferredQuality() : 'auto',
+    autoplayNext: typeof window !== 'undefined' ? readSavedAutoplayNext() : true,
     subtitleLanguage: typeof window !== 'undefined' ? readSavedSubtitleLang() : 'en',
     subtitleSize: typeof window !== 'undefined' ? readSavedSubtitleSize() : 'medium',
     audioLanguage: typeof window !== 'undefined' ? readSavedAudioLang() : 'en',
@@ -207,10 +228,15 @@ export default function App() {
       backHandlerRef.current();
       setBackSyncTick((t) => t + 1);
     };
+    const onAppPause = () => {
+      cinemaApi.flushOfflineProgress().catch(() => {});
+    };
     window.addEventListener('cinema:native-back', onNativeBack);
+    window.addEventListener('cinema:app-pause', onAppPause);
     window.addEventListener('popstate', onPopState);
     return () => {
       window.removeEventListener('cinema:native-back', onNativeBack);
+      window.removeEventListener('cinema:app-pause', onAppPause);
       window.removeEventListener('popstate', onPopState);
     };
   }, []);
@@ -752,6 +778,7 @@ export default function App() {
           format: dlFormat,
           quality: dlQuality,
           totalBytes: dlTotalBytes,
+          checksumSha256: auth.checksumSha256,
           subtitles: absoluteSubtitles,
         });
         await saveNativeDownloadMetadata({
@@ -980,6 +1007,28 @@ export default function App() {
     [allMixedItems],
   );
 
+  const recentlyAddedItems = useMemo(
+    () =>
+      [...allMixedItems]
+        .sort((a, b) => Date.parse(b.item.createdAt) - Date.parse(a.item.createdAt) || b.year - a.year)
+        .slice(0, 24),
+    [allMixedItems],
+  );
+
+  const personalizedItems = useMemo(
+    () =>
+      computeDeterministicRecommendations({
+        movies: filteredMovies,
+        series: filteredSeries,
+        progress: feed?.recentlyWatched || [],
+        watchlistKeys,
+        favoriteKeys,
+        preferredAudioLanguage: preferences.audioLanguage,
+        limit: 18,
+      }),
+    [filteredMovies, filteredSeries, feed?.recentlyWatched, watchlistKeys, favoriteKeys, preferences.audioLanguage],
+  );
+
   const watchlistMovies = useMemo(
     () => movies.filter((m) => watchlistKeys.has(`movie:${m.id}`)),
     [movies, watchlistKeys],
@@ -1105,15 +1154,32 @@ export default function App() {
     { id: 'movies', label: 'Movies' },
     { id: 'mylist', label: 'My List' },
     { id: 'downloads', label: 'Downloads' },
+    { id: 'profile', label: 'Profile' },
   ];
 
   const mobileNavItems: Array<{ id: MainTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
     { id: 'home', label: 'Home', icon: Home },
-    { id: 'series', label: 'Series', icon: Tv },
-    { id: 'movies', label: 'Movies', icon: Film },
+    { id: 'search', label: 'Search', icon: Search },
     { id: 'mylist', label: 'My List', icon: Bookmark },
     { id: 'downloads', label: 'Downloads', icon: Download },
+    { id: 'profile', label: 'Profile', icon: User },
   ];
+
+  const handleUpdatePreferences = useCallback((patch: Partial<Omit<UserPreferences, 'userId'>>) => {
+    setPreferences((prev) => {
+      const next = { ...prev, ...patch };
+      try {
+        window.localStorage.setItem('cinema_preferred_quality_v1', next.preferredQuality);
+        window.localStorage.setItem('cinema_autoplay_next_v1', String(next.autoplayNext));
+        window.localStorage.setItem('cinema_subtitle_lang_v1', next.subtitleLanguage);
+        window.localStorage.setItem('cinema_subtitle_size_v1', next.subtitleSize);
+        window.localStorage.setItem('cinema_audio_lang_v1', next.audioLanguage);
+      } catch {
+        // Ignore storage error
+      }
+      return next;
+    });
+  }, []);
 
   return (
     <div className="min-h-screen bg-[#141414] text-white pb-20 md:pb-14">
@@ -1157,7 +1223,9 @@ export default function App() {
                       ? 'My List'
                       : activeTab === 'search'
                         ? 'Search'
-                        : 'Downloads'}
+                        : activeTab === 'profile'
+                          ? 'Profile'
+                          : 'Downloads'}
               </span>
             )}
           </div>
@@ -1395,6 +1463,18 @@ export default function App() {
                 {topTenItems.length > 0 && (
                   <CarouselRow title="Top 10 in CINEMA Today" cardSize="ranked">
                     {topTenItems.map((entry, idx) => renderMixedCard(entry, idx + 1))}
+                  </CarouselRow>
+                )}
+
+                {personalizedItems.length > 0 && (
+                  <CarouselRow title="Recommended for You">
+                    {personalizedItems.map((entry) => renderMixedCard(entry))}
+                  </CarouselRow>
+                )}
+
+                {recentlyAddedItems.length > 0 && (
+                  <CarouselRow title="Recently Added">
+                    {recentlyAddedItems.map((entry) => renderMixedCard(entry))}
                   </CarouselRow>
                 )}
 
@@ -1797,6 +1877,35 @@ export default function App() {
               onPlayOffline={(entry) =>
                 handlePlayOffline(entry.assetId, entry.contentType, entry.contentId, entry.title)
               }
+            />
+          </div>
+        )}
+
+        {activeTab === 'profile' && (
+          <div key="profile" className="cinema-view-enter">
+            <ProfileView
+              preferences={preferences}
+              watchlistCount={watchlistMovies.length + watchlistSeries.length}
+              favoritesCount={favoriteMovies.length + favoriteSeries.length}
+              downloadsCount={offlineEntries.filter((d) => d.status === 'completed').length}
+              watchedCount={(feed?.recentlyWatched || []).length}
+              catalogCounts={{ movies: movies.length, series: series.length }}
+              scraping={scraping}
+              onUpdatePreferences={handleUpdatePreferences}
+              onSyncCatalog={handleScrapeRefresh}
+              onOpenDownloads={() => setActiveTab('downloads')}
+              onOpenMyList={() => setActiveTab('mylist')}
+              onBackupRestored={() => {
+                setPreferences((prev) => ({
+                  ...prev,
+                  preferredQuality: readSavedPreferredQuality(),
+                  autoplayNext: readSavedAutoplayNext(),
+                  subtitleLanguage: readSavedSubtitleLang(),
+                  subtitleSize: readSavedSubtitleSize(),
+                  audioLanguage: readSavedAudioLang(),
+                }));
+                loadFeed();
+              }}
             />
           </div>
         )}

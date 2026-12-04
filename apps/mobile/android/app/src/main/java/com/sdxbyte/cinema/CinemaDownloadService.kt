@@ -1,11 +1,15 @@
 package com.sdxbyte.cinema
 
 import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.content.Context
 import android.net.Uri
+import android.os.Build
 import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.cache.Cache
 import androidx.media3.datasource.cache.CacheDataSource
@@ -32,6 +36,11 @@ class CinemaDownloadService : DownloadService(
     R.string.download_channel_name,
     0
 ) {
+    override fun onCreate() {
+        CinemaDownloadStore.ensureSilentNotificationChannel(this)
+        super.onCreate()
+    }
+
     override fun getDownloadManager(): DownloadManager {
         return CinemaDownloadStore.getDownloadManager(this)
     }
@@ -74,6 +83,24 @@ object CinemaDownloadStore {
     private fun safeId(raw: String): String =
         raw.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(80).ifBlank { "asset" }
 
+    fun ensureSilentNotificationChannel(context: Context) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            if (nm.getNotificationChannel(CinemaDownloadService.CHANNEL_ID) == null) {
+                val ch = NotificationChannel(
+                    CinemaDownloadService.CHANNEL_ID,
+                    context.getString(R.string.download_channel_name),
+                    NotificationManager.IMPORTANCE_LOW
+                ).apply {
+                    setShowBadge(false)
+                    enableVibration(false)
+                    setSound(null, null)
+                }
+                nm.createNotificationChannel(ch)
+            }
+        }
+    }
+
     fun getOfflineMediaDir(context: Context): File {
         val dir = File(context.filesDir, "cinema_offline_media")
         if (!dir.exists()) dir.mkdirs()
@@ -92,8 +119,9 @@ object CinemaDownloadStore {
 
     fun getOfflineStorageUsedBytes(context: Context): Long {
         val mediaBytes = getOfflineMediaDir(context).walkTopDown().filter { it.isFile }.sumOf { it.length() }
+        val fastBytes = CinemaFastDownloader.getUsedBytes(context)
         val subsBytes = getOfflineSubsRoot(context).walkTopDown().filter { it.isFile }.sumOf { it.length() }
-        return mediaBytes + subsBytes
+        return mediaBytes + fastBytes + subsBytes
     }
 
     fun getDownloadCache(context: Context): Cache {
@@ -110,9 +138,11 @@ object CinemaDownloadStore {
     }
 
     fun getCacheDataSourceFactory(context: Context): CacheDataSource.Factory {
-        val upstream = DefaultHttpDataSource.Factory()
+        val httpFactory = DefaultHttpDataSource.Factory()
             .setUserAgent("CINEMA/1.0")
             .setAllowCrossProtocolRedirects(true)
+        // Wrap HTTP factory in DefaultDataSource so both local file:// downloads and remote HTTPS URLs play cleanly
+        val upstream = DefaultDataSource.Factory(context.applicationContext, httpFactory)
         return CacheDataSource.Factory()
             .setCache(getDownloadCache(context))
             .setUpstreamDataSourceFactory(upstream)

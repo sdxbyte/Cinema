@@ -38,6 +38,8 @@ test('CINEMA Netflix E2E: billboard, swimlanes, My List, search, offline playbac
   // 1. Verify Netflix Home billboard and swimlanes load directly with zero login UI
   await expect(page.locator(':text-is("Featured Now"):visible')).toBeVisible({ timeout: 10000 });
   await expect(page.getByRole('heading', { name: 'Top 10 in CINEMA Today' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Recommended for You' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Recently Added' })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Series', exact: true })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Movies', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: /Sign In/i })).toHaveCount(0);
@@ -151,10 +153,26 @@ test('CINEMA Netflix Mobile viewport renders cleanly without horizontal overflow
   await page.goto('/');
 
   await expect(page.locator(':text-is("Featured Now"):visible')).toBeVisible({ timeout: 10000 });
-  await expect(page.getByRole('navigation', { name: 'Mobile navigation' })).toBeVisible();
+  const mobileNav = page.getByRole('navigation', { name: 'Mobile navigation' });
+  await expect(mobileNav).toBeVisible();
 
-  // Verify mobile sub-tab Back header works cleanly
-  await page.getByRole('navigation', { name: 'Mobile navigation' }).getByRole('button', { name: 'Movies' }).click();
+  // Verify strict 5-tab Netflix mobile navigation bar: Home, Search, My List, Downloads, Profile
+  for (const label of ['Home', 'Search', 'My List', 'Downloads', 'Profile']) {
+    await expect(mobileNav.getByRole('button', { name: label, exact: true })).toBeVisible();
+  }
+
+  // Verify Profile tab renders App Updates, Playback & Subtitles, Catalog Sync & Backup tools and supports Back header
+  await mobileNav.getByRole('button', { name: 'Profile', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'App Updates' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Playback & Subtitles' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Catalog Sync & Sources' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Library Backup & Recovery' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Go back' })).toBeVisible();
+  await page.getByRole('button', { name: 'Go back' }).click();
+  await expect(page.locator(':text-is("Featured Now"):visible')).toBeVisible({ timeout: 5000 });
+
+  // Verify Home quick-filter pill ("Movies") opens Movies browse and supports Back header
+  await page.getByRole('button', { name: 'Movies', exact: true }).first().click();
   await expect(page.getByRole('button', { name: 'Go back' })).toBeVisible();
   await page.getByRole('button', { name: 'Go back' }).click();
   await expect(page.locator(':text-is("Featured Now"):visible')).toBeVisible({ timeout: 5000 });
