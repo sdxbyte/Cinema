@@ -94,6 +94,12 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         .getAppVersion()
         .then((info) => setAppVersion({ versionName: info.versionName, versionCode: info.versionCode }))
         .catch(() => {});
+      nativeBridge
+        .getGitHubUpdateProgress()
+        .then((prog) => {
+          if (prog.status !== 'idle') setUpdateProgress(prog);
+        })
+        .catch(() => {});
     }
     cinemaApi.getScraperStatus().then((st) => {
       if (st) {
@@ -262,7 +268,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               <Smartphone className="h-5 w-5 text-[#e50914]" aria-hidden="true" />
               <div>
                 <h2 className="font-display text-base font-bold text-white">App Updates</h2>
-                <p className="text-xs text-[#b3b3b3]">Verified APK releases from github.com/sdxbyte/Cinema</p>
+                <p className="text-xs text-[#b3b3b3]">
+                  Auto-downloads verified APKs from github.com/sdxbyte/Cinema &amp; prompts to install
+                </p>
               </div>
             </div>
             <button
@@ -277,6 +285,27 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           </div>
 
           {updateError && <p className="text-xs text-[#e50914]">{updateError}</p>}
+
+          {nativeBridge && !updateCheck && updateProgress?.status === 'ready' && (
+            <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-4 flex flex-wrap items-center justify-between gap-3">
+              <div className="space-y-0.5">
+                <p className="text-xs font-bold text-emerald-300 tabular-nums">
+                  Verified Update Ready{updateProgress.readyVersion ? ` (v${updateProgress.readyVersion})` : ''}
+                </p>
+                <p className="text-[11px] text-zinc-300">
+                  Signature and SHA-256 verified on device. Ready to install cleanly.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleInstallApk}
+                className="inline-flex min-h-[42px] items-center gap-1.5 rounded-md bg-emerald-500 px-4 py-2 text-xs font-bold text-black hover:bg-emerald-400"
+              >
+                <ShieldCheck className="h-4 w-4" />
+                Install Verified Update
+              </button>
+            </div>
+          )}
 
           {updateCheck && (
             <div className="rounded-lg border border-white/10 bg-[#141414] p-4 space-y-3">
@@ -466,7 +495,11 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             <div>
               <h2 className="font-display text-base font-bold text-white">Catalog Sync & Sources</h2>
               <p className="text-xs text-[#b3b3b3]">
-                Automated deterministic indexing every {scraperStatus?.scheduledIntervalMinutes ? Math.round(scraperStatus.scheduledIntervalMinutes / 60) : 6}h
+                Independent non-AI scraper{' '}
+                {scraperStatus?.scheduledIntervalMinutes && scraperStatus.scheduledIntervalMinutes >= 60
+                  ? `every ${Math.round(scraperStatus.scheduledIntervalMinutes / 60)}h`
+                  : `every ${scraperStatus?.scheduledIntervalMinutes || 15} min`}{' '}
+                · English &amp; Hindi priority
               </p>
             </div>
             <button

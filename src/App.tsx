@@ -11,12 +11,17 @@ import {
   RefreshCw,
   Search,
   Share2,
+  ShieldCheck,
   Tv,
   User,
   X,
 } from 'lucide-react';
 import { calculateProgressMetrics } from '../packages/playback/src/sync.ts';
-import { getNativeMedia3Bridge } from '../packages/playback/src/native-bridge.ts';
+import {
+  getNativeMedia3Bridge,
+  type GitHubUpdateCheck,
+  type GitHubUpdateProgress,
+} from '../packages/playback/src/native-bridge.ts';
 import {
   type CatalogYearRange,
   getLanguageLabel,
@@ -40,7 +45,11 @@ import { ProfileView } from './components/ProfileView.tsx';
 import { PWAInstallButton } from './components/PWAInstallButton.tsx';
 import { SearchView } from './components/SearchView.tsx';
 import { type PlayerSessionInput, VideoPlayerModal } from './components/VideoPlayerModal.tsx';
-import { cinemaApi, type HomeFeedPayload } from './lib/api.ts';
+import {
+  cinemaApi,
+  evaluateAutoUpdateAction,
+  type HomeFeedPayload,
+} from './lib/api.ts';
 import {
   deleteOfflineDownload,
   getOfflinePlayableByContent,
@@ -53,6 +62,11 @@ import {
   startOfflineDownload,
 } from './lib/offline-downloads.ts';
 import { computeDeterministicRecommendations } from './lib/recommendations.ts';
+import {
+  FIFTEEN_MINUTES_MS,
+  readPersistentState,
+  writePersistentState,
+} from './lib/persistent-state.ts';
 import { useOnlineStatus } from './lib/useOnlineStatus.ts';
 
 type MainTab = 'home' | 'series' | 'movies' | 'mylist' | 'search' | 'downloads' | 'profile';
@@ -66,7 +80,7 @@ const DEFAULT_PREFS: UserPreferences = {
   audioLanguage: 'en',
 };
 
-const PRESET_LANGUAGES = ['en', 'hi', 'es', 'fr', 'de', 'ja', 'it', 'ru', 'zh', 'ko'];
+const PRESET_LANGUAGES = ['en', 'hi'];
 
 const ERA_FILTER_OPTIONS: Array<{ value: CatalogYearRange; label: string }> = [
   { value: 'all', label: 'All Years' },
@@ -85,7 +99,7 @@ function formatRemaining(seconds: number): string {
 
 function readSavedSubtitleLang(): string {
   try {
-    return window.localStorage.getItem('cinema_subtitle_lang_v1') || 'en';
+    return readPersistentState('cinema_subtitle_lang_v1') || 'en';
   } catch {
     return 'en';
   }
@@ -93,7 +107,7 @@ function readSavedSubtitleLang(): string {
 
 function readSavedSubtitleSize(): 'small' | 'medium' | 'large' {
   try {
-    const val = window.localStorage.getItem('cinema_subtitle_size_v1');
+    const val = readPersistentState('cinema_subtitle_size_v1');
     if (val === 'small' || val === 'medium' || val === 'large') return val;
   } catch {
     // Ignore storage error
@@ -103,7 +117,7 @@ function readSavedSubtitleSize(): 'small' | 'medium' | 'large' {
 
 function readSavedAudioLang(): string {
   try {
-    return window.localStorage.getItem('cinema_audio_lang_v1') || 'en';
+    return readPersistentState('cinema_audio_lang_v1') || 'en';
   } catch {
     return 'en';
   }
@@ -111,7 +125,7 @@ function readSavedAudioLang(): string {
 
 function readSavedPreferredQuality(): string {
   try {
-    return window.localStorage.getItem('cinema_preferred_quality_v1') || 'auto';
+    return readPersistentState('cinema_preferred_quality_v1') || 'auto';
   } catch {
     return 'auto';
   }
@@ -119,7 +133,7 @@ function readSavedPreferredQuality(): string {
 
 function readSavedAutoplayNext(): boolean {
   try {
-    const raw = window.localStorage.getItem('cinema_autoplay_next_v1');
+    const raw = readPersistentState('cinema_autoplay_next_v1');
     return raw === null ? true : raw !== 'false';
   } catch {
     return true;
@@ -153,14 +167,37 @@ export default function App() {
   const [offlineEntries, setOfflineEntries] = useState<OfflineDownloadEntry[]>([]);
   const [handledDeepLink, setHandledDeepLink] = useState(false);
   const [backSyncTick, setBackSyncTick] = useState(0);
+  const [autoUpdateProgress, setAutoUpdateProgress] = useState<GitHubUpdateProgress | null>(null);
+  const [autoUpdatePrompt, setAutoUpdatePrompt] = useState<{
+    version: string;
+    releaseNotes: string;
+    releaseUrl: string;
+    sizeBytes: number;
+    error?: string;
+    needsPermission?: boolean;
+  } | null>(null);
+  const dismissedUpdateVersionRef = useRef<string | null>(null);
+  const lastUpdateCheckAtRef = useRef<number>(0);
+  const autoUpdateCheckInFlightRef = useRef(false);
+  const pendingUpdateCheckRef = useRef<GitHubUpdateCheck | null>(null);
 
   const hasBackLayer = Boolean(
-    playerSession || selectedMovie || selectedSeries || filterSheet !== 'none' || activeTab !== 'home',
+    playerSession ||
+      autoUpdatePrompt ||
+      selectedMovie ||
+      selectedSeries ||
+      filterSheet !== 'none' ||
+      activeTab !== 'home',
   );
   const backHandlerRef = useRef<() => boolean>(() => false);
   backHandlerRef.current = () => {
     if (playerSession) {
       window.dispatchEvent(new CustomEvent('cinema:player-back'));
+      return true;
+    }
+    if (autoUpdatePrompt) {
+      dismissedUpdateVersionRef.current = autoUpdatePrompt.version;
+      setAutoUpdatePrompt(null);
       return true;
     }
     if (selectedMovie || selectedSeries) {
@@ -246,10 +283,15 @@ export default function App() {
     setOfflineEntries(items);
   }, []);
 
+  const lastFeedRefreshAtRef = useRef<number>(Date.now());
+  const playerSessionRef = useRef<PlayerSessionInput | null>(null);
+  playerSessionRef.current = playerSession;
+
   const loadFeed = useCallback(async () => {
     setLoadingFeed(true);
     try {
       const homeData = await cinemaApi.getHomeFeed();
+      lastFeedRefreshAtRef.current = Date.now();
       setFeed(homeData);
     } catch (err) {
       setBannerNotice(err instanceof Error ? err.message : 'Unable to refresh catalogue.');
@@ -278,9 +320,167 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, [activeTab, selectedMovie, selectedSeries, hasActiveDownloads, refreshOfflineList]);
 
+  const runAutomaticUpdateCycle = useCallback(async (force = false) => {
+    const nativeBridge = getNativeMedia3Bridge();
+    if (!nativeBridge) return;
+    if (autoUpdateCheckInFlightRef.current) return;
+
+    const prog = await nativeBridge.getGitHubUpdateProgress().catch(() => null);
+    if (prog && prog.status !== 'idle') {
+      setAutoUpdateProgress(prog);
+    }
+
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      if (
+        prog?.status === 'ready' &&
+        prog.readyVersion &&
+        !playerSessionRef.current &&
+        dismissedUpdateVersionRef.current !== prog.readyVersion
+      ) {
+        setAutoUpdatePrompt({
+          version: prog.readyVersion,
+          releaseNotes: '',
+          releaseUrl: 'https://github.com/sdxbyte/Cinema/releases/latest',
+          sizeBytes: prog.totalBytes || 0,
+        });
+      }
+      return;
+    }
+
+    const now = Date.now();
+    if (!force && lastUpdateCheckAtRef.current > 0 && now - lastUpdateCheckAtRef.current < FIFTEEN_MINUTES_MS) {
+      return;
+    }
+
+    autoUpdateCheckInFlightRef.current = true;
+    try {
+      const check = await nativeBridge.checkGitHubUpdate();
+      lastUpdateCheckAtRef.current = Date.now();
+      pendingUpdateCheckRef.current = check;
+
+      const action = evaluateAutoUpdateAction(check, prog, dismissedUpdateVersionRef.current);
+      if (action === 'prompt_install') {
+        if (!playerSessionRef.current) {
+          setAutoUpdatePrompt({
+            version: check.latestVersion,
+            releaseNotes: check.releaseNotes,
+            releaseUrl: check.releaseUrl,
+            sizeBytes: check.apkSizeBytes,
+          });
+        }
+      } else if (action === 'start_download' && check.apkDownloadUrl) {
+        await nativeBridge.downloadGitHubUpdate({
+          apkDownloadUrl: check.apkDownloadUrl,
+          expectedSha256: check.expectedSha256 || null,
+          targetVersion: check.latestVersion,
+        });
+        setAutoUpdateProgress({
+          status: 'downloading',
+          bytesDownloaded: 0,
+          totalBytes: check.apkSizeBytes || 0,
+          percent: 0,
+          readyVersion: check.latestVersion,
+        });
+      }
+    } catch {
+      // Background update check stays silent on transient network hiccups
+    } finally {
+      autoUpdateCheckInFlightRef.current = false;
+    }
+  }, []);
+
+  useEffect(() => {
+    const nativeBridge = getNativeMedia3Bridge();
+    if (!nativeBridge) return;
+    if (!autoUpdateProgress || (autoUpdateProgress.status !== 'downloading' && autoUpdateProgress.status !== 'verifying')) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      nativeBridge
+        .getGitHubUpdateProgress()
+        .then((prog) => {
+          setAutoUpdateProgress(prog);
+          if (prog.status === 'ready') {
+            const check = pendingUpdateCheckRef.current;
+            const targetVer = check?.latestVersion || prog.readyVersion || 'latest';
+            if (
+              !playerSessionRef.current &&
+              dismissedUpdateVersionRef.current !== targetVer
+            ) {
+              setAutoUpdatePrompt({
+                version: targetVer,
+                releaseNotes: check?.releaseNotes || '',
+                releaseUrl: check?.releaseUrl || 'https://github.com/sdxbyte/Cinema/releases/latest',
+                sizeBytes: check?.apkSizeBytes || prog.totalBytes || 0,
+              });
+            }
+          }
+        })
+        .catch(() => {});
+    }, 500);
+    return () => window.clearInterval(timer);
+  }, [autoUpdateProgress]);
+
+  useEffect(() => {
+    if (playerSession) return;
+    if (autoUpdateProgress?.status !== 'ready' || autoUpdatePrompt) return;
+    const check = pendingUpdateCheckRef.current;
+    const targetVer = check?.latestVersion || autoUpdateProgress.readyVersion;
+    if (!targetVer || dismissedUpdateVersionRef.current === targetVer) return;
+    if (!getNativeMedia3Bridge()) return;
+    setAutoUpdatePrompt({
+      version: targetVer,
+      releaseNotes: check?.releaseNotes || '',
+      releaseUrl: check?.releaseUrl || 'https://github.com/sdxbyte/Cinema/releases/latest',
+      sizeBytes: check?.apkSizeBytes || autoUpdateProgress.totalBytes || 0,
+    });
+  }, [playerSession, autoUpdateProgress, autoUpdatePrompt]);
+
   useEffect(() => {
     loadFeed();
-  }, [loadFeed]);
+    const startupUpdateTimer = window.setTimeout(() => {
+      runAutomaticUpdateCycle(true).catch(() => {});
+    }, 2000);
+    const onCatalogUpdated = () => {
+      loadFeed();
+    };
+    const trigger15mAutoRefresh = () => {
+      cinemaApi.runScheduledStandaloneSyncIfDue().catch(() => {});
+      runAutomaticUpdateCycle(false).catch(() => {});
+      if (
+        !playerSessionRef.current &&
+        Date.now() - lastFeedRefreshAtRef.current >= FIFTEEN_MINUTES_MS
+      ) {
+        loadFeed();
+      }
+    };
+    const onOnline = () => {
+      cinemaApi.flushOfflineProgress().catch(() => {});
+      trigger15mAutoRefresh();
+    };
+    const onVisibilityOrResume = () => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        trigger15mAutoRefresh();
+      }
+    };
+    const syncTimer = window.setInterval(trigger15mAutoRefresh, 60 * 1000);
+    window.addEventListener('cinema:catalog-updated', onCatalogUpdated);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('cinema:app-resume', onVisibilityOrResume);
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibilityOrResume);
+    }
+    return () => {
+      window.clearTimeout(startupUpdateTimer);
+      window.clearInterval(syncTimer);
+      window.removeEventListener('cinema:catalog-updated', onCatalogUpdated);
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('cinema:app-resume', onVisibilityOrResume);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityOrResume);
+      }
+    };
+  }, [loadFeed, runAutomaticUpdateCycle]);
 
   // Handle ?rec=<shareCode> and ?watch=movie:<id>|series:<id> deep links on load
   useEffect(() => {
@@ -551,27 +751,15 @@ export default function App() {
         });
         if (res.selectedSubtitleLanguage) {
           setPreferences((prev) => ({ ...prev, subtitleLanguage: res.selectedSubtitleLanguage! }));
-          try {
-            window.localStorage.setItem('cinema_subtitle_lang_v1', res.selectedSubtitleLanguage);
-          } catch {
-            // Ignore
-          }
+          writePersistentState('cinema_subtitle_lang_v1', res.selectedSubtitleLanguage);
         }
         if (res.selectedSubtitleSize) {
           setPreferences((prev) => ({ ...prev, subtitleSize: res.selectedSubtitleSize! }));
-          try {
-            window.localStorage.setItem('cinema_subtitle_size_v1', res.selectedSubtitleSize);
-          } catch {
-            // Ignore
-          }
+          writePersistentState('cinema_subtitle_size_v1', res.selectedSubtitleSize);
         }
         if (res.selectedAudioLanguage) {
           setPreferences((prev) => ({ ...prev, audioLanguage: res.selectedAudioLanguage! }));
-          try {
-            window.localStorage.setItem('cinema_audio_lang_v1', res.selectedAudioLanguage);
-          } catch {
-            // Ignore
-          }
+          writePersistentState('cinema_audio_lang_v1', res.selectedAudioLanguage);
         }
         await cinemaApi.syncProgress({
           contentType,
@@ -774,11 +962,17 @@ export default function App() {
           contentType,
           contentId,
           title,
+          posterUrl,
           downloadUrl: dlUrl,
           format: dlFormat,
           quality: dlQuality,
           totalBytes: dlTotalBytes,
           checksumSha256: auth.checksumSha256,
+          audioTracks: dlAudioTracks,
+          seriesId,
+          seriesTitle,
+          seasonNumber,
+          episodeNumber,
           subtitles: absoluteSubtitles,
         });
         await saveNativeDownloadMetadata({
@@ -875,8 +1069,14 @@ export default function App() {
     for (const preset of PRESET_LANGUAGES) {
       if (!counts.has(preset)) counts.set(preset, 0);
     }
+    const focusRank = (code: string) => (code === 'en' ? 0 : code === 'hi' ? 1 : 2);
     return Array.from(counts.entries())
-      .sort((a, b) => b[1] - a[1] || getLanguageLabel(a[0]).localeCompare(getLanguageLabel(b[0])))
+      .sort(
+        (a, b) =>
+          focusRank(a[0]) - focusRank(b[0]) ||
+          b[1] - a[1] ||
+          getLanguageLabel(a[0]).localeCompare(getLanguageLabel(b[0])),
+      )
       .map(([code, count]) => ({ code, label: getLanguageLabel(code), count }));
   }, [movies, series]);
 
@@ -1115,6 +1315,7 @@ export default function App() {
       return (
         <MediaPosterCard
           key={`movie:${m.id}`}
+          contentKind="movie"
           title={m.title}
           subtitle={`${m.releaseYear || 'Cinema'}${m.runtimeMinutes ? ` · ${m.runtimeMinutes}m` : ''} · ${getLanguageLabel(m.language)}${m.subtitleLanguages?.length ? ' · Subtitles' : ''}`}
           posterUrl={m.posterUrl}
@@ -1134,6 +1335,7 @@ export default function App() {
     return (
       <MediaPosterCard
         key={`series:${s.id}`}
+        contentKind="series"
         title={s.title}
         subtitle={`${s.firstAirYear || 'Series'} · ${s.seasons.length} Season${s.seasons.length === 1 ? '' : 's'} · ${getLanguageLabel(s.language)}`}
         posterUrl={s.posterUrl}
@@ -1168,15 +1370,11 @@ export default function App() {
   const handleUpdatePreferences = useCallback((patch: Partial<Omit<UserPreferences, 'userId'>>) => {
     setPreferences((prev) => {
       const next = { ...prev, ...patch };
-      try {
-        window.localStorage.setItem('cinema_preferred_quality_v1', next.preferredQuality);
-        window.localStorage.setItem('cinema_autoplay_next_v1', String(next.autoplayNext));
-        window.localStorage.setItem('cinema_subtitle_lang_v1', next.subtitleLanguage);
-        window.localStorage.setItem('cinema_subtitle_size_v1', next.subtitleSize);
-        window.localStorage.setItem('cinema_audio_lang_v1', next.audioLanguage);
-      } catch {
-        // Ignore storage error
-      }
+      writePersistentState('cinema_preferred_quality_v1', next.preferredQuality);
+      writePersistentState('cinema_autoplay_next_v1', String(next.autoplayNext));
+      writePersistentState('cinema_subtitle_lang_v1', next.subtitleLanguage);
+      writePersistentState('cinema_subtitle_size_v1', next.subtitleSize);
+      writePersistentState('cinema_audio_lang_v1', next.audioLanguage);
       return next;
     });
   }, []);
@@ -1305,14 +1503,14 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setActiveTab('series')}
-                className="min-h-[36px] rounded-full border border-white/25 bg-black/30 px-4 py-1.5 text-xs font-medium text-zinc-200 hover:border-white hover:text-white active:scale-95 transition-all whitespace-nowrap shrink-0"
+                className="min-h-[40px] rounded-full border border-white/25 bg-black/30 px-4 py-1.5 text-xs font-medium text-zinc-200 hover:border-white hover:text-white active:scale-95 transition-all whitespace-nowrap shrink-0"
               >
                 Series
               </button>
               <button
                 type="button"
                 onClick={() => setActiveTab('movies')}
-                className="min-h-[36px] rounded-full border border-white/25 bg-black/30 px-4 py-1.5 text-xs font-medium text-zinc-200 hover:border-white hover:text-white active:scale-95 transition-all whitespace-nowrap shrink-0"
+                className="min-h-[40px] rounded-full border border-white/25 bg-black/30 px-4 py-1.5 text-xs font-medium text-zinc-200 hover:border-white hover:text-white active:scale-95 transition-all whitespace-nowrap shrink-0"
               >
                 Movies
               </button>
@@ -1320,7 +1518,7 @@ export default function App() {
                 type="button"
                 aria-label="Filter catalog by era"
                 onClick={() => setFilterSheet('era')}
-                className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-full border px-4 py-1.5 text-xs font-medium active:scale-95 transition-all whitespace-nowrap shrink-0 ${
+                className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-full border px-4 py-1.5 text-xs font-medium active:scale-95 transition-all whitespace-nowrap shrink-0 ${
                   selectedYearRange !== 'all'
                     ? 'border-white bg-white text-black font-semibold'
                     : 'border-white/25 bg-black/30 text-zinc-200 hover:border-white hover:text-white'
@@ -1333,7 +1531,7 @@ export default function App() {
                 type="button"
                 aria-label="Filter catalog by language"
                 onClick={() => setFilterSheet('language')}
-                className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-full border px-4 py-1.5 text-xs font-medium active:scale-95 transition-all whitespace-nowrap shrink-0 ${
+                className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-full border px-4 py-1.5 text-xs font-medium active:scale-95 transition-all whitespace-nowrap shrink-0 ${
                   selectedLanguage !== 'all'
                     ? 'border-white bg-white text-black font-semibold'
                     : 'border-white/25 bg-black/30 text-zinc-200 hover:border-white hover:text-white'
@@ -1349,7 +1547,7 @@ export default function App() {
                     setSelectedLanguage('all');
                     setSelectedYearRange('all');
                   }}
-                  className="inline-flex min-h-[36px] items-center gap-1 rounded-full border border-white/20 bg-white/10 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-white/20 active:scale-95 transition-all whitespace-nowrap shrink-0"
+                  className="inline-flex min-h-[40px] items-center gap-1 rounded-full border border-white/20 bg-white/10 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-white/20 active:scale-95 transition-all whitespace-nowrap shrink-0"
                 >
                   <X className="h-3.5 w-3.5" aria-hidden="true" />
                   Clear
@@ -1617,7 +1815,7 @@ export default function App() {
                   type="button"
                   aria-label="Filter movies by era"
                   onClick={() => setFilterSheet('era')}
-                  className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-full border px-4 py-1.5 text-xs font-medium active:scale-95 transition-all whitespace-nowrap shrink-0 ${
+                  className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-full border px-4 py-1.5 text-xs font-medium active:scale-95 transition-all whitespace-nowrap shrink-0 ${
                     selectedYearRange !== 'all'
                       ? 'border-white bg-white text-black font-semibold'
                       : 'border-white/25 bg-[#181818] text-zinc-200 hover:border-white'
@@ -1630,7 +1828,7 @@ export default function App() {
                   type="button"
                   aria-label="Filter movies by language"
                   onClick={() => setFilterSheet('language')}
-                  className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-full border px-4 py-1.5 text-xs font-medium active:scale-95 transition-all whitespace-nowrap shrink-0 ${
+                  className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-full border px-4 py-1.5 text-xs font-medium active:scale-95 transition-all whitespace-nowrap shrink-0 ${
                     selectedLanguage !== 'all'
                       ? 'border-white bg-white text-black font-semibold'
                       : 'border-white/25 bg-[#181818] text-zinc-200 hover:border-white'
@@ -1648,7 +1846,7 @@ export default function App() {
                   key={genre}
                   type="button"
                   onClick={() => setSelectedGenre(genre)}
-                  className={`min-h-[36px] rounded-full px-4 py-1.5 text-xs font-medium whitespace-nowrap active:scale-95 transition-all ${
+                  className={`min-h-[40px] rounded-full px-4 py-1.5 text-xs font-medium whitespace-nowrap active:scale-95 transition-all ${
                     selectedGenre === genre
                       ? 'bg-white text-black font-semibold'
                       : 'bg-[#181818] text-[#b3b3b3] border border-white/15 hover:text-white'
@@ -1701,7 +1899,7 @@ export default function App() {
                   type="button"
                   aria-label="Filter series by era"
                   onClick={() => setFilterSheet('era')}
-                  className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-full border px-4 py-1.5 text-xs font-medium active:scale-95 transition-all whitespace-nowrap shrink-0 ${
+                  className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-full border px-4 py-1.5 text-xs font-medium active:scale-95 transition-all whitespace-nowrap shrink-0 ${
                     selectedYearRange !== 'all'
                       ? 'border-white bg-white text-black font-semibold'
                       : 'border-white/25 bg-[#181818] text-zinc-200 hover:border-white'
@@ -1714,7 +1912,7 @@ export default function App() {
                   type="button"
                   aria-label="Filter series by language"
                   onClick={() => setFilterSheet('language')}
-                  className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-full border px-4 py-1.5 text-xs font-medium active:scale-95 transition-all whitespace-nowrap shrink-0 ${
+                  className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-full border px-4 py-1.5 text-xs font-medium active:scale-95 transition-all whitespace-nowrap shrink-0 ${
                     selectedLanguage !== 'all'
                       ? 'border-white bg-white text-black font-semibold'
                       : 'border-white/25 bg-[#181818] text-zinc-200 hover:border-white'
@@ -1732,7 +1930,7 @@ export default function App() {
                   key={genre}
                   type="button"
                   onClick={() => setSelectedGenre(genre)}
-                  className={`min-h-[36px] rounded-full px-4 py-1.5 text-xs font-medium whitespace-nowrap active:scale-95 transition-all ${
+                  className={`min-h-[40px] rounded-full px-4 py-1.5 text-xs font-medium whitespace-nowrap active:scale-95 transition-all ${
                     selectedGenre === genre
                       ? 'bg-white text-black font-semibold'
                       : 'bg-[#181818] text-[#b3b3b3] border border-white/15 hover:text-white'
@@ -1924,12 +2122,20 @@ export default function App() {
               key={item.id}
               type="button"
               onClick={() => setActiveTab(item.id)}
-              className={`flex flex-col items-center justify-center min-h-[44px] ${
-                active ? 'text-[#e50914]' : 'text-zinc-400'
+              className={`relative flex flex-col items-center justify-center min-h-[44px] transition-colors ${
+                active ? 'text-white' : 'text-zinc-400'
               }`}
             >
-              <Icon className="h-4 w-4" aria-hidden="true" />
-              <span className="text-[10px] font-medium mt-0.5">{item.label}</span>
+              {active && (
+                <span
+                  aria-hidden="true"
+                  className="absolute top-0 left-1/2 -translate-x-1/2 h-0.5 w-8 rounded-full bg-[#e50914]"
+                />
+              )}
+              <Icon className={`h-4 w-4 ${active ? 'text-[#e50914]' : ''}`} aria-hidden="true" />
+              <span className={`text-[10px] mt-0.5 ${active ? 'font-semibold' : 'font-medium'}`}>
+                {item.label}
+              </span>
             </button>
           );
         })}
@@ -2106,29 +2312,122 @@ export default function App() {
           onPlayNextEpisode={(epId) => handlePlay('episode', epId, true)}
           onSubtitleLanguageChange={(lang) => {
             setPreferences((prev) => ({ ...prev, subtitleLanguage: lang }));
-            try {
-              window.localStorage.setItem('cinema_subtitle_lang_v1', lang);
-            } catch {
-              // Ignore storage error
-            }
+            writePersistentState('cinema_subtitle_lang_v1', lang);
           }}
           onSubtitleSizeChange={(size) => {
             setPreferences((prev) => ({ ...prev, subtitleSize: size }));
-            try {
-              window.localStorage.setItem('cinema_subtitle_size_v1', size);
-            } catch {
-              // Ignore storage error
-            }
+            writePersistentState('cinema_subtitle_size_v1', size);
           }}
           onAudioLanguageChange={(lang) => {
             setPreferences((prev) => ({ ...prev, audioLanguage: lang }));
-            try {
-              window.localStorage.setItem('cinema_audio_lang_v1', lang);
-            } catch {
-              // Ignore storage error
-            }
+            writePersistentState('cinema_audio_lang_v1', lang);
           }}
         />
+      )}
+
+      {/* Automatic Verified GitHub APK Install Prompt */}
+      {autoUpdatePrompt && !playerSession && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Update Ready to Install"
+          className="cinema-fade-in fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/80 backdrop-blur-sm p-0 sm:p-4"
+        >
+          <div className="cinema-sheet-up sm:cinema-modal-pop w-full sm:max-w-md rounded-t-2xl sm:rounded-xl border border-white/15 bg-[#181818] p-5 pb-safe space-y-4 shadow-2xl">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg bg-[#e50914]/15 border border-[#e50914]/40 text-[#e50914]">
+                  <ShieldCheck className="h-6 w-6" aria-hidden="true" />
+                </div>
+                <div>
+                  <h2 className="font-display text-lg font-bold text-white">
+                    Update Ready · v{autoUpdatePrompt.version}
+                  </h2>
+                  <p className="text-xs text-[#b3b3b3]">
+                    Downloaded &amp; verified from GitHub
+                    {autoUpdatePrompt.sizeBytes > 0
+                      ? ` · ${(autoUpdatePrompt.sizeBytes / (1024 * 1024)).toFixed(1)} MB`
+                      : ''}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                aria-label="Dismiss update prompt"
+                onClick={() => {
+                  dismissedUpdateVersionRef.current = autoUpdatePrompt.version;
+                  setAutoUpdatePrompt(null);
+                }}
+                className="flex h-10 w-10 items-center justify-center rounded-full bg-white/10 text-zinc-200 hover:bg-white/20"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {autoUpdatePrompt.releaseNotes && (
+              <p className="text-xs text-zinc-300 leading-relaxed line-clamp-4 whitespace-pre-line rounded-lg bg-[#141414] border border-white/[0.06] p-3">
+                {autoUpdatePrompt.releaseNotes}
+              </p>
+            )}
+
+            <p className="text-xs text-zinc-400">
+              Your downloads, My List, watch progress, and preferences stay completely intact.
+            </p>
+
+            {autoUpdatePrompt.needsPermission && (
+              <p className="text-xs text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-lg px-3 py-2">
+                Allow &quot;Install unknown apps&quot; for CINEMA in Android Settings, then navigate back—the installer will open automatically.
+              </p>
+            )}
+
+            {autoUpdatePrompt.error && (
+              <p className="text-xs text-[#e50914]">{autoUpdatePrompt.error}</p>
+            )}
+
+            <div className="flex items-center gap-2.5 pt-1">
+              <button
+                type="button"
+                onClick={async () => {
+                  const bridge = getNativeMedia3Bridge();
+                  if (!bridge) return;
+                  try {
+                    const res = await bridge.installGitHubUpdate();
+                    if (res.started) {
+                      setAutoUpdatePrompt(null);
+                    } else if (res.reason === 'permission_required') {
+                      setAutoUpdatePrompt((prev) =>
+                        prev ? { ...prev, needsPermission: true, error: undefined } : prev,
+                      );
+                    }
+                  } catch (err) {
+                    setAutoUpdatePrompt((prev) =>
+                      prev
+                        ? {
+                            ...prev,
+                            error: err instanceof Error ? err.message : 'Unable to start installer.',
+                          }
+                        : prev,
+                    );
+                  }
+                }}
+                className="flex-1 min-h-[44px] inline-flex items-center justify-center gap-2 rounded bg-white px-4 py-2.5 text-sm font-bold text-black hover:bg-white/90 active:scale-95 transition-transform"
+              >
+                <Download className="h-4 w-4" aria-hidden="true" />
+                Install Now
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  dismissedUpdateVersionRef.current = autoUpdatePrompt.version;
+                  setAutoUpdatePrompt(null);
+                }}
+                className="min-h-[44px] rounded bg-[#2a2a2e] px-4 py-2.5 text-sm font-semibold text-zinc-200 hover:bg-[#38383d]"
+              >
+                Later
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

@@ -12,16 +12,38 @@ import type {
   UserProfile,
   WatchProgressRecord,
 } from '../../packages/shared/src/types.ts';
-import type { GitHubUpdateCheck } from '../../packages/playback/src/native-bridge.ts';
-import { authorizeStandalonePlayback, scrapeStandaloneCatalog } from './client-scraper.ts';
+import type {
+  GitHubUpdateCheck,
+  GitHubUpdateProgress,
+} from '../../packages/playback/src/native-bridge.ts';
+import {
+  authorizeStandalonePlaybackAsync,
+  getBundledSeedCatalog,
+  hydrateStandaloneMediaIndex,
+  scrapeStandaloneCatalog,
+} from './client-scraper.ts';
 import { matchesYearRange } from '../../services/metadata/src/language-utils.ts';
 import {
   enqueueOfflineProgress,
   listQueuedOfflineProgress,
   loadCatalogCache,
+  loadCatalogCacheEntry,
   removeQueuedOfflineProgress,
   saveCatalogCache,
 } from './offline-downloads.ts';
+import {
+  FIFTEEN_MINUTES_MS,
+  hydratePersistentUserState,
+  isCatalogCacheStale,
+  readPersistentState,
+  removePersistentState,
+  writePersistentState,
+} from './persistent-state.ts';
+
+// Hydrate guest library & user preferences from Android native bridge on startup
+if (typeof window !== 'undefined') {
+  hydratePersistentUserState();
+}
 
 // Strictly in-memory session token (never stored in localStorage/sessionStorage)
 let inMemoryToken: string | null = null;
@@ -47,6 +69,9 @@ const SERVER_URL_STORAGE_KEY = 'cinema_server_url';
 const GUEST_PROGRESS_KEY = 'cinema_guest_progress_v1';
 const GUEST_WATCHLIST_KEY = 'cinema_guest_watchlist_v1';
 const GUEST_FAVORITES_KEY = 'cinema_guest_favorites_v1';
+const STANDALONE_SCRAPE_META_KEY = 'cinema_standalone_scrape_meta_v1';
+
+let standaloneRefreshInFlight: Promise<unknown> | null = null;
 
 export function isNativeApp(): boolean {
   return typeof window !== 'undefined' && Capacitor.isNativePlatform();
@@ -55,7 +80,7 @@ export function isNativeApp(): boolean {
 export function getApiBaseUrl(): string {
   if (!isNativeApp()) return '';
   try {
-    const saved = window.localStorage.getItem(SERVER_URL_STORAGE_KEY)?.trim();
+    const saved = readPersistentState(SERVER_URL_STORAGE_KEY)?.trim();
     if (saved) return saved.replace(/\/$/, '');
   } catch {
     // Ignore storage read errors
@@ -67,9 +92,9 @@ export function setApiBaseUrl(url: string): void {
   if (typeof window === 'undefined') return;
   const cleaned = url.trim().replace(/\/$/, '');
   if (cleaned) {
-    window.localStorage.setItem(SERVER_URL_STORAGE_KEY, cleaned);
+    writePersistentState(SERVER_URL_STORAGE_KEY, cleaned);
   } else {
-    window.localStorage.removeItem(SERVER_URL_STORAGE_KEY);
+    removePersistentState(SERVER_URL_STORAGE_KEY);
   }
 }
 
@@ -86,7 +111,7 @@ export function resolveApiUrl(pathOrUrl: string): string {
 function readGuestJson<T>(key: string, fallback: T): T {
   if (typeof window === 'undefined') return fallback;
   try {
-    const raw = window.localStorage.getItem(key);
+    const raw = readPersistentState(key);
     return raw ? (JSON.parse(raw) as T) : fallback;
   } catch {
     return fallback;
@@ -96,10 +121,88 @@ function readGuestJson<T>(key: string, fallback: T): T {
 function writeGuestJson<T>(key: string, value: T): void {
   if (typeof window === 'undefined') return;
   try {
-    window.localStorage.setItem(key, JSON.stringify(value));
+    writePersistentState(key, JSON.stringify(value));
   } catch {
     // Ignore quota errors
   }
+}
+
+interface StandaloneScrapeMeta {
+  lastRunAt: string;
+  nextPage: number;
+  movieCount: number;
+  seriesCount: number;
+  totalRuns: number;
+  sourceCounts: {
+    internetArchiveMovies: number;
+    internetArchiveSeries: number;
+    wikiFlix: number;
+    agentReachExa: number;
+  };
+}
+
+function readStandaloneScrapeMeta(): StandaloneScrapeMeta | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = readPersistentState(STANDALONE_SCRAPE_META_KEY);
+    if (!raw) return null;
+    return JSON.parse(raw) as StandaloneScrapeMeta;
+  } catch {
+    return null;
+  }
+}
+
+function recordStandaloneScrapeMeta(
+  movieCount: number,
+  seriesCount: number,
+  nextPage: number,
+  sourceCounts?: StandaloneScrapeMeta['sourceCounts'],
+): void {
+  if (typeof window === 'undefined') return;
+  const prev = readStandaloneScrapeMeta();
+  const next: StandaloneScrapeMeta = {
+    lastRunAt: new Date().toISOString(),
+    nextPage,
+    movieCount,
+    seriesCount,
+    totalRuns: (prev?.totalRuns || 0) + 1,
+    sourceCounts: sourceCounts
+      ? {
+          internetArchiveMovies: (prev?.sourceCounts?.internetArchiveMovies || 0) + sourceCounts.internetArchiveMovies,
+          internetArchiveSeries: (prev?.sourceCounts?.internetArchiveSeries || 0) + sourceCounts.internetArchiveSeries,
+          wikiFlix: (prev?.sourceCounts?.wikiFlix || 0) + sourceCounts.wikiFlix,
+          agentReachExa: (prev?.sourceCounts?.agentReachExa || 0) + sourceCounts.agentReachExa,
+        }
+      : prev?.sourceCounts || {
+          internetArchiveMovies: movieCount,
+          internetArchiveSeries: seriesCount,
+          wikiFlix: 0,
+          agentReachExa: 0,
+        },
+  };
+  try {
+    writePersistentState(STANDALONE_SCRAPE_META_KEY, JSON.stringify(next));
+  } catch {
+    // Ignore
+  }
+}
+
+function triggerStandaloneBackgroundSync(): void {
+  if (standaloneRefreshInFlight) return;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+  const meta = readStandaloneScrapeMeta();
+  const pageToSync = meta?.nextPage && meta.nextPage >= 1 && meta.nextPage <= 12 ? meta.nextPage : 1;
+  standaloneRefreshInFlight = cinemaApi
+    .refreshScrapedCatalog(undefined, pageToSync)
+    .then((res) => {
+      if ((res.addedMovies > 0 || res.addedSeries > 0) && typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('cinema:catalog-updated'));
+      }
+    })
+    .catch(() => {})
+    .finally(() => {
+      standaloneRefreshInFlight = null;
+    });
 }
 
 async function apiFetch<T>(url: string, init: RequestInit = {}): Promise<T> {
@@ -178,6 +281,38 @@ export const cinemaApi = {
     }),
 
   getHomeFeed: async (): Promise<HomeFeedPayload> => {
+    if (isNativeApp() && !getApiBaseUrl()) {
+      const cachedEntry = await loadCatalogCacheEntry<HomeFeedPayload>('home_feed').catch(() => null);
+      if (
+        cachedEntry &&
+        cachedEntry.data &&
+        (cachedEntry.data.movies.length > 0 || cachedEntry.data.series.length > 0)
+      ) {
+        await hydrateStandaloneMediaIndex(cachedEntry.data).catch(() => 0);
+        const meta = readStandaloneScrapeMeta();
+        if (isCatalogCacheStale(meta?.lastRunAt || cachedEntry.updatedAt, FIFTEEN_MINUTES_MS)) {
+          triggerStandaloneBackgroundSync();
+        }
+        return mergeGuestStateIntoFeed(cachedEntry.data);
+      }
+
+      // Return bundled seed immediately on fresh install and trigger live multi-source discovery in background
+      const seed = getBundledSeedCatalog();
+      const feed: HomeFeedPayload = {
+        featured: seed.movies.find((m) => m.isFeatured) || seed.movies[0] || null,
+        movies: seed.movies,
+        series: seed.series,
+        continueWatching: [],
+        recentlyWatched: [],
+        watchlist: [],
+        favorites: [],
+        recommendations: [],
+      };
+      await saveCatalogCache('home_feed', feed).catch(() => {});
+      triggerStandaloneBackgroundSync();
+      return mergeGuestStateIntoFeed(feed);
+    }
+
     try {
       const feed = await apiFetch<HomeFeedPayload>('/api/catalog/home');
       await saveCatalogCache('home_feed', feed).catch(() => {});
@@ -185,12 +320,17 @@ export const cinemaApi = {
     } catch (err) {
       if (isNativeApp()) {
         try {
-          const scraped = await scrapeStandaloneCatalog();
-          if (scraped.movies.length > 0 || scraped.series.length > 0) {
+          const cached = await loadCatalogCache<HomeFeedPayload>('home_feed');
+          if (cached && (cached.movies.length > 0 || cached.series.length > 0)) {
+            await hydrateStandaloneMediaIndex(cached).catch(() => 0);
+            return mergeGuestStateIntoFeed(cached);
+          }
+          const seed = getBundledSeedCatalog();
+          if (seed.movies.length > 0 || seed.series.length > 0) {
             const feed: HomeFeedPayload = {
-              featured: scraped.movies.find((m) => m.isFeatured) || scraped.movies[0] || null,
-              movies: scraped.movies,
-              series: scraped.series,
+              featured: seed.movies.find((m) => m.isFeatured) || seed.movies[0] || null,
+              movies: seed.movies,
+              series: seed.series,
               continueWatching: [],
               recentlyWatched: [],
               watchlist: [],
@@ -198,6 +338,7 @@ export const cinemaApi = {
               recommendations: [],
             };
             await saveCatalogCache('home_feed', feed).catch(() => {});
+            triggerStandaloneBackgroundSync();
             return mergeGuestStateIntoFeed(feed);
           }
         } catch {
@@ -212,16 +353,33 @@ export const cinemaApi = {
     }
   },
 
-  refreshScrapedCatalog: async (query?: string, page = 1, language?: string, yearRange?: string) => {
+  refreshScrapedCatalog: async (query?: string, page?: number, language?: string, yearRange?: string) => {
+    const resolvedPage = page ?? (readStandaloneScrapeMeta()?.nextPage || 1);
     if (isNativeApp() && !getApiBaseUrl()) {
       const prev = await loadCatalogCache<HomeFeedPayload>('home_feed').catch(() => null);
-      const prevMovieCount = prev?.movies.length ?? 0;
-      const prevSeriesCount = prev?.series.length ?? 0;
-      const scraped = await scrapeStandaloneCatalog(query, page, language, yearRange);
+      if (prev) {
+        await hydrateStandaloneMediaIndex(prev).catch(() => 0);
+      }
+      const prevMovieIds = new Set((prev?.movies || []).map((m) => m.id));
+      const prevSeriesIds = new Set((prev?.series || []).map((s) => s.id));
+      const scraped = await scrapeStandaloneCatalog(query, resolvedPage, language, yearRange, { forceLive: true });
+
+      const mergedMovies = [...(prev?.movies || [])];
+      for (const m of scraped.movies) {
+        if (!mergedMovies.some((x) => x.id === m.id)) mergedMovies.push(m);
+      }
+      const mergedSeries = [...(prev?.series || [])];
+      for (const s of scraped.series) {
+        if (!mergedSeries.some((x) => x.id === s.id)) mergedSeries.push(s);
+      }
+
+      const addedMovies = mergedMovies.filter((m) => !prevMovieIds.has(m.id)).length;
+      const addedSeries = mergedSeries.filter((s) => !prevSeriesIds.has(s.id)).length;
+
       const feed: HomeFeedPayload = {
-        featured: scraped.movies[0] || prev?.featured || null,
-        movies: scraped.movies,
-        series: scraped.series,
+        featured: prev?.featured || mergedMovies.find((m) => m.isFeatured) || mergedMovies[0] || null,
+        movies: mergedMovies,
+        series: mergedSeries,
         continueWatching: prev?.continueWatching || [],
         recentlyWatched: prev?.recentlyWatched || [],
         watchlist: prev?.watchlist || [],
@@ -229,21 +387,35 @@ export const cinemaApi = {
         recommendations: prev?.recommendations || [],
       };
       await saveCatalogCache('home_feed', feed).catch(() => {});
+      const nextPageCursor = (resolvedPage % 12) + 1;
+      recordStandaloneScrapeMeta(mergedMovies.length, mergedSeries.length, nextPageCursor, scraped.sourceCounts);
       return {
         ok: true,
-        page,
-        addedMovies: Math.max(0, scraped.movies.length - prevMovieCount),
-        addedSeries: Math.max(0, scraped.series.length - prevSeriesCount),
-        sourcesChecked: ['Internet Archive', 'Internet Archive TV', 'WikiFlix', 'Agent-Reach Exa'],
+        page: resolvedPage,
+        addedMovies,
+        addedSeries,
+        sourcesChecked: scraped.sourcesChecked,
       };
     }
     return apiFetch<{ ok: boolean; page?: number; addedMovies: number; addedSeries: number; sourcesChecked: string[] }>(
       '/api/catalog/scrape',
       {
         method: 'POST',
-        body: JSON.stringify({ query, page, language, yearRange }),
+        body: JSON.stringify({ query, page: resolvedPage, language, yearRange }),
       },
     );
+  },
+
+  runScheduledStandaloneSyncIfDue: async (): Promise<boolean> => {
+    if (!isNativeApp() || getApiBaseUrl()) return false;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
+    const meta = readStandaloneScrapeMeta();
+    const cachedEntry = await loadCatalogCacheEntry<HomeFeedPayload>('home_feed').catch(() => null);
+    if (!isCatalogCacheStale(meta?.lastRunAt || cachedEntry?.updatedAt, FIFTEEN_MINUTES_MS)) {
+      return false;
+    }
+    triggerStandaloneBackgroundSync();
+    return true;
   },
 
   searchCatalog: async (params: {
@@ -341,7 +513,7 @@ export const cinemaApi = {
     preferredQuality?: string;
     action: 'stream' | 'download';
   }) => {
-    const standalone = authorizeStandalonePlayback(body.contentType, body.contentId);
+    const standalone = await authorizeStandalonePlaybackAsync(body.contentType, body.contentId);
     if (standalone && isNativeApp() && !getApiBaseUrl()) {
       return standalone;
     }
@@ -523,6 +695,68 @@ export const cinemaApi = {
     totalSeries: number;
     migrations: SchemaMigrationRecord[];
   } | null> => {
+    if (isNativeApp() && !getApiBaseUrl()) {
+      const meta = readStandaloneScrapeMeta();
+      const lastRunAt = meta?.lastRunAt || null;
+      const totalMovies = meta?.movieCount || 0;
+      const totalSeries = meta?.seriesCount || 0;
+      const totalRuns = meta?.totalRuns || (lastRunAt ? 1 : 0);
+      const counts = meta?.sourceCounts;
+      return {
+        scheduledIntervalMinutes: 15,
+        aiEnabled: false,
+        lastRunAt,
+        sources: [
+          {
+            id: 'internet-archive',
+            name: 'Internet Archive Cinema',
+            enabled: true,
+            intervalMinutes: 15,
+            lastRunAt,
+            lastStatus: lastRunAt ? 'success' : 'idle',
+            lastError: null,
+            itemsAdded: counts?.internetArchiveMovies ?? totalMovies,
+            totalRuns,
+          },
+          {
+            id: 'internet-archive-tv',
+            name: 'Internet Archive TV Series',
+            enabled: true,
+            intervalMinutes: 15,
+            lastRunAt,
+            lastStatus: lastRunAt ? 'success' : 'idle',
+            lastError: null,
+            itemsAdded: counts?.internetArchiveSeries ?? totalSeries,
+            totalRuns,
+          },
+          {
+            id: 'wikiflix',
+            name: 'WikiFlix & Wikimedia Classics',
+            enabled: true,
+            intervalMinutes: 15,
+            lastRunAt,
+            lastStatus: lastRunAt ? 'success' : 'idle',
+            lastError: null,
+            itemsAdded: counts?.wikiFlix ?? 0,
+            totalRuns,
+          },
+          {
+            id: 'agent-reach-exa',
+            name: 'Agent-Reach Public Indexer',
+            enabled: true,
+            intervalMinutes: 15,
+            lastRunAt,
+            lastStatus: lastRunAt ? 'success' : 'idle',
+            lastError: null,
+            itemsAdded: counts?.agentReachExa ?? 0,
+            totalRuns,
+          },
+        ],
+        totalMovies,
+        totalSeries,
+        migrations: [],
+      };
+    }
     try {
       return await apiFetch('/api/scraper/status');
     } catch {
@@ -585,4 +819,32 @@ export function compareSemverVersions(a: string, b: string): number {
     if (va !== vb) return va > vb ? 1 : -1;
   }
   return 0;
+}
+
+export type AutoUpdateAction = 'none' | 'start_download' | 'poll_progress' | 'prompt_install';
+
+export function evaluateAutoUpdateAction(
+  check: GitHubUpdateCheck,
+  progress: GitHubUpdateProgress | null,
+  dismissedVersion?: string | null,
+): AutoUpdateAction {
+  if (!check.updateAvailable || !check.apkDownloadUrl) {
+    return 'none';
+  }
+  if (progress?.status === 'ready') {
+    const readyVer = progress.readyVersion || '';
+    const isDownloadedLatest =
+      !readyVer || compareSemverVersions(readyVer, check.latestVersion) >= 0;
+    if (isDownloadedLatest) {
+      if (dismissedVersion && compareSemverVersions(dismissedVersion, check.latestVersion) >= 0) {
+        return 'none';
+      }
+      return 'prompt_install';
+    }
+    return 'start_download';
+  }
+  if (progress?.status === 'downloading' || progress?.status === 'verifying') {
+    return 'poll_progress';
+  }
+  return 'start_download';
 }

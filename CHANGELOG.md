@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.29
+
+- **15-Minute Independent Non-AI Scraping & English/Hindi Focus**: Updated background catalog discovery across server and standalone Android APK to auto-refresh every 15 minutes with zero AI calls/credits, prioritizing English and Hindi titles and retaining other languages only when English or Hindi audio/subtitles exist.
+- **Audio, Subtitles & Video Player Fixes**: Eliminated stream reloads when switching audio tracks, preserved subtitle selections and Blob URLs across track toggles, added server `ffprobe` stream discovery, fixed multi-track `TrackGroup` enumeration and override clearing in `CinemaPlayerActivity.kt`, and improved mobile portrait/landscape HUD fit.
+- **Netflix-Style Catalog, Details & Downloads UI**: Redesigned Hero billboard (`N` mark), `MediaPosterCard`, `DetailModal` (stacked CTAs, underlined tabs, season downloads, circular progress rings), `DownloadsView` (segmented device storage bar, stacked series folders, non-expiring APK storage), and dark edge-to-edge Android cutout theming.
+- **Zero-Effort GitHub Auto-Updater & Persistence**: Added automatic startup/resume/15-minute GitHub release checking, background APK download + SHA-256/certificate verification, one-tap install prompting (with auto-retry after unknown-sources permission), and `CinemaStateBridge` state preservation across updates.
+
 ## 1.0.28
 
 - **Netflix UI & Navigation**: Streamlined mobile bottom bar strictly to 5 tabs (`Home`, `Search`, `My List`, `Downloads`, `Profile`), added deterministic non-AI `"Recommended for You"` and `"Recently Added"` swimlanes, and built `ProfileView` with playback preferences, source health monitoring, and JSON library backup/restore.

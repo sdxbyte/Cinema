@@ -14,6 +14,7 @@
     color-scheme: dark;
     overflow-x: hidden;
     overscroll-behavior-y: none;
+    scroll-behavior: smooth;
   }
 
   body {
@@ -23,6 +24,7 @@
     -webkit-touch-callout: none;
     user-select: none;
     -webkit-user-select: none;
+    -webkit-font-smoothing: antialiased;
   }
 
   input, textarea, select, [contenteditable] {
@@ -42,7 +44,7 @@
 @keyframes cinemaViewEnter {
   from {
     opacity: 0;
-    transform: translate3d(0, 8px, 0);
+    transform: translate3d(0, 6px, 0);
   }
   to {
     opacity: 1;
@@ -53,7 +55,7 @@
 @keyframes cinemaSheetUp {
   from {
     opacity: 0;
-    transform: translate3d(0, 28px, 0);
+    transform: translate3d(0, 24px, 0);
   }
   to {
     opacity: 1;
@@ -64,7 +66,7 @@
 @keyframes cinemaModalPop {
   from {
     opacity: 0;
-    transform: scale(0.97) translate3d(0, 8px, 0);
+    transform: scale(0.97) translate3d(0, 6px, 0);
   }
   to {
     opacity: 1;
@@ -82,24 +84,25 @@
 }
 
 .cinema-view-enter {
-  animation: cinemaViewEnter 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: cinemaViewEnter 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .cinema-sheet-up {
-  animation: cinemaSheetUp 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: cinemaSheetUp 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .cinema-modal-pop {
-  animation: cinemaModalPop 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: cinemaModalPop 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .cinema-fade-in {
-  animation: cinemaFadeIn 180ms ease-out both;
+  animation: cinemaFadeIn 160ms ease-out both;
 }
 
 .scrollbar-hide {
   -ms-overflow-style: none;
   scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
 }
 
 .scrollbar-hide::-webkit-scrollbar {
@@ -115,6 +118,9 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
   *, *::before, *::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;

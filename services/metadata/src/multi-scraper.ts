@@ -11,6 +11,7 @@ import {
   extractArchiveSubtitleTracks,
   extractYearFromText,
   getArchiveYearBounds,
+  isEnglishOrHindiCompatible,
   MIN_FEATURE_MOVIE_SECONDS,
   MIN_SERIES_EPISODE_SECONDS,
   MIN_SERIES_EPISODES,
@@ -133,7 +134,7 @@ const ARCHIVE_LANGUAGE_EXPRESSIONS: Record<string, string> = {
   en: '(language:English OR language:eng OR language:en)',
 };
 
-const MULTI_LANG_ROTATION = ['en', 'hi', 'es', 'fr', 'de', 'ja', 'it', 'ru', 'zh', 'ko'];
+const MULTI_LANG_ROTATION = ['en', 'hi'];
 
 function stripHtml(html: string): string {
   return html
@@ -159,14 +160,14 @@ function inferGenres(text: string, fallback: string): string[] {
 }
 
 function parseSeasonEpisodeFromName(name: string): { seasonNumber: number; episodeNumber: number | null } {
-  const sxe = /\bS(\d{1,2})\s*[Ex_-]?(\d{1,3})\b/i.exec(name);
+  const sxe = /(?:^|[^a-zA-Z0-9])S(\d{1,2})\s*[Ex_-]?(\d{1,3})(?=$|[^a-zA-Z0-9])/i.exec(name);
   if (sxe) {
     return {
       seasonNumber: Math.max(1, Number.parseInt(sxe[1], 10)),
       episodeNumber: Number.parseInt(sxe[2], 10),
     };
   }
-  const epOnly = /\b(?:Ep(?:isode)?|Part|Chapter|E)\s*0*(\d{1,3})\b/i.exec(name);
+  const epOnly = /(?:^|[^a-zA-Z0-9])(?:Ep(?:isode)?|Part|Chapter|E)\s*0*(\d{1,3})(?=$|[^a-zA-Z0-9])/i.exec(name);
   if (epOnly) {
     return { seasonNumber: 1, episodeNumber: Number.parseInt(epOnly[1], 10) };
   }
@@ -325,11 +326,12 @@ async function scrapeInternetArchiveMovies(
     '(collection:feature_films OR collection:independent_films OR collection:sci-fi_horror OR collection:film_noir OR collection:comedy_films OR collection:cultfilms OR (licenseurl:*creativecommons* AND (subject:"feature film" OR subject:"full movie" OR subject:"independent film")))';
 
   const targetLang = language && language !== 'all' ? normalizeLanguageCode(language, '') : '';
+  const enHiOrSubFilter = `(${ARCHIVE_LANGUAGE_EXPRESSIONS.en} OR ${ARCHIVE_LANGUAGE_EXPRESSIONS.hi} OR closed_caption:true)`;
   const langFilter = targetLang && ARCHIVE_LANGUAGE_EXPRESSIONS[targetLang]
     ? ` AND ${ARCHIVE_LANGUAGE_EXPRESSIONS[targetLang]}`
     : !cleanQ && page % 2 === 0
       ? ` AND ${ARCHIVE_LANGUAGE_EXPRESSIONS[MULTI_LANG_ROTATION[(page - 1) % MULTI_LANG_ROTATION.length]]}`
-      : '';
+      : ` AND ${enHiOrSubFilter}`;
 
   const effectiveYearRange =
     yearRange && yearRange !== 'all'
@@ -394,8 +396,13 @@ async function scrapeInternetArchiveSeries(
   const seriesCollections =
     '(collection:classic_tv OR collection:television OR collection:television_shows OR subject:"complete series" OR subject:"television series" OR subject:"tv series" OR subject:"web series" OR title:"Complete Series")';
   const targetLang = language && language !== 'all' ? normalizeLanguageCode(language, '') : '';
+  const enHiSeriesFilter = `(${ARCHIVE_LANGUAGE_EXPRESSIONS.en} OR ${ARCHIVE_LANGUAGE_EXPRESSIONS.hi} OR closed_caption:true)`;
   const langFilter =
-    targetLang && ARCHIVE_LANGUAGE_EXPRESSIONS[targetLang] ? ` AND ${ARCHIVE_LANGUAGE_EXPRESSIONS[targetLang]}` : '';
+    targetLang && ARCHIVE_LANGUAGE_EXPRESSIONS[targetLang]
+      ? ` AND ${ARCHIVE_LANGUAGE_EXPRESSIONS[targetLang]}`
+      : !cleanQ && page % 2 === 0
+        ? ` AND ${ARCHIVE_LANGUAGE_EXPRESSIONS[MULTI_LANG_ROTATION[(page - 1) % MULTI_LANG_ROTATION.length]]}`
+        : ` AND ${enHiSeriesFilter}`;
   const effectiveYearRange =
     yearRange && yearRange !== 'all' ? yearRange : !cleanQ && page % 2 === 1 ? '2000-2026' : undefined;
   const yearFilter = getArchiveYearBounds(effectiveYearRange);
@@ -582,15 +589,11 @@ async function scrapeWikiFlix(
   const sections = [
     { prop: '364', q: '1860', lang: 'en', genre: 'Drama' }, // English
     { prop: '364', q: '1568', lang: 'hi', genre: 'Drama' }, // Hindi
-    { prop: '364', q: '1321', lang: 'es', genre: 'Drama' }, // Spanish
-    { prop: '364', q: '150', lang: 'fr', genre: 'Drama' }, // French
-    { prop: '364', q: '188', lang: 'de', genre: 'Drama' }, // German
-    { prop: '364', q: '5287', lang: 'ja', genre: 'Drama' }, // Japanese
-    { prop: '364', q: '652', lang: 'it', genre: 'Drama' }, // Italian
-    { prop: '364', q: '7737', lang: 'ru', genre: 'Drama' }, // Russian
     { prop: '136', q: '157443', lang: 'en', genre: 'Comedy' }, // Comedy
     { prop: '136', q: '157394', lang: 'en', genre: 'Sci-Fi' }, // Sci-Fi/Fantasy
     { prop: '361', q: '823422', lang: 'en', genre: 'Drama' }, // National Film Registry
+    { prop: '364', q: '1860', lang: 'en', genre: 'Thriller' }, // English Thriller/Noir fallback
+    { prop: '364', q: '1568', lang: 'hi', genre: 'Drama' }, // Hindi repeat priority
   ];
 
   const normTarget = language && language !== 'all' ? normalizeLanguageCode(language, 'en') : null;
@@ -875,12 +878,12 @@ async function scrapeAgentReachExa(
   yearRange?: string,
 ): Promise<ScrapedMovieCandidate[]> {
   const topics = [
-    'site:archive.org/details creative commons feature film 2015..2025',
-    'site:archive.org/details "full movie" 2018 OR 2020 OR 2022 OR 2024',
-    'site:archive.org/details independent feature film 2005..2020 mp4',
-    'site:archive.org/details hindi full movie 2014 OR 2018 OR 2020',
-    'site:archive.org/details sci-fi horror public domain full movie',
-    'site:archive.org/details french spanish japanese feature film 2000..2025',
+    'site:archive.org/details creative commons english feature film 2015..2025',
+    'site:archive.org/details "full movie" english OR hindi 2018 OR 2020 OR 2022 OR 2024',
+    'site:archive.org/details hindi full movie 2014 OR 2018 OR 2020 OR 2024',
+    'site:archive.org/details dual audio hindi english full movie mp4',
+    'site:archive.org/details sci-fi thriller english subtitles full movie',
+    'site:archive.org/details hindi classic cinema full movie',
   ];
   const langPrefix = language && language !== 'all' ? `${language} ` : '';
   const yearHint =
@@ -1352,11 +1355,25 @@ export async function scrapeMultiSiteCatalog(
     }
   });
 
+  const allowForeignUntranslated = Boolean(
+    language && language !== 'all' && normalizeLanguageCode(language, '') !== 'en' && normalizeLanguageCode(language, '') !== 'hi',
+  );
+
   const uniqueMovies = new Map<string, ScrapedMovieCandidate>();
   const seenTitleLang = new Set<string>();
   for (const m of rawMovies) {
     if (m.durationSeconds < MIN_FEATURE_MOVIE_SECONDS) continue;
     if (STRICT_NON_MOVIE_OR_SERIES_RX.test(`${m.title} ${m.overview}`)) continue;
+    if (
+      !allowForeignUntranslated &&
+      !isEnglishOrHindiCompatible({
+        language: m.language,
+        audioTracks: m.audioTracks,
+        subtitles: m.subtitles,
+      })
+    ) {
+      continue;
+    }
     const baseKey = `${m.title.split(':')[0].toLowerCase().replace(/[^a-z0-9]+/g, '')}:${m.language}`;
     if (!uniqueMovies.has(m.externalRef) && !seenTitleLang.has(baseKey)) {
       uniqueMovies.set(m.externalRef, m);
@@ -1385,6 +1402,18 @@ export async function scrapeMultiSiteCatalog(
         if (STRICT_NON_MOVIE_OR_SERIES_RX.test(`${s.title} ${s.overview}`)) return null;
         const firstEp = s.episodes[0];
         if (!firstEp) return null;
+        const seriesAudio = Array.from(new Set(s.episodes.flatMap((e) => e.audioTracks || [])));
+        const seriesSubs = s.episodes.flatMap((e) => e.subtitles || []);
+        if (
+          !allowForeignUntranslated &&
+          !isEnglishOrHindiCompatible({
+            language: s.language,
+            audioTracks: seriesAudio,
+            subtitles: seriesSubs,
+          })
+        ) {
+          return null;
+        }
         const probe = await verifyStreamStability(firstEp.streamUrl);
         if (!probe.healthy) return null;
         return {

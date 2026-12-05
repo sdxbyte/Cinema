@@ -7,6 +7,7 @@ import {
   Pause,
   Play,
   RefreshCw,
+  Square,
   Trash2,
 } from 'lucide-react';
 import { getLanguageLabel } from '../../services/metadata/src/language-utils.ts';
@@ -53,6 +54,40 @@ function formatAudioSummary(audioTracks?: string[]): string | null {
   const labels = Array.from(new Set(audioTracks.map((c) => getLanguageLabel(c))));
   return labels.length > 1 ? `${labels.slice(0, 2).join(' + ')} Audio` : labels[0];
 }
+
+const CircularRingProgress: React.FC<{ percent: number }> = ({ percent }) => {
+  const radius = 14;
+  const circumference = 2 * Math.PI * radius;
+  const clamped = Math.max(4, Math.min(100, percent));
+  const dashOffset = circumference - (clamped / 100) * circumference;
+
+  return (
+    <span className="relative inline-flex h-9 w-9 items-center justify-center shrink-0">
+      <svg className="h-9 w-9 -rotate-90" viewBox="0 0 36 36" aria-hidden="true">
+        <circle
+          cx="18"
+          cy="18"
+          r={radius}
+          fill="none"
+          stroke="rgba(255,255,255,0.16)"
+          strokeWidth="2.5"
+        />
+        <circle
+          cx="18"
+          cy="18"
+          r={radius}
+          fill="none"
+          stroke="#e50914"
+          strokeWidth="2.5"
+          strokeLinecap="round"
+          strokeDasharray={circumference}
+          strokeDashoffset={dashOffset}
+        />
+      </svg>
+      <Square className="h-2.5 w-2.5 fill-white text-white" aria-hidden="true" />
+    </span>
+  );
+};
 
 export const DownloadsView: React.FC<DownloadsViewProps> = ({
   entries,
@@ -142,9 +177,16 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
 
   const effectiveUsedBytes = quota.isNativeDevice ? quota.usageBytes : downloadedTotalBytes;
   const freeBytes = quota.supported ? Math.max(0, quota.quotaBytes - quota.usageBytes) : 0;
-  const usedPct =
+  const cinemaPct =
     quota.supported && quota.quotaBytes > 0
-      ? Math.min(100, Math.max(effectiveUsedBytes > 0 ? 1 : 0, Math.round((effectiveUsedBytes / quota.quotaBytes) * 100)))
+      ? Math.min(90, Math.max(downloadedTotalBytes > 0 ? 2 : 0, Math.round((downloadedTotalBytes / quota.quotaBytes) * 100)))
+      : downloadedTotalBytes > 0
+        ? 8
+        : 0;
+  const otherUsedBytes = Math.max(0, effectiveUsedBytes - downloadedTotalBytes);
+  const otherPct =
+    quota.supported && quota.quotaBytes > 0
+      ? Math.min(100 - cinemaPct, Math.round((otherUsedBytes / quota.quotaBytes) * 100))
       : 0;
 
   const toggleSeriesGroup = (key: string) => {
@@ -160,43 +202,51 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
           : 0;
     const isActive = item.status === 'downloading' || item.status === 'queued';
     const audioSummary = formatAudioSummary(item.audioTracks);
+    const subtitleSummary =
+      item.subtitles && item.subtitles.length > 0
+        ? `${item.subtitles.length} Sub${item.subtitles.length === 1 ? '' : 's'}`
+        : null;
     const sizeLabel = item.totalBytes > 0 ? formatBytes(item.totalBytes) : formatBytes(item.bytesDownloaded);
 
     return (
       <div
         key={item.assetId}
-        className={`flex flex-col sm:flex-row sm:items-center justify-between gap-3.5 ${
-          compact ? 'px-4 py-3 bg-[#141414]/60' : 'p-4 sm:p-5'
+        className={`flex items-center justify-between gap-3 ${
+          compact ? 'px-4 py-3 bg-[#141414]/65' : 'px-4 py-3.5 sm:px-5'
         }`}
       >
-        <div className="flex items-center gap-3.5 min-w-0">
-          {!compact && (
-            <button
-              type="button"
-              disabled={item.status !== 'completed'}
-              onClick={() => item.status === 'completed' && onPlayOffline(item)}
-              aria-label={item.status === 'completed' ? `Play ${displayTitle || item.title}` : displayTitle || item.title}
-              className="relative h-16 w-24 rounded-md overflow-hidden border border-white/10 bg-[#141414] shrink-0 group disabled:cursor-default"
-            >
-              {item.posterUrl ? (
-                <img
-                  src={item.posterUrl}
-                  alt={displayTitle || item.title}
-                  referrerPolicy="no-referrer"
-                  className="h-full w-full object-cover"
-                />
-              ) : (
-                <div className="h-full w-full bg-zinc-900" />
-              )}
-              {item.status === 'completed' && (
-                <span className="absolute inset-0 flex items-center justify-center bg-black/40 group-hover:bg-black/25 transition-colors">
-                  <span className="flex h-8 w-8 items-center justify-center rounded-full border border-white/80 bg-black/60 text-white">
-                    <Play className="h-3.5 w-3.5 fill-current ml-0.5" />
-                  </span>
+        <div className="flex items-center gap-3.5 min-w-0 flex-1">
+          <button
+            type="button"
+            disabled={item.status !== 'completed'}
+            onClick={() => item.status === 'completed' && onPlayOffline(item)}
+            aria-label={
+              item.status === 'completed'
+                ? `Play ${displayTitle || item.title}`
+                : displayTitle || item.title
+            }
+            className={`relative ${
+              compact ? 'h-14 w-24' : 'h-16 w-28'
+            } rounded overflow-hidden border border-white/10 bg-[#141414] shrink-0 group disabled:cursor-default`}
+          >
+            {item.posterUrl ? (
+              <img
+                src={item.posterUrl}
+                alt={displayTitle || item.title}
+                referrerPolicy="no-referrer"
+                className="h-full w-full object-cover"
+              />
+            ) : (
+              <div className="h-full w-full bg-zinc-900" />
+            )}
+            {item.status === 'completed' && (
+              <span className="absolute inset-0 flex items-center justify-center bg-black/40 group-hover:bg-black/25 transition-colors">
+                <span className="flex h-8 w-8 items-center justify-center rounded-full border border-white/85 bg-black/65 text-white">
+                  <Play className="h-3.5 w-3.5 fill-current ml-0.5" />
                 </span>
-              )}
-            </button>
-          )}
+              </span>
+            )}
+          </button>
 
           <div className="min-w-0 flex-1 space-y-1">
             <h3 className="text-sm font-semibold text-white truncate">{displayTitle || item.title}</h3>
@@ -223,6 +273,12 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
                   <span>{audioSummary}</span>
                 </>
               )}
+              {subtitleSummary && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span>{subtitleSummary}</span>
+                </>
+              )}
               {sizeLabel !== '0 B' && (
                 <>
                   <span aria-hidden="true">·</span>
@@ -232,9 +288,12 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
             </div>
 
             {isActive && (
-              <div className="pt-1 flex items-center gap-2 max-w-xs">
+              <div className="pt-0.5 flex items-center gap-2 max-w-xs">
                 <div className="h-1 flex-1 overflow-hidden rounded-full bg-white/15">
-                  <div className="h-full bg-[#e50914] transition-all" style={{ width: `${Math.max(4, pct)}%` }} />
+                  <div
+                    className="h-full bg-[#e50914] transition-all"
+                    style={{ width: `${Math.max(4, pct)}%` }}
+                  />
                 </div>
                 {item.speedBytesPerSec > 0 && (
                   <span className="text-[11px] font-mono text-zinc-400 tabular-nums shrink-0">
@@ -251,12 +310,12 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
           </div>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 shrink-0">
           {item.status === 'completed' && (
             <button
               type="button"
               onClick={() => onPlayOffline(item)}
-              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-md bg-white px-4 py-2 text-xs font-bold text-black hover:bg-white/90 whitespace-nowrap active:scale-95 transition-transform"
+              className="hidden sm:inline-flex min-h-[44px] items-center gap-1.5 rounded bg-white px-4 py-2 text-xs font-bold text-black hover:bg-white/90 whitespace-nowrap active:scale-95 transition-transform"
             >
               <Play className="h-3.5 w-3.5 fill-current" />
               Play Offline
@@ -267,7 +326,18 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
             <button
               type="button"
               onClick={() => onPause(item.assetId)}
-              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-md border border-white/15 bg-white/5 px-3.5 py-2 text-xs font-medium text-zinc-200 hover:bg-white/10 whitespace-nowrap"
+              aria-label={`Pause ${displayTitle || item.title}`}
+              className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-full text-zinc-200 hover:bg-white/10"
+            >
+              <CircularRingProgress percent={pct} />
+            </button>
+          )}
+
+          {isActive && (
+            <button
+              type="button"
+              onClick={() => onPause(item.assetId)}
+              className="hidden sm:inline-flex min-h-[44px] items-center gap-1.5 rounded border border-white/15 bg-white/5 px-3 py-2 text-xs font-medium text-zinc-200 hover:bg-white/10 whitespace-nowrap"
             >
               <Pause className="h-3.5 w-3.5" />
               Pause
@@ -278,7 +348,7 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
             <button
               type="button"
               onClick={() => onResumeOrRetry(item)}
-              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-md border border-white/15 bg-white/5 px-3.5 py-2 text-xs font-medium text-zinc-200 hover:bg-white/10 whitespace-nowrap"
+              className="inline-flex min-h-[44px] items-center gap-1.5 rounded border border-white/15 bg-white/5 px-3.5 py-2 text-xs font-medium text-white hover:bg-white/10 whitespace-nowrap"
             >
               <RefreshCw className="h-3.5 w-3.5" />
               {item.status === 'paused' ? 'Resume' : 'Retry'}
@@ -289,7 +359,7 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
             type="button"
             onClick={() => onDelete(item.assetId)}
             aria-label={`Delete ${displayTitle || item.title}`}
-            className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-md border border-white/15 bg-white/5 px-3 py-2 text-xs font-medium text-zinc-300 hover:text-[#e50914] hover:border-[#e50914]/40 whitespace-nowrap"
+            className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-full text-zinc-400 hover:text-[#e50914] hover:bg-white/10 whitespace-nowrap"
           >
             <Trash2 className="h-4 w-4" />
           </button>
@@ -299,16 +369,18 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
   };
 
   return (
-    <section className="mx-auto max-w-[1440px] px-4 sm:px-6 lg:px-12 pt-5 space-y-5">
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 border-b border-white/[0.08] pb-5">
+    <section className="mx-auto max-w-[1440px] px-4 sm:px-6 lg:px-12 pt-4 pb-8 space-y-5">
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 border-b border-white/[0.08] pb-4">
         <div>
-          <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-white">Downloads</h1>
+          <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-white">
+            Downloads
+          </h1>
           <p className="mt-1 text-xs sm:text-sm text-[#b3b3b3]">
-            Saved privately inside CINEMA until you delete them. Watch anytime offline with subtitles and audio.
+            Stored privately inside CINEMA APK · Never expires until you delete.
           </p>
         </div>
 
-        <div className="flex items-center gap-1 rounded-md bg-[#181818] p-1 border border-white/[0.08] self-start">
+        <div className="flex items-center gap-4 border-b border-white/[0.06] self-start">
           {([
             { id: 'all', label: 'All' },
             { id: 'active', label: 'Downloading' },
@@ -318,8 +390,10 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
               key={tab.id}
               type="button"
               onClick={() => setFilter(tab.id)}
-              className={`rounded px-3 min-h-[36px] text-xs font-medium transition-colors whitespace-nowrap ${
-                filter === tab.id ? 'bg-white text-black font-semibold' : 'text-[#b3b3b3] hover:text-white'
+              className={`min-h-[40px] px-1 text-xs font-semibold transition-colors whitespace-nowrap border-b-2 ${
+                filter === tab.id
+                  ? 'border-[#e50914] text-white'
+                  : 'border-transparent text-[#b3b3b3] hover:text-white'
               }`}
             >
               {tab.label}
@@ -329,25 +403,35 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
       </div>
 
       {/* Netflix App Internal Storage Meter */}
-      <div className="rounded-lg border border-white/[0.08] bg-[#181818] p-4 sm:p-5 space-y-2.5">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5">
+      <div className="rounded-lg border border-white/[0.08] bg-[#181818] p-4 space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
             <HardDrive className="h-4 w-4 text-[#e50914] shrink-0" aria-hidden="true" />
             <span className="text-sm font-semibold text-white">
-              {quota.isNativeDevice ? 'App Internal Storage' : 'In-App Storage'}
+              {quota.isNativeDevice ? 'Device App Storage' : 'In-App Storage'}
             </span>
           </div>
-          <p className="text-xs text-[#b3b3b3] font-mono tabular-nums">
-            <span className="text-white font-semibold">{formatBytes(effectiveUsedBytes)}</span> used by CINEMA
-            {quota.supported ? ` · ${formatBytes(freeBytes)} free` : ''}
-          </p>
+          <div className="flex flex-wrap items-center gap-3 text-[11px] font-mono tabular-nums text-[#b3b3b3]">
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-2 w-2 rounded-sm bg-[#e50914]" aria-hidden="true" />
+              CINEMA: <strong className="text-white">{formatBytes(downloadedTotalBytes)}</strong>
+            </span>
+            {quota.supported && (
+              <span>
+                Free: <strong className="text-white">{formatBytes(freeBytes)}</strong>
+              </span>
+            )}
+          </div>
         </div>
 
-        {quota.supported && (
-          <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/10">
-            <div className="h-full bg-[#e50914] transition-all" style={{ width: `${usedPct}%` }} />
-          </div>
-        )}
+        <div className="h-2 w-full overflow-hidden rounded-full bg-[#2b2b30] flex">
+          {cinemaPct > 0 && (
+            <div className="h-full bg-[#e50914] transition-all" style={{ width: `${cinemaPct}%` }} />
+          )}
+          {otherPct > 0 && (
+            <div className="h-full bg-zinc-500 transition-all" style={{ width: `${otherPct}%` }} />
+          )}
+        </div>
       </div>
 
       {filtered.length === 0 ? (
@@ -357,15 +441,15 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
               ? 'No active downloads'
               : filter === 'completed'
                 ? 'No downloaded titles yet'
-                : 'Movies and episodes you download appear here'}
+                : 'Movies and series you download appear here'}
           </p>
           <p className="text-xs sm:text-sm text-[#b3b3b3] max-w-md mx-auto">
-            Downloads live privately inside the app with zero expiration and never clutter your phone or device folders.
+            One-tap downloads stay privately inside CINEMA with audio tracks and subtitles ready offline.
           </p>
         </div>
       ) : (
         <div className="space-y-3">
-          {/* Netflix Series Groups */}
+          {/* Netflix Stacked Series Folders */}
           {groupedList.seriesGroups.map((group) => {
             const expanded = expandedSeries[group.key] ?? true;
             const completedCount = group.episodes.filter((e) => e.status === 'completed').length;
@@ -378,11 +462,13 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
                   type="button"
                   onClick={() => toggleSeriesGroup(group.key)}
                   aria-expanded={expanded}
-                  className="w-full p-4 flex items-center justify-between gap-3 text-left hover:bg-white/[0.03] transition-colors min-h-[72px]"
+                  className="w-full p-4 flex items-center justify-between gap-3 text-left hover:bg-white/[0.03] transition-colors min-h-[76px]"
                 >
                   <div className="flex items-center gap-3.5 min-w-0">
-                    <div className="relative h-14 w-20 shrink-0">
-                      <div className="absolute -top-1 left-1 right-1 h-full rounded bg-white/15" />
+                    {/* Netflix Multi-Episode Stacked Folder Thumbnail */}
+                    <div className="relative h-14 w-24 shrink-0 mt-1">
+                      <div className="absolute -top-1.5 left-2 right-2 h-full rounded bg-white/10" />
+                      <div className="absolute -top-0.5 left-1 right-1 h-full rounded bg-white/20" />
                       {group.posterUrl ? (
                         <img
                           src={group.posterUrl}
@@ -399,7 +485,7 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
                       <p className="text-xs text-[#b3b3b3] tabular-nums">
                         {group.episodes.length} Episode{group.episodes.length === 1 ? '' : 's'}
                         {completedCount > 0 && completedCount < group.episodes.length
-                          ? ` (${completedCount} ready)`
+                          ? ` (${completedCount} saved)`
                           : ''}
                         {group.totalBytes > 0 ? ` · ${formatBytes(group.totalBytes)}` : ''}
                       </p>

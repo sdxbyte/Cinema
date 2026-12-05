@@ -489,6 +489,17 @@ export class CinemaDatabase {
           `);
         },
       },
+      {
+        version: 4,
+        name: 'scrape_interval_15m',
+        up: () => {
+          this.db.exec(`
+            UPDATE scrape_sources
+            SET interval_minutes = 15, updated_at = '${new Date().toISOString()}'
+            WHERE interval_minutes > 15;
+          `);
+        },
+      },
     ];
 
     const pending = migrations.filter((m) => !applied.has(m.version));
@@ -2832,7 +2843,7 @@ export class CinemaDatabase {
 
     const upsertSource = this.db.prepare(`
       INSERT INTO scrape_sources (id, name, enabled, interval_minutes, last_run_at, last_status, last_error, items_added, total_runs, updated_at)
-      VALUES (?, ?, 1, 360, ?, ?, ?, ?, 1, ?)
+      VALUES (?, ?, 1, 15, ?, ?, ?, ?, 1, ?)
       ON CONFLICT(id) DO UPDATE SET
         last_run_at = excluded.last_run_at,
         last_status = excluded.last_status,

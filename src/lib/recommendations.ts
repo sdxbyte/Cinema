@@ -1,5 +1,6 @@
 import type { MovieItem, SeriesItem, WatchProgressRecord } from '../../packages/shared/src/types.ts';
 import { normalizeLanguageCode } from '../../services/metadata/src/language-utils.ts';
+import { readPersistentState, writePersistentState } from './persistent-state.ts';
 
 export type RecommendedCatalogEntry =
   | { kind: 'movie'; item: MovieItem; year: number; rating: number; score: number; reason: string }
@@ -198,7 +199,7 @@ const BACKUP_PREF_KEYS = [
 export function exportCinemaLibraryBackup(): CinemaLibraryBackup {
   const safeParse = (key: string): unknown[] => {
     try {
-      const raw = window.localStorage.getItem(key);
+      const raw = readPersistentState(key);
       const parsed = raw ? JSON.parse(raw) : [];
       return Array.isArray(parsed) ? parsed : [];
     } catch {
@@ -208,7 +209,7 @@ export function exportCinemaLibraryBackup(): CinemaLibraryBackup {
   const preferences: Record<string, string> = {};
   for (const key of BACKUP_PREF_KEYS) {
     try {
-      const val = window.localStorage.getItem(key);
+      const val = readPersistentState(key);
       if (val !== null) preferences[key] = val;
     } catch {
       // Ignore storage error
@@ -231,22 +232,22 @@ export function restoreCinemaLibraryBackup(rawJson: string): { restoredItems: nu
   }
   let count = 0;
   if (Array.isArray(parsed.watchlist)) {
-    window.localStorage.setItem('cinema_guest_watchlist_v1', JSON.stringify(parsed.watchlist));
+    writePersistentState('cinema_guest_watchlist_v1', JSON.stringify(parsed.watchlist));
     count += parsed.watchlist.length;
   }
   if (Array.isArray(parsed.favorites)) {
-    window.localStorage.setItem('cinema_guest_favorites_v1', JSON.stringify(parsed.favorites));
+    writePersistentState('cinema_guest_favorites_v1', JSON.stringify(parsed.favorites));
     count += parsed.favorites.length;
   }
   if (Array.isArray(parsed.progress)) {
-    window.localStorage.setItem('cinema_guest_progress_v1', JSON.stringify(parsed.progress));
+    writePersistentState('cinema_guest_progress_v1', JSON.stringify(parsed.progress));
     count += parsed.progress.length;
   }
   if (parsed.preferences && typeof parsed.preferences === 'object') {
     for (const key of BACKUP_PREF_KEYS) {
       const val = parsed.preferences[key];
       if (typeof val === 'string') {
-        window.localStorage.setItem(key, val);
+        writePersistentState(key, val);
       }
     }
   }

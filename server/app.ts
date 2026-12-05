@@ -208,7 +208,7 @@ export function createCinemaApp(db: CinemaDatabase) {
 
   app.get('/api/scraper/status', (_req, res) => {
     res.json({
-      scheduledIntervalMinutes: 360,
+      scheduledIntervalMinutes: 15,
       aiEnabled: false,
       ...db.getScraperStatus(),
     });
@@ -678,7 +678,19 @@ export function createCinemaApp(db: CinemaDatabase) {
 
     const subtitles: AuthorizedPlaybackPayload['subtitles'] = db
       .getSubtitlesForContent(contentType, contentId)
-      .sort((a, b) => Number(b.isDefault) - Number(a.isDefault) || a.label.localeCompare(b.label))
+      .sort((a, b) => {
+        const rank = (code: string) => {
+          const n = normalizeLanguageCode(code, '');
+          if (n === 'en') return 0;
+          if (n === 'hi') return 1;
+          return 2;
+        };
+        return (
+          rank(a.languageCode) - rank(b.languageCode) ||
+          Number(b.isDefault) - Number(a.isDefault) ||
+          a.label.localeCompare(b.label)
+        );
+      })
       .map((sub) => ({
         id: sub.id,
         languageCode: sub.languageCode,
@@ -689,20 +701,20 @@ export function createCinemaApp(db: CinemaDatabase) {
           : `/api/subtitles/proxy?url=${encodeURIComponent(sub.urlOrKey)}`,
       }));
 
-    // Real ffprobe/ffmpeg inspection for dual-audio MKV or non-English stream accuracy
+    // Real ffprobe/ffmpeg inspection for dual-audio MKV/MP4 stream accuracy (with 2500ms timeout guard)
     if (!isTestEnv && hasFfmpegBinaries()) {
       const mkvAsset = eligibleAssets.find(
         (x) => x.asset.format === 'mkv' && isAllowedRemoteMediaHost(x.asset.storageKeyOrUrl),
       )?.asset;
       const probeTarget =
         mkvAsset ||
-        (isAllowedRemoteMediaHost(asset.storageKeyOrUrl) &&
-        (asset.audioTracks.length > 1 || normalizeLanguageCode(contentLang, 'en') !== 'en')
-          ? asset
-          : null);
+        (isAllowedRemoteMediaHost(asset.storageKeyOrUrl) ? asset : null);
 
       if (probeTarget) {
-        const probe = await probeRemoteStreams(probeTarget.storageKeyOrUrl, contentLang).catch(() => null);
+        const probe = await Promise.race([
+          probeRemoteStreams(probeTarget.storageKeyOrUrl, contentLang).catch(() => null),
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), 2500)),
+        ]);
         if (probe && probe.audioStreams.length > 0) {
           const detectedLangs = Array.from(new Set(probe.audioStreams.map((s) => s.languageCode)));
           db.updateAssetAudioTracks(probeTarget.id, detectedLangs);

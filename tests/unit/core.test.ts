@@ -12,9 +12,11 @@ import {
 import { calculateProgressMetrics, resolveProgressConflict } from '../../packages/playback/src/sync.ts';
 import { listAuthorizedAssets, selectAuthorizedSource } from '../../services/ingestion/src/validator.ts';
 import {
+  isEnglishOrHindiCompatible,
   languageCodesMatch,
   normalizeLanguageCode,
   parseAudioLanguagesFromText,
+  prioritizeEnglishAndHindiSubtitles,
   toIso639_2,
 } from '../../services/metadata/src/language-utils.ts';
 import {
@@ -35,7 +37,19 @@ import os from 'node:os';
 import path from 'node:path';
 import { findActiveCues, parseVttCues } from '../../src/lib/subtitle-cues.ts';
 import { computeDeterministicRecommendations } from '../../src/lib/recommendations.ts';
-import { compareSemverVersions } from '../../src/lib/api.ts';
+import { compareSemverVersions, evaluateAutoUpdateAction } from '../../src/lib/api.ts';
+import {
+  FIFTEEN_MINUTES_MS,
+  hydratePersistentUserState,
+  isCatalogCacheStale,
+  readPersistentState,
+  SIX_HOURS_MS,
+  writePersistentState,
+} from '../../src/lib/persistent-state.ts';
+import {
+  authorizeStandalonePlaybackAsync,
+  scrapeStandaloneCatalog,
+} from '../../src/lib/client-scraper.ts';
 import { CinemaDatabase } from '../../packages/database/src/sqlite-store.ts';
 import type { MediaSource, MovieItem, SourceAdapterConfig } from '../../packages/shared/src/types.ts';
 
@@ -486,7 +500,7 @@ describe('Deterministic Recommendations, SQLite Migrations & Semver Updater Help
     try {
       db = new CinemaDatabase(dbFile);
       const migrations = db.listSchemaMigrations();
-      expect(migrations.map((m) => m.version)).toEqual([1, 2, 3]);
+      expect(migrations.map((m) => m.version)).toEqual([1, 2, 3, 4]);
 
       const backup = db.createDatabaseBackup('test-pre-upgrade');
       expect(backup.backupPath).toBeTruthy();
@@ -506,7 +520,7 @@ describe('Deterministic Recommendations, SQLite Migrations & Semver Updater Help
 
       const status = db.getScraperStatus();
       expect(status.lastRunAt).toBeTruthy();
-      expect(status.migrations).toHaveLength(3);
+      expect(status.migrations).toHaveLength(4);
       const ia = status.sources.find((s) => s.name === 'Internet Archive');
       const wiki = status.sources.find((s) => s.name === 'WikiFlix');
       expect(ia?.lastStatus).toBe('success');
@@ -524,5 +538,325 @@ describe('Deterministic Recommendations, SQLite Migrations & Semver Updater Help
     expect(compareSemverVersions('1.1.0', '1.0.99')).toBe(1);
     expect(compareSemverVersions('1.0.28', 'v1.0.28')).toBe(0);
     expect(compareSemverVersions('1.0.5', '1.0.12')).toBe(-1);
+  });
+
+  it('mirrors and re-hydrates persistent user state via CinemaStateBridge and evaluates 6-hour catalog staleness', () => {
+    const nativeStore = new Map<string, string>([
+      [
+        'cinema_guest_watchlist_v1',
+        JSON.stringify([{ contentType: 'movie', contentId: 'm1', createdAt: '2026-01-01T00:00:00.000Z' }]),
+      ],
+      ['cinema_audio_lang_v1', 'hi'],
+    ]);
+    const localMap = new Map<string, string>();
+    const prevWindow = (globalThis as unknown as { window?: unknown }).window;
+
+    (globalThis as unknown as { window: unknown }).window = {
+      localStorage: {
+        getItem: (k: string) => localMap.get(k) ?? null,
+        setItem: (k: string, v: string) => {
+          localMap.set(k, v);
+        },
+        removeItem: (k: string) => {
+          localMap.delete(k);
+        },
+      },
+      CinemaStateBridge: {
+        getItem: (k: string) => nativeStore.get(k) ?? null,
+        setItem: (k: string, v: string) => {
+          nativeStore.set(k, v);
+        },
+        removeItem: (k: string) => {
+          nativeStore.delete(k);
+        },
+      },
+    };
+
+    try {
+      expect(hydratePersistentUserState()).toBe(2);
+      expect(localMap.get('cinema_audio_lang_v1')).toBe('hi');
+      expect(readPersistentState('cinema_guest_watchlist_v1')).toContain('m1');
+
+      writePersistentState('cinema_subtitle_lang_v1', 'es');
+      expect(localMap.get('cinema_subtitle_lang_v1')).toBe('es');
+      expect(nativeStore.get('cinema_subtitle_lang_v1')).toBe('es');
+
+      const now = Date.parse('2026-12-04T12:00:00.000Z');
+      expect(isCatalogCacheStale('2026-12-04T11:30:00.000Z', SIX_HOURS_MS, now)).toBe(false);
+      expect(isCatalogCacheStale('2026-12-04T05:00:00.000Z', SIX_HOURS_MS, now)).toBe(true);
+      expect(isCatalogCacheStale(null, SIX_HOURS_MS, now)).toBe(true);
+    } finally {
+      if (prevWindow === undefined) {
+        delete (globalThis as unknown as { window?: unknown }).window;
+      } else {
+        (globalThis as unknown as { window: unknown }).window = prevWindow;
+      }
+    }
+  });
+
+  it('auto-scrapes and adds new movies and multi-season series in standalone mode without AI', async () => {
+    const prevFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('archive.org/advancedsearch.php') && url.includes('feature_films')) {
+        return new Response(
+          JSON.stringify({
+            response: {
+              docs: [
+                {
+                  identifier: 'auto_movie_test_2025',
+                  title: 'Solaris Horizon (2025)',
+                  year: 2025,
+                  description: 'Independent open-license sci-fi feature film.',
+                  language: 'en',
+                },
+              ],
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('archive.org/advancedsearch.php') && url.includes('classic_tv')) {
+        return new Response(
+          JSON.stringify({
+            response: {
+              docs: [
+                {
+                  identifier: 'auto_series_test_2025',
+                  title: 'Orbit Watch Complete Series',
+                  year: 2024,
+                  description: 'Open anthology sci-fi series.',
+                  language: 'en',
+                },
+              ],
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('archive.org/metadata/auto_movie_test_2025/files')) {
+        return new Response(
+          JSON.stringify({
+            result: [{ name: 'solaris_horizon_1080p.mp4', size: '45000000', length: '5400' }],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('archive.org/metadata/auto_series_test_2025/files')) {
+        return new Response(
+          JSON.stringify({
+            result: [
+              { name: 'Orbit_S01E01_Pilot.mp4', size: '25000000', length: '1800' },
+              { name: 'Orbit_S01E02_Signal.mp4', size: '24000000', length: '1750' },
+              { name: 'Orbit_S02E01_Return.mp4', size: '26000000', length: '1820' },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(JSON.stringify({}), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }) as typeof fetch;
+
+    try {
+      const result = await scrapeStandaloneCatalog(undefined, 1, undefined, undefined, { forceLive: true });
+      const addedMovie = result.movies.find((m) => m.id === 'ia-movie:auto_movie_test_2025');
+      const addedSeries = result.series.find((s) => s.id === 'ia-series:auto_series_test_2025');
+      expect(addedMovie).toBeTruthy();
+      expect(addedMovie?.releaseYear).toBe(2025);
+      expect(addedSeries).toBeTruthy();
+      expect(addedSeries?.seasons.length).toBe(2);
+      expect(addedSeries?.seasons[0].episodes.length).toBe(2);
+      expect(addedSeries?.seasons[1].episodes[0].id).toBe('ia-series:auto_series_test_2025:s2ep1');
+
+      const movieAuth = await authorizeStandalonePlaybackAsync('movie', 'ia-movie:auto_movie_test_2025');
+      expect(movieAuth?.streamUrl).toContain('auto_movie_test_2025/solaris_horizon_1080p.mp4');
+
+      const epAuth = await authorizeStandalonePlaybackAsync('episode', 'ia-series:auto_series_test_2025:s2ep1');
+      expect(epAuth?.streamUrl).toContain('auto_series_test_2025/Orbit_S02E01_Return.mp4');
+    } finally {
+      globalThis.fetch = prevFetch;
+    }
+  });
+
+  it('persists newly scraped movies and series deterministically into SQLite without duplicates', () => {
+    const db = new CinemaDatabase(':memory:');
+    try {
+      const mInsertedFirst = db.upsertScrapedMovie({
+        externalRef: 'ia-movie:unit_test_film',
+        sourceSite: 'Internet Archive',
+        title: 'Unit Test Feature Film',
+        overview: 'Public-domain drama film.',
+        releaseYear: 2024,
+        runtimeMinutes: 95,
+        language: 'hi',
+        posterUrl: 'https://archive.org/services/img/unit_test_film',
+        backdropUrl: 'https://archive.org/services/img/unit_test_film',
+        rating: 7.8,
+        genres: ['Drama'],
+        streamUrl: 'https://archive.org/download/unit_test_film/film.mp4',
+        format: 'mp4',
+        qualityLabel: '1080p',
+        fileSizeBytes: 50_000_000,
+        durationSeconds: 5700,
+        subtitleUrl: null,
+        attributionText: 'Internet Archive',
+      });
+      const mInsertedDup = db.upsertScrapedMovie({
+        externalRef: 'ia-movie:unit_test_film',
+        sourceSite: 'Internet Archive',
+        title: 'Unit Test Feature Film',
+        overview: 'Duplicate entry.',
+        releaseYear: 2024,
+        runtimeMinutes: 95,
+        language: 'hi',
+        posterUrl: null,
+        backdropUrl: null,
+        rating: 7.8,
+        genres: ['Drama'],
+        streamUrl: 'https://archive.org/download/unit_test_film/film.mp4',
+        format: 'mp4',
+        qualityLabel: '1080p',
+        fileSizeBytes: 50_000_000,
+        durationSeconds: 5700,
+        subtitleUrl: null,
+        attributionText: 'Internet Archive',
+      });
+      expect(mInsertedFirst).toBe(true);
+      expect(mInsertedDup).toBe(false);
+
+      const sInsertedFirst = db.upsertScrapedSeries({
+        externalRef: 'ia-series:unit_test_show',
+        sourceSite: 'Internet Archive TV',
+        title: 'Unit Test Anthology Series',
+        overview: 'Multi-episode public domain series.',
+        firstAirYear: 2023,
+        language: 'en',
+        posterUrl: 'https://archive.org/services/img/unit_test_show',
+        backdropUrl: null,
+        rating: 8.0,
+        genres: ['Sci-Fi'],
+        episodes: [
+          {
+            seasonNumber: 1,
+            episodeNumber: 1,
+            title: 'Episode 1',
+            overview: 'First episode.',
+            runtimeMinutes: 30,
+            streamUrl: 'https://archive.org/download/unit_test_show/ep1.mp4',
+            format: 'mp4',
+            fileSizeBytes: 25_000_000,
+            durationSeconds: 1800,
+            stillUrl: null,
+          },
+          {
+            seasonNumber: 1,
+            episodeNumber: 2,
+            title: 'Episode 2',
+            overview: 'Second episode.',
+            runtimeMinutes: 30,
+            streamUrl: 'https://archive.org/download/unit_test_show/ep2.mp4',
+            format: 'mp4',
+            fileSizeBytes: 26_000_000,
+            durationSeconds: 1800,
+            stillUrl: null,
+          },
+        ],
+      });
+      expect(sInsertedFirst).toBe(true);
+      expect(db.listMovies(false).some((m) => m.title === 'Unit Test Feature Film')).toBe(true);
+      const foundSeries = db.listSeries(false).find((s) => s.title === 'Unit Test Anthology Series');
+      expect(foundSeries?.seasons[0]?.episodes.length).toBe(2);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('enforces English and Hindi filtering, ranks En/Hi subtitles first, and uses 15-minute cache TTL', () => {
+    expect(isEnglishOrHindiCompatible({ language: 'en' })).toBe(true);
+    expect(isEnglishOrHindiCompatible({ language: 'hi' })).toBe(true);
+    expect(isEnglishOrHindiCompatible({ language: 'fr', subtitleLanguages: ['en'] })).toBe(true);
+    expect(isEnglishOrHindiCompatible({ language: 'ja', audioTracks: ['hi'] })).toBe(true);
+    expect(isEnglishOrHindiCompatible({ language: 'fr', subtitleLanguages: ['de'] })).toBe(false);
+    expect(isEnglishOrHindiCompatible({ language: 'ru' })).toBe(false);
+
+    const ranked = prioritizeEnglishAndHindiSubtitles([
+      { languageCode: 'fr', label: 'French', url: 'https://cdn.example.org/fr.srt' },
+      { languageCode: 'hi', label: 'Hindi', url: 'https://cdn.example.org/hi.vtt' },
+      { languageCode: 'en', label: 'English', url: 'https://cdn.example.org/en.srt' },
+      { languageCode: 'en', label: 'English', url: 'https://cdn.example.org/en.vtt' },
+    ]);
+    expect(ranked[0].languageCode).toBe('en');
+    expect(ranked[0].url).toContain('.vtt');
+    expect(ranked[2].languageCode).toBe('hi');
+
+    expect(FIFTEEN_MINUTES_MS).toBe(15 * 60 * 1000);
+    const now = Date.parse('2026-12-04T12:00:00.000Z');
+    expect(isCatalogCacheStale('2026-12-04T11:50:00.000Z', FIFTEEN_MINUTES_MS, now)).toBe(false);
+    expect(isCatalogCacheStale('2026-12-04T11:44:00.000Z', FIFTEEN_MINUTES_MS, now)).toBe(true);
+  });
+
+  it('auto-downloads newer GitHub APKs and prompts install only when verified ready', () => {
+    const baseCheck = {
+      currentVersionName: '1.0.28',
+      currentVersionCode: 28,
+      latestVersion: '1.0.29',
+      updateAvailable: true,
+      releaseNotes: 'Auto update test',
+      releaseUrl: 'https://github.com/sdxbyte/Cinema/releases/tag/v1.0.29',
+      apkDownloadUrl: 'https://github.com/sdxbyte/Cinema/releases/download/v1.0.29/cinema-universal.apk',
+      apkSizeBytes: 25_000_000,
+    };
+
+    expect(
+      evaluateAutoUpdateAction(baseCheck, { status: 'idle', bytesDownloaded: 0, totalBytes: 0, percent: 0 }),
+    ).toBe('start_download');
+
+    expect(
+      evaluateAutoUpdateAction(baseCheck, {
+        status: 'downloading',
+        bytesDownloaded: 5_000_000,
+        totalBytes: 25_000_000,
+        percent: 20,
+      }),
+    ).toBe('poll_progress');
+
+    expect(
+      evaluateAutoUpdateAction(baseCheck, {
+        status: 'ready',
+        bytesDownloaded: 25_000_000,
+        totalBytes: 25_000_000,
+        percent: 100,
+        readyVersion: '1.0.29',
+      }),
+    ).toBe('prompt_install');
+
+    // Supersedes older cached ready APK if an even newer GitHub release arrives
+    expect(
+      evaluateAutoUpdateAction(
+        { ...baseCheck, latestVersion: '1.0.30' },
+        {
+          status: 'ready',
+          bytesDownloaded: 25_000_000,
+          totalBytes: 25_000_000,
+          percent: 100,
+          readyVersion: '1.0.29',
+        },
+      ),
+    ).toBe('start_download');
+
+    // Respects session dismissal until next release or next launch
+    expect(
+      evaluateAutoUpdateAction(
+        baseCheck,
+        {
+          status: 'ready',
+          bytesDownloaded: 25_000_000,
+          totalBytes: 25_000_000,
+          percent: 100,
+          readyVersion: '1.0.29',
+        },
+        '1.0.29',
+      ),
+    ).toBe('none');
   });
 });

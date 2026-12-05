@@ -938,23 +938,32 @@ class CinemaPlayerActivity : AppCompatActivity() {
         val tracks = exo.currentTracks
         val audioGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
         val shownAudioLangs = mutableSetOf<String>()
+        var audioOptionIdx = 0
 
         if (audioGroups.isNotEmpty()) {
-            audioGroups.forEachIndexed { idx, group ->
-                val fmt = group.getTrackFormat(0)
-                val rawCode = fmt.language ?: primaryAudioLanguage
-                val normCode = normalizeLangCode(rawCode)
-                shownAudioLangs.add(normCode)
-                val label = fmt.label ?: "${languageDisplayName(normCode)}${if (idx == 0) " [Original]" else ""}"
-                audioCol.addView(optionRow(label, group.isSelected) {
-                    primaryAudioLanguage = normCode
-                    exo.trackSelectionParameters = exo.trackSelectionParameters
-                        .buildUpon()
-                        .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, 0))
-                        .build()
-                    updateSubtitleStatusLabel(exo.currentTracks)
-                    closeModal()
-                })
+            audioGroups.forEach { group ->
+                for (trackIdx in 0 until group.length) {
+                    if (group.length > 1 && !group.isTrackSupported(trackIdx)) continue
+                    val fmt = group.getTrackFormat(trackIdx)
+                    val rawCode = fmt.language ?: primaryAudioLanguage
+                    val normCode = normalizeLangCode(rawCode)
+                    shownAudioLangs.add(normCode)
+                    val label = fmt.label ?: "${languageDisplayName(normCode)}${if (audioOptionIdx == 0) " [Original]" else ""}"
+                    val isSelected = group.isTrackSelected(trackIdx)
+                    audioOptionIdx += 1
+                    val audioCodes = listOfNotNull(normCode, toIso639Two(normCode)).toTypedArray()
+                    audioCol.addView(optionRow(label, isSelected) {
+                        primaryAudioLanguage = normCode
+                        exo.trackSelectionParameters = exo.trackSelectionParameters
+                            .buildUpon()
+                            .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+                            .setPreferredAudioLanguages(*audioCodes)
+                            .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, trackIdx))
+                            .build()
+                        updateSubtitleStatusLabel(exo.currentTracks)
+                        closeModal()
+                    })
+                }
             }
         }
 
@@ -1015,6 +1024,7 @@ class CinemaPlayerActivity : AppCompatActivity() {
             preferredSubLang = "off"
             exo.trackSelectionParameters = exo.trackSelectionParameters
                 .buildUpon()
+                .clearOverridesOfType(C.TRACK_TYPE_TEXT)
                 .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
                 .build()
             updateSubtitleStatusLabel(exo.currentTracks)
@@ -1022,26 +1032,35 @@ class CinemaPlayerActivity : AppCompatActivity() {
         })
 
         textGroups.forEach { group ->
-            val fmt = group.getTrackFormat(0)
-            val code = fmt.language ?: "en"
-            val label = fmt.label ?: languageDisplayName(code)
-            val isSelected = !textDisabled && group.isSelected
-            subCol.addView(optionRow(label, isSelected) {
-                preferredSubLang = code
-                exo.trackSelectionParameters = exo.trackSelectionParameters
-                    .buildUpon()
-                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
-                    .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, 0))
-                    .build()
-                updateSubtitleStatusLabel(exo.currentTracks)
-                closeModal()
-            })
+            for (trackIdx in 0 until group.length) {
+                val fmt = group.getTrackFormat(trackIdx)
+                val code = normalizeLangCode(fmt.language ?: "en")
+                val label = fmt.label ?: languageDisplayName(code)
+                val isSelected = !textDisabled && group.isTrackSelected(trackIdx)
+                val subCodes = listOfNotNull(code, toIso639Two(code)).toTypedArray()
+                subCol.addView(optionRow(label, isSelected) {
+                    preferredSubLang = code
+                    exo.trackSelectionParameters = exo.trackSelectionParameters
+                        .buildUpon()
+                        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                        .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                        .setPreferredTextLanguages(*subCodes)
+                        .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, trackIdx))
+                        .build()
+                    updateSubtitleStatusLabel(exo.currentTracks)
+                    closeModal()
+                })
+            }
         }
+
+        val dm = resources.displayMetrics
+        val modalWidth = min(dp(560), (dm.widthPixels * 0.90f).toInt())
+        val listHeight = min(dp(190), max(dp(110), (dm.heightPixels * 0.40f).toInt()))
 
         val audioScroll = ScrollView(this).apply { addView(audioCol) }
         val subScroll = ScrollView(this).apply { addView(subCol) }
-        columns.addView(audioScroll, LinearLayout.LayoutParams(0, dp(170), 1f))
-        columns.addView(subScroll, LinearLayout.LayoutParams(0, dp(170), 1f))
+        columns.addView(audioScroll, LinearLayout.LayoutParams(0, listHeight, 1f))
+        columns.addView(subScroll, LinearLayout.LayoutParams(0, listHeight, 1f))
         card.addView(columns)
 
         // Subtitle Size & Style Controls
@@ -1091,7 +1110,7 @@ class CinemaPlayerActivity : AppCompatActivity() {
 
         modalContainer.addView(
             card,
-            FrameLayout.LayoutParams(dp(560), FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER)
+            FrameLayout.LayoutParams(modalWidth, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER)
         )
         modalContainer.visibility = View.VISIBLE
     }
@@ -1343,14 +1362,16 @@ class CinemaPlayerActivity : AppCompatActivity() {
     }
 
     private fun updateSubtitleStatusLabel(tracks: Tracks) {
-        val activeAudio = tracks.groups
-            .firstOrNull { it.type == C.TRACK_TYPE_AUDIO && it.isSelected }
-            ?.getTrackFormat(0)
+        val activeAudioGroup = tracks.groups.firstOrNull { it.type == C.TRACK_TYPE_AUDIO && it.isSelected }
+        val activeAudioIdx = activeAudioGroup?.let { g -> (0 until g.length).firstOrNull { g.isTrackSelected(it) } ?: 0 } ?: 0
+        val activeAudio = activeAudioGroup?.getTrackFormat(activeAudioIdx)
         val audioName = activeAudio?.label ?: languageDisplayName(activeAudio?.language ?: primaryAudioLanguage)
         val textDisabled = player?.trackSelectionParameters?.disabledTrackTypes?.contains(C.TRACK_TYPE_TEXT) == true
-        val activeSub = if (!textDisabled) {
-            tracks.groups.firstOrNull { it.type == C.TRACK_TYPE_TEXT && it.isSelected }?.getTrackFormat(0)
+        val activeSubGroup = if (!textDisabled) {
+            tracks.groups.firstOrNull { it.type == C.TRACK_TYPE_TEXT && it.isSelected }
         } else null
+        val activeSubIdx = activeSubGroup?.let { g -> (0 until g.length).firstOrNull { g.isTrackSelected(it) } ?: 0 } ?: 0
+        val activeSub = activeSubGroup?.getTrackFormat(activeSubIdx)
         val subPart = activeSub?.let { " · ${it.label ?: languageDisplayName(it.language ?: "en")} Subtitles" } ?: ""
         subtitleStatusTv.text = "$currentQualityLabel · $audioName$subPart"
     }

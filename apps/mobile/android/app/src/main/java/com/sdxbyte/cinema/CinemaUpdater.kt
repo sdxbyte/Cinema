@@ -19,13 +19,14 @@ import java.util.concurrent.atomic.AtomicReference
 
 /**
  * GitHub-based in-app self-updater targeting https://github.com/sdxbyte/Cinema releases.
- * Verifies HTTPS GitHub host allowlist, SHA-256 digest when published, package ID match,
- * and signing certificate match before launching Android PackageInstaller via FileProvider.
+ * Verifies HTTPS GitHub host allowlist on every redirect hop, SHA-256 digest when published,
+ * package ID match, and signing certificate match before launching Android PackageInstaller.
  */
 object CinemaUpdater {
 
     private const val GITHUB_LATEST_RELEASE_API = "https://api.github.com/repos/sdxbyte/Cinema/releases/latest"
     private const val UPDATE_APK_FILENAME = "cinema-update.apk"
+    private const val MAX_REDIRECTS = 6
 
     data class UpdateCheckResult(
         val currentVersionName: String,
@@ -53,6 +54,8 @@ object CinemaUpdater {
     private val progressState = AtomicReference(
         UpdateProgressState("idle", 0L, 0L, 0, null, null)
     )
+    @Volatile
+    private var pendingInstallRetry = false
 
     fun getUpdateDir(context: Context): File {
         val dir = File(context.filesDir, "cinema_updates")
@@ -75,16 +78,34 @@ object CinemaUpdater {
         return Triple(versionName, versionCode, certSha)
     }
 
+    /**
+     * Cleans up any previously downloaded APK once the app has already updated to >= that versionCode,
+     * keeping internal app storage tidy across updates.
+     */
+    fun cleanupInstalledUpdateApk(context: Context) {
+        try {
+            val updateDir = getUpdateDir(context)
+            val partFile = File(updateDir, "$UPDATE_APK_FILENAME.part")
+            if (partFile.exists()) partFile.delete()
+
+            val apkFile = File(updateDir, UPDATE_APK_FILENAME)
+            if (!apkFile.exists() || apkFile.length() == 0L) return
+
+            val (_, currentCode, _) = getCurrentAppInfo(context)
+            val archiveInfo = readArchiveInfo(context, apkFile)
+            if (archiveInfo == null ||
+                archiveInfo.packageName != context.packageName ||
+                PackageInfoCompat.getLongVersionCode(archiveInfo) <= currentCode
+            ) {
+                apkFile.delete()
+            }
+        } catch (_: Exception) {
+        }
+    }
+
     fun checkForUpdate(context: Context): UpdateCheckResult {
         val (currentVer, currentCode, _) = getCurrentAppInfo(context)
-        val conn = (URL(GITHUB_LATEST_RELEASE_API).openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
-            connectTimeout = 10_000
-            readTimeout = 12_000
-            instanceFollowRedirects = true
-            setRequestProperty("Accept", "application/vnd.github+json")
-            setRequestProperty("User-Agent", "CINEMA-Android-Updater/1.0")
-        }
+        val conn = openGitHubConnection(GITHUB_LATEST_RELEASE_API, "application/vnd.github+json")
 
         val jsonText = try {
             val code = conn.responseCode
@@ -164,21 +185,13 @@ object CinemaUpdater {
 
             try {
                 if (partFile.exists()) partFile.delete()
-                val conn = (URL(apkUrl).openConnection() as HttpURLConnection).apply {
-                    requestMethod = "GET"
-                    connectTimeout = 15_000
-                    readTimeout = 30_000
-                    instanceFollowRedirects = true
-                    setRequestProperty("User-Agent", "CINEMA-Android-Updater/1.0")
-                    setRequestProperty("Accept-Encoding", "identity")
-                }
+                val conn = openGitHubConnection(apkUrl, "*/*")
 
                 try {
                     val code = conn.responseCode
                     if (code !in 200..299) {
                         throw IllegalStateException("APK download failed (HTTP $code)")
                     }
-                    // Verify final redirect host also belongs cleanly to GitHub CDN
                     if (!isAllowedGitHubAssetUrl(conn.url.toString())) {
                         throw SecurityException("Redirected update host is not allowed")
                     }
@@ -238,17 +251,43 @@ object CinemaUpdater {
         }
     }
 
-    fun getProgress(): UpdateProgressState = progressState.get()
+    /**
+     * Returns current update progress, recovering "ready" state from an already-downloaded
+     * and signature-verified newer APK on disk across app restarts.
+     */
+    fun getProgress(context: Context): UpdateProgressState {
+        val mem = progressState.get()
+        if (mem.status != "idle") return mem
+
+        try {
+            val apkFile = File(getUpdateDir(context), UPDATE_APK_FILENAME)
+            if (apkFile.exists() && apkFile.length() > 0L) {
+                val (_, currentCode, _) = getCurrentAppInfo(context)
+                val archiveInfo = readArchiveInfo(context, apkFile)
+                if (archiveInfo != null && PackageInfoCompat.getLongVersionCode(archiveInfo) > currentCode) {
+                    verifyDownloadedApkSignature(context, apkFile)
+                    val ver = archiveInfo.versionName ?: "latest"
+                    val ready = UpdateProgressState("ready", apkFile.length(), apkFile.length(), 100, null, ver)
+                    progressState.compareAndSet(mem, ready)
+                    return ready
+                }
+            }
+        } catch (_: Exception) {
+        }
+        return mem
+    }
 
     fun installDownloadedApk(context: Context): Pair<Boolean, String> {
         val apkFile = File(getUpdateDir(context), UPDATE_APK_FILENAME)
         if (!apkFile.exists() || apkFile.length() == 0L) {
+            pendingInstallRetry = false
             return false to "no_apk_downloaded"
         }
 
         verifyDownloadedApkSignature(context, apkFile)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
+            pendingInstallRetry = true
             val permIntent = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES).apply {
                 data = Uri.parse("package:${context.packageName}")
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -257,6 +296,7 @@ object CinemaUpdater {
             return false to "permission_required"
         }
 
+        pendingInstallRetry = false
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apkFile)
         val installIntent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, "application/vnd.android.package-archive")
@@ -266,14 +306,63 @@ object CinemaUpdater {
         return true to "installer_launched"
     }
 
-    private fun verifyDownloadedApkSignature(context: Context, apkFile: File) {
+    fun retryPendingInstallIfPermitted(context: Context): Boolean {
+        if (!pendingInstallRetry) return false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
+            return false
+        }
+        return try {
+            val (started, _) = installDownloadedApk(context)
+            started
+        } catch (_: Exception) {
+            pendingInstallRetry = false
+            false
+        }
+    }
+
+    private fun openGitHubConnection(url: String, acceptHeader: String): HttpURLConnection {
+        var currentUrl = url
+        for (hop in 0..MAX_REDIRECTS) {
+            if (!isAllowedGitHubAssetUrl(currentUrl)) {
+                throw SecurityException("Blocked disallowed GitHub redirect target")
+            }
+            val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 15_000
+                readTimeout = 30_000
+                instanceFollowRedirects = false
+                setRequestProperty("Accept", acceptHeader)
+                setRequestProperty("User-Agent", "CINEMA-Android-Updater/1.0")
+                setRequestProperty("Accept-Encoding", "identity")
+            }
+            val code = conn.responseCode
+            if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                val loc = conn.getHeaderField("Location")
+                conn.disconnect()
+                if (loc.isNullOrBlank()) {
+                    throw IllegalStateException("Empty GitHub redirect location (HTTP $code)")
+                }
+                currentUrl = URL(URL(currentUrl), loc).toString()
+                continue
+            }
+            return conn
+        }
+        throw IllegalStateException("Too many GitHub CDN redirects")
+    }
+
+    private fun readArchiveInfo(context: Context, apkFile: File): PackageInfo? {
         val pm = context.packageManager
-        val archiveInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             pm.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.PackageInfoFlags.of(getSigningFlag()))
         } else {
             @Suppress("DEPRECATION")
             pm.getPackageArchiveInfo(apkFile.absolutePath, getSigningFlag().toInt())
-        } ?: throw SecurityException("Unable to inspect downloaded APK archive")
+        }
+    }
+
+    private fun verifyDownloadedApkSignature(context: Context, apkFile: File) {
+        val archiveInfo = readArchiveInfo(context, apkFile)
+            ?: throw SecurityException("Unable to inspect downloaded APK archive")
 
         if (archiveInfo.packageName != context.packageName) {
             throw SecurityException("APK package mismatch (${archiveInfo.packageName})")
@@ -312,12 +401,7 @@ object CinemaUpdater {
     private fun fetchSha256Asset(url: String): String? {
         if (!isAllowedGitHubAssetUrl(url)) return null
         return try {
-            val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 8_000
-                readTimeout = 8_000
-                instanceFollowRedirects = true
-                setRequestProperty("User-Agent", "CINEMA-Android-Updater/1.0")
-            }
+            val conn = openGitHubConnection(url, "*/*")
             try {
                 if (conn.responseCode !in 200..299) return null
                 val text = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
@@ -349,6 +433,7 @@ object CinemaUpdater {
         val host = parsed.host?.lowercase() ?: return false
         return host == "github.com" ||
             host == "api.github.com" ||
+            host.endsWith(".github.com") ||
             host.endsWith(".githubusercontent.com")
     }
 

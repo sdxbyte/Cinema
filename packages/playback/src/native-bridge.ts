@@ -40,11 +40,17 @@ export interface NativeDownloadRequest {
   contentType: 'movie' | 'episode';
   contentId: string;
   title: string;
+  posterUrl?: string | null;
   downloadUrl: string;
   format: string;
   quality: string;
   totalBytes: number;
   checksumSha256?: string | null;
+  audioTracks?: string[];
+  seriesId?: string;
+  seriesTitle?: string;
+  seasonNumber?: number;
+  episodeNumber?: number;
   subtitles?: Array<{ languageCode: string; label: string; url: string }>;
 }
 
@@ -89,6 +95,16 @@ export interface CinemaMedia3Plugin {
     items: Array<{
       assetId: string;
       title?: string;
+      format?: 'mp4' | 'hls' | 'dash' | 'webm' | 'mkv';
+      contentType?: 'movie' | 'episode';
+      contentId?: string;
+      posterUrl?: string;
+      quality?: string;
+      audioTracks?: string[];
+      seriesId?: string;
+      seriesTitle?: string;
+      seasonNumber?: number;
+      episodeNumber?: number;
       status: 'queued' | 'downloading' | 'paused' | 'completed' | 'failed';
       bytesDownloaded: number;
       totalBytes: number;

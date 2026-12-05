@@ -195,9 +195,9 @@ object CinemaDownloadStore {
     }
 
     private fun srtToVtt(raw: String): String {
-        val normalized = raw.replace("\r\n", "\n").trim()
+        val normalized = raw.replace("\uFEFF", "").replace("\r\n", "\n").replace("\r", "\n").trim()
         if (normalized.startsWith("WEBVTT", ignoreCase = true)) {
-            return normalized
+            return "$normalized\n"
         }
         val body = normalized.replace(
             Regex("""(\d{2}:\d{2}:\d{2}),(\d{3})"""),
@@ -214,6 +214,7 @@ object CinemaDownloadStore {
                 val assetSubsDir = getOfflineSubsDir(appContext, assetId)
                 if (!assetSubsDir.exists()) assetSubsDir.mkdirs()
                 val manifest = JSONArray()
+                val seenLangs = mutableSetOf<String>()
 
                 for (i in 0 until subtitles.length()) {
                     val obj = subtitles.optJSONObject(i) ?: continue
@@ -221,6 +222,7 @@ object CinemaDownloadStore {
                     if (!isSafeDownloadUrl(rawUrl)) continue
 
                     val lang = obj.optString("languageCode", "en").ifBlank { "en" }
+                    if (!seenLangs.add(lang)) continue
                     val label = obj.optString("label", lang).ifBlank { lang }
 
                     val conn = (URL(rawUrl).openConnection() as HttpURLConnection).apply {

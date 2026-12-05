@@ -24,6 +24,14 @@ class CinemaMedia3Plugin : Plugin() {
 
     private val updaterExecutor = Executors.newSingleThreadExecutor()
 
+    override fun load() {
+        super.load()
+        updaterExecutor.execute {
+            CinemaUpdater.cleanupInstalledUpdateApk(context)
+            CinemaFastDownloader.recoverInterruptedDownloads(context)
+        }
+    }
+
     @PluginMethod
     fun playMedia(call: PluginCall) {
         val streamUrl = call.getString("streamUrl")
@@ -118,6 +126,15 @@ class CinemaMedia3Plugin : Plugin() {
             CinemaDownloadStore.saveOfflineSubtitles(context, assetId, JSONArray(subsArray.toString()))
         }
 
+        val tracksList = mutableListOf<String>()
+        val tracksJs = call.getArray("audioTracks")
+        if (tracksJs != null) {
+            for (i in 0 until tracksJs.length()) {
+                val lang = tracksJs.optString(i, "").trim()
+                if (lang.isNotEmpty()) tracksList.add(lang)
+            }
+        }
+
         if (CinemaFastDownloader.supportsProgressiveFastDownload(format, downloadUrl)) {
             CinemaFastDownloader.enqueue(
                 context = context,
@@ -126,7 +143,16 @@ class CinemaMedia3Plugin : Plugin() {
                 url = downloadUrl,
                 format = format,
                 hintTotalBytes = totalBytes,
-                expectedSha256 = checksumSha256
+                expectedSha256 = checksumSha256,
+                contentType = call.getString("contentType") ?: "movie",
+                contentId = call.getString("contentId") ?: assetId,
+                posterUrl = call.getString("posterUrl"),
+                quality = call.getString("quality") ?: "720p",
+                audioTracks = tracksList,
+                seriesId = call.getString("seriesId"),
+                seriesTitle = call.getString("seriesTitle"),
+                seasonNumber = call.getInt("seasonNumber"),
+                episodeNumber = call.getInt("episodeNumber")
             )
         } else {
             val request = CinemaDownloadStore.buildRequest(assetId, downloadUrl, title)
@@ -183,6 +209,16 @@ class CinemaMedia3Plugin : Plugin() {
             items.put(JSObject().apply {
                 put("assetId", fast.assetId)
                 put("title", fast.title)
+                put("format", fast.format)
+                put("contentType", fast.contentType)
+                fast.contentId?.let { put("contentId", it) }
+                fast.posterUrl?.let { put("posterUrl", it) }
+                fast.quality?.let { put("quality", it) }
+                if (fast.audioTracks.isNotEmpty()) put("audioTracks", JSArray(fast.audioTracks))
+                fast.seriesId?.let { put("seriesId", it) }
+                fast.seriesTitle?.let { put("seriesTitle", it) }
+                fast.seasonNumber?.let { put("seasonNumber", it) }
+                fast.episodeNumber?.let { put("episodeNumber", it) }
                 put("status", fast.status)
                 put("bytesDownloaded", fast.bytesDownloaded)
                 put("totalBytes", fast.totalBytes)
@@ -310,7 +346,7 @@ class CinemaMedia3Plugin : Plugin() {
 
     @PluginMethod
     fun getGitHubUpdateProgress(call: PluginCall) {
-        val state = CinemaUpdater.getProgress()
+        val state = CinemaUpdater.getProgress(context)
         call.resolve(JSObject().apply {
             put("status", state.status)
             put("bytesDownloaded", state.bytesDownloaded)

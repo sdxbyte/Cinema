@@ -6,7 +6,7 @@ import { CinemaDatabase } from './packages/database/src/sqlite-store.ts';
 import { createCinemaApp } from './server/app.ts';
 import { syncScrapedCatalog } from './services/metadata/src/multi-scraper.ts';
 
-const AUTO_SCRAPE_INTERVAL_MS = 6 * 60 * 60 * 1000;
+export const AUTO_SCRAPE_INTERVAL_MS = 15 * 60 * 1000;
 
 function startAutomatedScraperScheduler(db: CinemaDatabase): () => void {
   if (process.env.NODE_ENV === 'test' || process.env.VITEST || process.env.CINEMA_DISABLE_SCHEDULER === '1') {
@@ -27,9 +27,9 @@ function startAutomatedScraperScheduler(db: CinemaDatabase): () => void {
     }
     running = true;
     const pageToSync = pageCursor;
-    pageCursor = (pageCursor % 8) + 1;
+    pageCursor = (pageCursor % 16) + 1;
     try {
-      await syncScrapedCatalog(db, undefined, 5, pageToSync, undefined, undefined, 'scheduled');
+      await syncScrapedCatalog(db, undefined, 6, pageToSync, undefined, undefined, 'scheduled');
     } catch {
       // Errors are persisted cleanly in scrape_runs without interrupting server lifecycle
     } finally {
@@ -39,7 +39,7 @@ function startAutomatedScraperScheduler(db: CinemaDatabase): () => void {
 
   const bootTimer = setTimeout(() => {
     void runCycleIfDue(true);
-  }, 45_000);
+  }, 20_000);
   bootTimer.unref();
 
   const intervalTimer = setInterval(() => {

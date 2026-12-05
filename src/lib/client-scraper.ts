@@ -5,6 +5,7 @@ import {
   extractArchiveSubtitleTracks,
   extractYearFromText,
   getArchiveYearBounds,
+  isEnglishOrHindiCompatible,
   matchesYearRange,
   MIN_FEATURE_MOVIE_SECONDS,
   MIN_SERIES_EPISODE_SECONDS,
@@ -13,8 +14,9 @@ import {
   parseAudioLanguagesFromText,
   STRICT_NON_MOVIE_OR_SERIES_RX,
 } from '../../services/metadata/src/language-utils.ts';
+import { loadCatalogCache, saveCatalogCache } from './offline-downloads.ts';
 
-interface StandaloneMediaEntry {
+export interface StandaloneMediaEntry {
   streamUrl: string;
   format: MediaFormat;
   durationSeconds: number;
@@ -24,7 +26,24 @@ interface StandaloneMediaEntry {
   subtitles: ExtractedSubtitleTrack[];
 }
 
+export interface StandaloneScrapeResult {
+  movies: MovieItem[];
+  series: SeriesItem[];
+  addedMovies: number;
+  addedSeries: number;
+  sourcesChecked: string[];
+  sourceCounts: {
+    internetArchiveMovies: number;
+    internetArchiveSeries: number;
+    wikiFlix: number;
+    agentReachExa: number;
+  };
+}
+
+const STANDALONE_MEDIA_INDEX_CACHE_KEY = 'standalone_media_index_v1';
 const standaloneMediaIndex = new Map<string, StandaloneMediaEntry>();
+let standaloneIndexHydrated = false;
+let hasCompletedLiveHomeScrape = false;
 let cachedStandaloneCatalog: { movies: MovieItem[]; series: SeriesItem[]; fetchedAt: number } | null = null;
 
 function hydrateBundledSeedCatalog(): { movies: MovieItem[]; series: SeriesItem[] } {
@@ -174,8 +193,84 @@ const BUNDLED_SEED_CATALOG = hydrateBundledSeedCatalog();
 cachedStandaloneCatalog = {
   movies: BUNDLED_SEED_CATALOG.movies,
   series: BUNDLED_SEED_CATALOG.series,
-  fetchedAt: Date.now(),
+  fetchedAt: 0,
 };
+
+export function getBundledSeedCatalog(): { movies: MovieItem[]; series: SeriesItem[] } {
+  return {
+    movies: BUNDLED_SEED_CATALOG.movies,
+    series: BUNDLED_SEED_CATALOG.series,
+  };
+}
+
+export async function hydrateStandaloneMediaIndex(cachedCatalog?: {
+  movies?: MovieItem[];
+  series?: SeriesItem[];
+}): Promise<number> {
+  if (cachedCatalog && (cachedCatalog.movies?.length || cachedCatalog.series?.length)) {
+    const prevMovies = cachedStandaloneCatalog?.movies || BUNDLED_SEED_CATALOG.movies;
+    const prevSeries = cachedStandaloneCatalog?.series || BUNDLED_SEED_CATALOG.series;
+    const mergedMovies = [...prevMovies];
+    for (const m of cachedCatalog.movies || []) {
+      if (!mergedMovies.some((x) => x.id === m.id)) mergedMovies.push(m);
+    }
+    const mergedSeries = [...prevSeries];
+    for (const s of cachedCatalog.series || []) {
+      if (!mergedSeries.some((x) => x.id === s.id)) mergedSeries.push(s);
+    }
+    cachedStandaloneCatalog = {
+      movies: mergedMovies,
+      series: mergedSeries,
+      fetchedAt: cachedStandaloneCatalog?.fetchedAt || Date.now(),
+    };
+  }
+
+  if (standaloneIndexHydrated || typeof indexedDB === 'undefined') {
+    return 0;
+  }
+  standaloneIndexHydrated = true;
+  try {
+    const saved = await loadCatalogCache<Array<[string, StandaloneMediaEntry]>>(STANDALONE_MEDIA_INDEX_CACHE_KEY);
+    if (!Array.isArray(saved)) return 0;
+    let restored = 0;
+    for (const pair of saved) {
+      if (Array.isArray(pair) && typeof pair[0] === 'string' && pair[1]?.streamUrl) {
+        if (!standaloneMediaIndex.has(pair[0])) {
+          standaloneMediaIndex.set(pair[0], pair[1]);
+          restored += 1;
+        }
+      }
+    }
+    return restored;
+  } catch {
+    return 0;
+  }
+}
+
+async function persistStandaloneMediaIndex(): Promise<void> {
+  if (typeof indexedDB === 'undefined') return;
+  try {
+    const entries = Array.from(standaloneMediaIndex.entries()).slice(-800);
+    await saveCatalogCache(STANDALONE_MEDIA_INDEX_CACHE_KEY, entries);
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function parseSeasonEpisodeFromName(name: string): { seasonNumber: number; episodeNumber: number | null } {
+  const sxe = /(?:^|[^a-zA-Z0-9])S(\d{1,2})\s*[Ex_-]?(\d{1,3})(?=$|[^a-zA-Z0-9])/i.exec(name);
+  if (sxe) {
+    return {
+      seasonNumber: Math.max(1, Number.parseInt(sxe[1], 10)),
+      episodeNumber: Number.parseInt(sxe[2], 10),
+    };
+  }
+  const epOnly = /(?:^|[^a-zA-Z0-9])(?:Ep(?:isode)?|Part|Chapter|E)\s*0*(\d{1,3})(?=$|[^a-zA-Z0-9])/i.exec(name);
+  if (epOnly) {
+    return { seasonNumber: 1, episodeNumber: Number.parseInt(epOnly[1], 10) };
+  }
+  return { seasonNumber: 1, episodeNumber: null };
+}
 
 const ARCHIVE_LANG_QUERIES: Record<string, string> = {
   hi: '(language:Hindi OR language:hin OR language:hi)',
@@ -206,7 +301,13 @@ async function fetchArchiveMovies(
   const cols =
     '(collection:feature_films OR collection:independent_films OR collection:sci-fi_horror OR collection:film_noir OR collection:comedy_films OR collection:cultfilms OR (licenseurl:*creativecommons* AND (subject:"feature film" OR subject:"full movie")))';
   const normTarget = language && language !== 'all' ? normalizeLanguageCode(language, '') : '';
-  const langClause = normTarget && ARCHIVE_LANG_QUERIES[normTarget] ? ` AND ${ARCHIVE_LANG_QUERIES[normTarget]}` : '';
+  const enHiOrSubFilter = `(${ARCHIVE_LANG_QUERIES.en} OR ${ARCHIVE_LANG_QUERIES.hi} OR closed_caption:true)`;
+  const langClause =
+    normTarget && ARCHIVE_LANG_QUERIES[normTarget]
+      ? ` AND ${ARCHIVE_LANG_QUERIES[normTarget]}`
+      : !cleanQ && page % 2 === 0
+        ? ` AND ${ARCHIVE_LANG_QUERIES.hi}`
+        : ` AND ${enHiOrSubFilter}`;
   const yearClause = getArchiveYearBounds(yearRange && yearRange !== 'all' ? yearRange : !cleanQ && page % 2 === 1 ? '2000-2026' : undefined);
   const qExpr = cleanQ
     ? `(${cleanQ}) AND ${cols} AND mediatype:movies${langClause}${yearClause}`
@@ -328,7 +429,13 @@ async function fetchArchiveSeries(
   const cols =
     '(collection:classic_tv OR collection:television OR collection:television_shows OR subject:"complete series" OR subject:"television series" OR subject:"web series" OR title:"Complete Series")';
   const normTarget = language && language !== 'all' ? normalizeLanguageCode(language, '') : '';
-  const langClause = normTarget && ARCHIVE_LANG_QUERIES[normTarget] ? ` AND ${ARCHIVE_LANG_QUERIES[normTarget]}` : '';
+  const enHiOrSubFilter = `(${ARCHIVE_LANG_QUERIES.en} OR ${ARCHIVE_LANG_QUERIES.hi} OR closed_caption:true)`;
+  const langClause =
+    normTarget && ARCHIVE_LANG_QUERIES[normTarget]
+      ? ` AND ${ARCHIVE_LANG_QUERIES[normTarget]}`
+      : !cleanQ && page % 2 === 0
+        ? ` AND ${ARCHIVE_LANG_QUERIES.hi}`
+        : ` AND ${enHiOrSubFilter}`;
   const yearClause = getArchiveYearBounds(yearRange && yearRange !== 'all' ? yearRange : !cleanQ && page % 2 === 1 ? '2000-2026' : undefined);
   const qExpr = cleanQ
     ? `(${cleanQ}) AND ${cols} AND mediatype:movies${langClause}${yearClause}`
@@ -368,7 +475,6 @@ async function fetchArchiveSeries(
         if (mp4s.length < MIN_SERIES_EPISODES) return null;
 
         const seriesId = `ia-series:${doc.identifier}`;
-        const seasonId = `${seriesId}:s1`;
         const posterUrl = `https://archive.org/services/img/${encodeURIComponent(doc.identifier)}`;
         const parsedSeriesYear = extractYearFromText(showTitle, doc.year, overview);
         const lang = normalizeLanguageCode(
@@ -376,11 +482,22 @@ async function fetchArchiveSeries(
           normTarget || 'en',
         );
 
-        const episodes = mp4s
-          .map((f, idx) => {
-            const durSec = f.length ? Math.round(Number.parseFloat(f.length)) : 0;
+        const seasonCounters = new Map<number, number>();
+        const seenSeasonEps = new Set<string>();
+        const rawEpisodes = mp4s
+          .map((f) => {
+            const durSec = f.length ? Number.parseFloat(f.length) : 0;
             if (!Number.isFinite(durSec) || durSec < MIN_SERIES_EPISODE_SECONDS) return null;
-            const epId = `${seriesId}:ep${idx + 1}`;
+            const parsedSE = parseSeasonEpisodeFromName(f.name);
+            const seaNum = parsedSE.seasonNumber;
+            const nextCount = (seasonCounters.get(seaNum) || 0) + 1;
+            let epNum = parsedSE.episodeNumber ?? nextCount;
+            while (seenSeasonEps.has(`${seaNum}:${epNum}`)) epNum += 1;
+            seenSeasonEps.add(`${seaNum}:${epNum}`);
+            seasonCounters.set(seaNum, Math.max(nextCount, epNum));
+
+            const seasonId = `${seriesId}:s${seaNum}`;
+            const epId = `${seriesId}:s${seaNum}ep${epNum}`;
             const streamUrl = `https://archive.org/download/${encodeURIComponent(doc.identifier)}/${f.name
               .split('/')
               .map(encodeURIComponent)
@@ -400,9 +517,9 @@ async function fetchArchiveSeries(
               id: epId,
               seriesId,
               seasonId,
-              seasonNumber: 1,
-              episodeNumber: idx + 1,
-              title: f.name.split('/').pop()?.replace(/\.mp4$/i, '').replace(/[_-]+/g, ' ') || `Episode ${idx + 1}`,
+              seasonNumber: seaNum,
+              episodeNumber: epNum,
+              title: f.name.split('/').pop()?.replace(/\.mp4$/i, '').replace(/[_-]+/g, ' ') || `Episode ${epNum}`,
               overview,
               runtimeMinutes: Math.max(4, Math.round(durSec / 60)),
               stillUrl: posterUrl,
@@ -421,7 +538,25 @@ async function fetchArchiveSeries(
           })
           .filter((ep): ep is NonNullable<typeof ep> => ep !== null);
 
-        if (episodes.length < MIN_SERIES_EPISODES) return null;
+        if (rawEpisodes.length < MIN_SERIES_EPISODES) return null;
+
+        const seasonMap = new Map<number, typeof rawEpisodes>();
+        for (const ep of rawEpisodes) {
+          const list = seasonMap.get(ep.seasonNumber) || [];
+          list.push(ep);
+          seasonMap.set(ep.seasonNumber, list);
+        }
+        const seasons = Array.from(seasonMap.entries())
+          .sort((a, b) => a[0] - b[0])
+          .map(([seaNum, eps]) => ({
+            id: `${seriesId}:s${seaNum}`,
+            seriesId,
+            seasonNumber: seaNum,
+            title: `Season ${seaNum}`,
+            overview: '',
+            posterUrl,
+            episodes: eps.sort((a, b) => a.episodeNumber - b.episodeNumber),
+          }));
 
         return {
           id: seriesId,
@@ -440,17 +575,7 @@ async function fetchArchiveSeries(
           isFeatured: false,
           isTestFixture: false,
           createdAt: new Date().toISOString(),
-          seasons: [
-            {
-              id: seasonId,
-              seriesId,
-              seasonNumber: 1,
-              title: 'Season 1',
-              overview: '',
-              posterUrl,
-              episodes,
-            },
-          ],
+          seasons,
         };
       } catch {
         return null;
@@ -464,13 +589,10 @@ async function fetchWikiFlixMovies(query?: string, limit = 5, page = 1, language
   const sections = [
     { prop: '364', q: '1860', lang: 'en' },
     { prop: '364', q: '1568', lang: 'hi' },
-    { prop: '364', q: '1321', lang: 'es' },
-    { prop: '364', q: '150', lang: 'fr' },
-    { prop: '364', q: '188', lang: 'de' },
-    { prop: '364', q: '5287', lang: 'ja' },
-    { prop: '364', q: '652', lang: 'it' },
-    { prop: '364', q: '7737', lang: 'ru' },
+    { prop: '136', q: '157443', lang: 'en' },
+    { prop: '136', q: '157394', lang: 'en' },
     { prop: '361', q: '823422', lang: 'en' },
+    { prop: '364', q: '1568', lang: 'hi' },
   ];
   const normTarget = language && language !== 'all' ? normalizeLanguageCode(language, 'en') : null;
   const sec = (normTarget && sections.find((s) => s.lang === normTarget)) || sections[(page - 1) % sections.length];
@@ -581,9 +703,9 @@ async function fetchAgentReachExaMovies(
 ): Promise<MovieItem[]> {
   try {
     const topics = [
-      'site:archive.org/details creative commons feature film 2015..2025',
-      'site:archive.org/details "full movie" 2018 OR 2020 OR 2022 OR 2024',
-      'site:archive.org/details hindi french spanish classic feature film 2000..2025',
+      'site:archive.org/details creative commons english feature film 2015..2025',
+      'site:archive.org/details "full movie" hindi OR english 2018 OR 2020 OR 2022 OR 2024',
+      'site:archive.org/details hindi dual audio english subtitles feature film 2000..2025',
     ];
     const langHint = language && language !== 'all' ? `${language} ` : '';
     const yearHint =
@@ -702,10 +824,33 @@ export async function scrapeStandaloneCatalog(
   page = 1,
   language?: string,
   yearRange?: string,
-): Promise<{ movies: MovieItem[]; series: SeriesItem[] }> {
+  options?: { forceLive?: boolean },
+): Promise<StandaloneScrapeResult> {
+  await hydrateStandaloneMediaIndex();
+
   const normLang = language && language !== 'all' ? normalizeLanguageCode(language, '') : '';
-  if (!query && !normLang && (!yearRange || yearRange === 'all') && page === 1 && cachedStandaloneCatalog) {
-    return { movies: cachedStandaloneCatalog.movies, series: cachedStandaloneCatalog.series };
+  if (
+    !options?.forceLive &&
+    !query &&
+    !normLang &&
+    (!yearRange || yearRange === 'all') &&
+    page === 1 &&
+    hasCompletedLiveHomeScrape &&
+    cachedStandaloneCatalog
+  ) {
+    return {
+      movies: cachedStandaloneCatalog.movies,
+      series: cachedStandaloneCatalog.series,
+      addedMovies: 0,
+      addedSeries: 0,
+      sourcesChecked: ['Internet Archive', 'Internet Archive TV', 'WikiFlix', 'Agent-Reach Exa'],
+      sourceCounts: {
+        internetArchiveMovies: 0,
+        internetArchiveSeries: 0,
+        wikiFlix: 0,
+        agentReachExa: 0,
+      },
+    };
   }
 
   const [iaMovies, wikiFlixMovies, exaMovies, iaSeries] = await Promise.allSettled([
@@ -715,22 +860,84 @@ export async function scrapeStandaloneCatalog(
     fetchArchiveSeries(query, 5, page, normLang || undefined, yearRange),
   ]);
 
-  const liveMovies = [
-    ...(iaMovies.status === 'fulfilled' ? iaMovies.value : []),
-    ...(wikiFlixMovies.status === 'fulfilled' ? wikiFlixMovies.value : []),
-    ...(exaMovies.status === 'fulfilled' ? exaMovies.value : []),
-  ];
-  const liveSeries = iaSeries.status === 'fulfilled' ? iaSeries.value : [];
+  const iaMoviesList = iaMovies.status === 'fulfilled' ? iaMovies.value : [];
+  const wikiFlixList = wikiFlixMovies.status === 'fulfilled' ? wikiFlixMovies.value : [];
+  const exaMoviesList = exaMovies.status === 'fulfilled' ? exaMovies.value : [];
+  const iaSeriesList = iaSeries.status === 'fulfilled' ? iaSeries.value : [];
+
+  const allowForeignUntranslated = Boolean(normLang && normLang !== 'en' && normLang !== 'hi');
+  const rawLiveMovies = [...iaMoviesList, ...wikiFlixList, ...exaMoviesList];
+  const liveMovies = rawLiveMovies.filter((m) => {
+    if (allowForeignUntranslated) return true;
+    const entry = standaloneMediaIndex.get(`movie:${m.id}`);
+    return isEnglishOrHindiCompatible({
+      language: m.language,
+      audioTracks: entry?.audioTracks,
+      subtitles: entry?.subtitles,
+      subtitleLanguages: m.subtitleLanguages,
+    });
+  });
+  const liveSeries = iaSeriesList.filter((s) => {
+    if (allowForeignUntranslated) return true;
+    const epAudio = s.seasons.flatMap((sea) =>
+      sea.episodes.flatMap((ep) => standaloneMediaIndex.get(`episode:${ep.id}`)?.audioTracks || []),
+    );
+    const epSubLangs = s.seasons.flatMap((sea) => sea.episodes.flatMap((ep) => ep.subtitleLanguages || []));
+    return isEnglishOrHindiCompatible({
+      language: s.language,
+      audioTracks: epAudio,
+      subtitleLanguages: epSubLangs,
+    });
+  });
+
+  const sourcesChecked: string[] = [];
+  if (iaMovies.status === 'fulfilled') sourcesChecked.push('Internet Archive');
+  if (iaSeries.status === 'fulfilled') sourcesChecked.push('Internet Archive TV');
+  if (wikiFlixMovies.status === 'fulfilled') sourcesChecked.push('WikiFlix');
+  if (exaMovies.status === 'fulfilled') sourcesChecked.push('Agent-Reach Exa');
+
+  const sourceCounts = {
+    internetArchiveMovies: iaMoviesList.length,
+    internetArchiveSeries: iaSeriesList.length,
+    wikiFlix: wikiFlixList.length,
+    agentReachExa: exaMoviesList.length,
+  };
+
+  // Always fold newly discovered items into cachedStandaloneCatalog so they remain browsable across tabs
+  const baseMovies = cachedStandaloneCatalog?.movies || BUNDLED_SEED_CATALOG.movies;
+  const baseSeries = cachedStandaloneCatalog?.series || BUNDLED_SEED_CATALOG.series;
+  const allMovies = [...baseMovies];
+  let addedMovies = 0;
+  for (const m of liveMovies) {
+    if (!allMovies.some((x) => x.id === m.id)) {
+      allMovies.push(m);
+      addedMovies += 1;
+    }
+  }
+  const allSeries = [...baseSeries];
+  let addedSeries = 0;
+  for (const s of liveSeries) {
+    if (!allSeries.some((x) => x.id === s.id)) {
+      allSeries.push(s);
+      addedSeries += 1;
+    }
+  }
+  cachedStandaloneCatalog = { movies: allMovies, series: allSeries, fetchedAt: Date.now() };
+  if (!query && !normLang && (!yearRange || yearRange === 'all')) {
+    hasCompletedLiveHomeScrape = true;
+  }
+
+  await persistStandaloneMediaIndex();
 
   if (query || normLang || (yearRange && yearRange !== 'all')) {
     const q = (query || '').toLowerCase();
-    const localMovies = BUNDLED_SEED_CATALOG.movies.filter((m) => {
+    const localMovies = allMovies.filter((m) => {
       if (normLang && m.language.toLowerCase() !== normLang) return false;
       if (yearRange && yearRange !== 'all' && !matchesYearRange(m.releaseYear, yearRange)) return false;
       if (!q) return true;
       return m.title.toLowerCase().includes(q) || m.overview.toLowerCase().includes(q);
     });
-    const localSeries = BUNDLED_SEED_CATALOG.series.filter((s) => {
+    const localSeries = allSeries.filter((s) => {
       if (normLang && s.language.toLowerCase() !== normLang) return false;
       if (yearRange && yearRange !== 'all' && !matchesYearRange(s.firstAirYear, yearRange)) return false;
       if (!q) return true;
@@ -744,29 +951,30 @@ export async function scrapeStandaloneCatalog(
     for (const s of liveSeries) {
       if (!mergedSeries.some((x) => x.id === s.id)) mergedSeries.push(s);
     }
-    return { movies: mergedMovies, series: mergedSeries };
+    return {
+      movies: mergedMovies,
+      series: mergedSeries,
+      addedMovies,
+      addedSeries,
+      sourcesChecked,
+      sourceCounts,
+    };
   }
 
-  const prevMovies = cachedStandaloneCatalog?.movies || BUNDLED_SEED_CATALOG.movies;
-  const prevSeries = cachedStandaloneCatalog?.series || BUNDLED_SEED_CATALOG.series;
-  const mergedMovies = [...prevMovies];
-  for (const m of liveMovies) {
-    if (!mergedMovies.some((x) => x.id === m.id)) mergedMovies.push(m);
-  }
-  const mergedSeries = [...prevSeries];
-  for (const s of liveSeries) {
-    if (!mergedSeries.some((x) => x.id === s.id)) mergedSeries.push(s);
-  }
-  cachedStandaloneCatalog = { movies: mergedMovies, series: mergedSeries, fetchedAt: Date.now() };
-  return { movies: mergedMovies, series: mergedSeries };
+  return {
+    movies: allMovies,
+    series: allSeries,
+    addedMovies,
+    addedSeries,
+    sourcesChecked,
+    sourceCounts,
+  };
 }
 
-export function authorizeStandalonePlayback(
-  contentType: 'movie' | 'episode',
+function buildStandalonePlaybackPayload(
   contentId: string,
-): AuthorizedPlaybackPayload | null {
-  const entry = standaloneMediaIndex.get(`${contentType}:${contentId}`);
-  if (!entry) return null;
+  entry: StandaloneMediaEntry,
+): AuthorizedPlaybackPayload {
   return {
     assetId: `standalone-${contentId}`,
     streamUrl: entry.streamUrl,
@@ -787,4 +995,26 @@ export function authorizeStandalonePlayback(
     attributionText: entry.attributionText,
     expiresAt: new Date(Date.now() + 900_000).toISOString(),
   };
+}
+
+export function authorizeStandalonePlayback(
+  contentType: 'movie' | 'episode',
+  contentId: string,
+): AuthorizedPlaybackPayload | null {
+  const entry = standaloneMediaIndex.get(`${contentType}:${contentId}`);
+  if (!entry) return null;
+  return buildStandalonePlaybackPayload(contentId, entry);
+}
+
+export async function authorizeStandalonePlaybackAsync(
+  contentType: 'movie' | 'episode',
+  contentId: string,
+): Promise<AuthorizedPlaybackPayload | null> {
+  let entry = standaloneMediaIndex.get(`${contentType}:${contentId}`);
+  if (!entry) {
+    await hydrateStandaloneMediaIndex();
+    entry = standaloneMediaIndex.get(`${contentType}:${contentId}`);
+  }
+  if (!entry) return null;
+  return buildStandalonePlaybackPayload(contentId, entry);
 }

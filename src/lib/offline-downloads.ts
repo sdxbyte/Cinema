@@ -179,12 +179,12 @@ export async function listOfflineDownloads(): Promise<OfflineDownloadEntry[]> {
 
         byId.set(item.assetId, {
           assetId: item.assetId,
-          contentType: existing?.contentType || 'movie',
-          contentId: existing?.contentId || item.assetId,
+          contentType: existing?.contentType || item.contentType || 'movie',
+          contentId: existing?.contentId || item.contentId || item.assetId,
           title: existing?.title || item.title || item.assetId,
-          posterUrl: existing?.posterUrl || null,
-          quality: existing?.quality || '720p',
-          format: existing?.format || 'mp4',
+          posterUrl: existing?.posterUrl || item.posterUrl || null,
+          quality: existing?.quality || item.quality || '720p',
+          format: existing?.format || item.format || 'mp4',
           status: item.status,
           bytesDownloaded: downloaded,
           totalBytes: total,
@@ -193,11 +193,11 @@ export async function listOfflineDownloads(): Promise<OfflineDownloadEntry[]> {
           errorMessage:
             item.errorMessage || (item.status === 'failed' ? 'Download interrupted. Tap Retry to resume.' : null),
           checksumSha256: null,
-          audioTracks: existing?.audioTracks,
-          seriesId: existing?.seriesId,
-          seriesTitle: existing?.seriesTitle,
-          seasonNumber: existing?.seasonNumber,
-          episodeNumber: existing?.episodeNumber,
+          audioTracks: existing?.audioTracks || item.audioTracks,
+          seriesId: existing?.seriesId || item.seriesId,
+          seriesTitle: existing?.seriesTitle || item.seriesTitle,
+          seasonNumber: existing?.seasonNumber ?? item.seasonNumber,
+          episodeNumber: existing?.episodeNumber ?? item.episodeNumber,
           storageBackend: 'android_media3',
           nativeLocalUri: item.localUri,
           cacheKey: item.cacheKey || existing?.cacheKey || item.assetId,
@@ -692,9 +692,17 @@ export async function saveCatalogCache(key: string, data: unknown): Promise<void
   await db.put('catalog_cache', { key, data, updatedAt: new Date().toISOString() });
 }
 
-export async function loadCatalogCache<T>(key: string): Promise<T | null> {
+export async function loadCatalogCacheEntry<T>(
+  key: string,
+): Promise<{ data: T; updatedAt: string } | null> {
   const db = await getDb();
-  const row = (await db.get('catalog_cache', key)) as { data: T } | undefined;
+  const row = (await db.get('catalog_cache', key)) as { data: T; updatedAt?: string } | undefined;
+  if (!row) return null;
+  return { data: row.data, updatedAt: row.updatedAt || new Date(0).toISOString() };
+}
+
+export async function loadCatalogCache<T>(key: string): Promise<T | null> {
+  const row = await loadCatalogCacheEntry<T>(key);
   return row ? row.data : null;
 }
 

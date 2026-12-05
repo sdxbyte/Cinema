@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Check, Film, Play, Plus } from 'lucide-react';
+import { Check, Film, Info, Play, Plus, Smartphone } from 'lucide-react';
 import { upgradeHdImageUrl } from '../lib/image-utils.ts';
 
 interface MediaPosterCardProps {
@@ -12,6 +12,7 @@ interface MediaPosterCardProps {
   remainingText?: string;
   isTestFixture?: boolean;
   variant?: 'poster' | 'landscape';
+  contentKind?: 'movie' | 'series';
   rank?: number;
   inWatchlist?: boolean;
   onQuickPlay?: () => void;
@@ -29,6 +30,7 @@ export const MediaPosterCard: React.FC<MediaPosterCardProps> = ({
   remainingText,
   isTestFixture,
   variant = 'poster',
+  contentKind,
   rank,
   inWatchlist,
   onQuickPlay,
@@ -65,11 +67,11 @@ export const MediaPosterCard: React.FC<MediaPosterCardProps> = ({
       )}
 
       <div
-        className={`relative ${aspectClass} w-full overflow-hidden rounded-md bg-[#181818] transition-transform duration-200 ease-out md:group-hover:scale-[1.04] md:group-hover:z-20 shadow-md`}
+        className={`relative ${aspectClass} w-full overflow-hidden rounded bg-[#181818] transition-transform duration-200 ease-out md:group-hover:scale-[1.04] md:group-hover:z-20 shadow-md`}
       >
         <button
           type="button"
-          onClick={onSelect}
+          onClick={variant === 'landscape' && playable && onQuickPlay ? onQuickPlay : onSelect}
           aria-label={title}
           className="block h-full w-full text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-white"
         >
@@ -90,11 +92,44 @@ export const MediaPosterCard: React.FC<MediaPosterCardProps> = ({
             </div>
           )}
 
-          <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/15 to-transparent opacity-55 group-hover:opacity-90 transition-opacity duration-200" />
+          <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/15 to-transparent opacity-60 group-hover:opacity-90 transition-opacity duration-200" />
         </button>
 
-        {/* Quick hover actions (desktop) */}
-        {(onQuickPlay || onToggleWatchlist) && (
+        {/* Netflix Corner Brand N-Mark on Poster Cards */}
+        {variant === 'poster' && (
+          <div className="pointer-events-none absolute top-2 left-2 z-10 flex items-center gap-1">
+            <svg viewBox="0 0 24 32" className="h-4 w-3 drop-shadow" aria-hidden="true">
+              <path d="M2 2h4.2l11.6 19.6V2H22v28h-4.2L6.2 10.4V30H2V2z" fill="#e50914" />
+            </svg>
+            {contentKind === 'series' && (
+              <span className="text-[9px] font-bold tracking-[0.16em] text-white/85 uppercase drop-shadow">
+                SERIES
+              </span>
+            )}
+          </div>
+        )}
+
+        {/* Offline Device Ready Indicator (clean icon badge, no pill) */}
+        {isOfflineCached && (
+          <div
+            title="Downloaded on device"
+            className="pointer-events-none absolute top-2 right-2 z-10 flex h-6 w-6 items-center justify-center rounded-full bg-black/75 border border-emerald-400/50 text-emerald-400"
+          >
+            <Smartphone className="h-3 w-3" aria-hidden="true" />
+          </div>
+        )}
+
+        {/* Landscape Continue Watching Centered Play Ring */}
+        {variant === 'landscape' && playable && (
+          <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+            <span className="flex h-12 w-12 items-center justify-center rounded-full border-2 border-white/85 bg-black/60 text-white shadow-lg group-hover:scale-105 transition-transform">
+              <Play className="h-5 w-5 fill-current ml-0.5" aria-hidden="true" />
+            </span>
+          </div>
+        )}
+
+        {/* Quick hover actions (desktop poster cards) */}
+        {variant === 'poster' && (onQuickPlay || onToggleWatchlist) && (
           <div className="hidden md:flex items-center gap-1.5 absolute bottom-3 left-3 right-3 z-20 opacity-0 group-hover:opacity-100 transition-opacity duration-200">
             {playable && onQuickPlay && (
               <button
@@ -117,20 +152,22 @@ export const MediaPosterCard: React.FC<MediaPosterCardProps> = ({
                   onToggleWatchlist();
                 }}
                 aria-label={inWatchlist ? `Remove ${title} from My List` : `Add ${title} to My List`}
-                className="flex h-9 w-9 items-center justify-center rounded-full border border-white/40 bg-[#141414]/80 text-white hover:border-white transition-colors"
+                className="flex h-9 w-9 items-center justify-center rounded-full border border-white/40 bg-[#141414]/85 text-white hover:border-white transition-colors"
               >
                 {inWatchlist ? <Check className="h-4 w-4 text-emerald-400" /> : <Plus className="h-4 w-4" />}
               </button>
             )}
-          </div>
-        )}
-
-        {/* Center play ring fallback when no quick-play bar or landscape card */}
-        {playable && !onQuickPlay && (
-          <div className="pointer-events-none absolute inset-0 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity">
-            <span className="flex h-11 w-11 items-center justify-center rounded-full bg-[#e50914] text-white shadow-lg">
-              <Play className="h-5 w-5 fill-current ml-0.5" aria-hidden="true" />
-            </span>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onSelect();
+              }}
+              aria-label={`Details for ${title}`}
+              className="ml-auto flex h-9 w-9 items-center justify-center rounded-full border border-white/40 bg-[#141414]/85 text-white hover:border-white transition-colors"
+            >
+              <Info className="h-4 w-4" />
+            </button>
           </div>
         )}
 
@@ -145,42 +182,56 @@ export const MediaPosterCard: React.FC<MediaPosterCardProps> = ({
         )}
       </div>
 
-      <button
-        type="button"
-        onClick={onSelect}
-        className="mt-2 block w-full text-left focus:outline-none"
-      >
-        <h3 className="text-xs sm:text-sm font-medium text-zinc-100 group-hover:text-white truncate">
-          {title}
-        </h3>
-        <div className="flex items-center gap-1.5 text-[11px] sm:text-xs text-[#b3b3b3] truncate tabular-nums">
-          <span className="truncate">{subtitle}</span>
-          {!playable && (
-            <>
-              <span aria-hidden="true">·</span>
-              <span className="text-zinc-500">Metadata</span>
-            </>
-          )}
-          {isOfflineCached && (
-            <>
-              <span aria-hidden="true">·</span>
-              <span className="text-emerald-400">Offline</span>
-            </>
-          )}
-          {remainingText && (
-            <>
-              <span aria-hidden="true">·</span>
-              <span>{remainingText}</span>
-            </>
-          )}
-          {isTestFixture && (
-            <>
-              <span aria-hidden="true">·</span>
-              <span className="text-zinc-500">Fixture</span>
-            </>
-          )}
-        </div>
-      </button>
+      {/* Footer Info Row */}
+      <div className="mt-1.5 flex items-start justify-between gap-2">
+        <button
+          type="button"
+          onClick={onSelect}
+          className="min-w-0 flex-1 text-left focus:outline-none py-0.5"
+        >
+          <h3 className="text-xs sm:text-sm font-medium text-zinc-100 group-hover:text-white truncate">
+            {title}
+          </h3>
+          <div className="flex items-center gap-1.5 text-[11px] sm:text-xs text-[#b3b3b3] truncate tabular-nums">
+            <span className="truncate">{subtitle}</span>
+            {!playable && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="text-zinc-500">Metadata</span>
+              </>
+            )}
+            {isOfflineCached && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="text-emerald-400">Saved</span>
+              </>
+            )}
+            {remainingText && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span>{remainingText}</span>
+              </>
+            )}
+            {isTestFixture && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="text-zinc-500">Fixture</span>
+              </>
+            )}
+          </div>
+        </button>
+
+        {variant === 'landscape' && (
+          <button
+            type="button"
+            onClick={onSelect}
+            aria-label={`Details for ${title}`}
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-zinc-400 hover:bg-white/10 hover:text-white transition-colors"
+          >
+            <Info className="h-4 w-4" aria-hidden="true" />
+          </button>
+        )}
+      </div>
     </div>
   );
 };

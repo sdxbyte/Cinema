@@ -189,13 +189,19 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   const isScrubbingRef = useRef(false);
   const scrubTargetRef = useRef<number | null>(null);
 
+  const preferredAudioLangRef = useRef<string>(preferences.audioLanguage);
+  preferredAudioLangRef.current = preferences.audioLanguage;
+  const preferredSubLangRef = useRef<string>(preferences.subtitleLanguage);
+  preferredSubLangRef.current = preferences.subtitleLanguage;
+
   const pickInitialSubtitle = useCallback(() => {
     if (session.subtitles.length === 0) return 'off';
-    if (preferences.subtitleLanguage === 'off') return 'off';
-    const prefMatch = session.subtitles.find((s) => s.languageCode === preferences.subtitleLanguage);
+    const prefLang = preferredSubLangRef.current;
+    if (prefLang === 'off') return 'off';
+    const prefMatch = session.subtitles.find((s) => s.languageCode === prefLang);
     if (prefMatch) return prefMatch.languageCode;
     return session.subtitles.find((s) => s.isDefault)?.languageCode || session.subtitles[0]?.languageCode || 'off';
-  }, [session.subtitles, preferences.subtitleLanguage]);
+  }, [session.subtitles]);
 
   const initialStreamUrl = useMemo(() => {
     const startSec = session.startPositionSeconds || 0;
@@ -317,16 +323,19 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
 
   const [audioTracks, setAudioTracks] = useState<AudioTrackOption[]>(baseAudioOptions);
   const resolveMatchingAudioId = useCallback(
-    (options: AudioTrackOption[], streamUrl: string): string => {
+    (options: AudioTrackOption[], streamUrl: string, currentChoiceId?: string): string => {
+      if (currentChoiceId && options.some((t) => t.id === currentChoiceId)) {
+        return currentChoiceId;
+      }
       const cleanActive = stripRemuxStartParam(streamUrl);
       const exactStream = options.find((t) => t.streamUrl && stripRemuxStartParam(t.streamUrl) === cleanActive);
       if (exactStream) return exactStream.id;
+      const prefMatch = options.find((t) => t.code === preferredAudioLangRef.current);
+      if (prefMatch) return prefMatch.id;
       const primaryCodeMatch = options.find((t) => t.code === normalizeLanguageCode(session.audioLanguage, 'en'));
-      if (primaryCodeMatch) return primaryCodeMatch.id;
-      const prefMatch = options.find((t) => t.code === preferences.audioLanguage);
-      return prefMatch?.id || options[0]?.id || 'meta:en';
+      return primaryCodeMatch?.id || options[0]?.id || 'meta:en';
     },
-    [session.audioLanguage, preferences.audioLanguage],
+    [session.audioLanguage],
   );
   const [selectedAudioId, setSelectedAudioId] = useState<string>(() =>
     resolveMatchingAudioId(baseAudioOptions, initialStreamUrl),
@@ -334,7 +343,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
 
   useEffect(() => {
     setAudioTracks(baseAudioOptions);
-    setSelectedAudioId(resolveMatchingAudioId(baseAudioOptions, activeStreamUrl));
+    setSelectedAudioId((prev) => resolveMatchingAudioId(baseAudioOptions, activeStreamUrl, prev));
   }, [baseAudioOptions, activeStreamUrl, resolveMatchingAudioId]);
 
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -479,37 +488,61 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
         hlsRef.current = hls;
         hls.loadSource(activeStreamUrl);
         hls.attachMedia(vid);
+        const applyHlsAudioTracks = () => {
+          if (hls.audioTracks.length === 0) return;
+          const tracks: AudioTrackOption[] = hls.audioTracks.map((t, idx) => {
+            const code = normalizeLanguageCode(t.lang || t.name, 'en');
+            return {
+              id: `hls:${idx}`,
+              index: idx,
+              code,
+              label: t.name || `${getLanguageLabel(code)}${idx === 0 ? ' [Original]' : ''}`,
+              kind: 'hls',
+            };
+          });
+          setAudioTracks(tracks);
+          const prefAudioIdx = tracks.findIndex((t) => t.code === preferredAudioLangRef.current);
+          if (prefAudioIdx >= 0) {
+            hls.audioTrack = prefAudioIdx;
+            setSelectedAudioId(tracks[prefAudioIdx].id);
+          } else if (tracks[0]) {
+            const activeIdx = hls.audioTrack >= 0 && hls.audioTrack < tracks.length ? hls.audioTrack : 0;
+            setSelectedAudioId(tracks[activeIdx].id);
+          }
+        };
+        const applyHlsSubtitleTracks = () => {
+          if (!hls.subtitleTracks || hls.subtitleTracks.length === 0) return;
+          setResolvedSubtitles((prev) => {
+            const merged = [...prev];
+            hls.subtitleTracks.forEach((st, idx) => {
+              const code = normalizeLanguageCode(st.lang || st.name, 'en');
+              if (!merged.some((m) => m.languageCode === code)) {
+                merged.push({
+                  languageCode: code,
+                  label: st.name || getLanguageLabel(code),
+                  url: `hls-sub://${idx}`,
+                  cues: [],
+                });
+              }
+            });
+            return merged;
+          });
+        };
         hls.on(Hls.Events.MANIFEST_PARSED, () => {
           const levels = hls.levels.map((lvl, idx) => ({
             index: idx,
             label: lvl.height ? `${lvl.height}p` : `Level ${idx + 1}`,
           }));
           setHlsLevels(levels);
-          if (hls.audioTracks.length > 0) {
-            const tracks: AudioTrackOption[] = hls.audioTracks.map((t, idx) => {
-              const code = normalizeLanguageCode(t.lang || t.name, 'en');
-              return {
-                id: `hls:${idx}`,
-                index: idx,
-                code,
-                label: t.name || `${getLanguageLabel(code)}${idx === 0 ? ' [Original]' : ''}`,
-                kind: 'hls',
-              };
-            });
-            setAudioTracks(tracks);
-            const prefAudioIdx = tracks.findIndex((t) => t.code === preferences.audioLanguage);
-            if (prefAudioIdx >= 0) {
-              hls.audioTrack = prefAudioIdx;
-              setSelectedAudioId(tracks[prefAudioIdx].id);
-            } else if (tracks[0]) {
-              setSelectedAudioId(tracks[0].id);
-            }
-          }
+          applyHlsAudioTracks();
+          applyHlsSubtitleTracks();
           if (resumeAtRef.current > 0) {
             vid.currentTime = resumeAtRef.current;
           }
           vid.play().catch(() => {});
         });
+        hls.on(Hls.Events.AUDIO_TRACKS_UPDATED, applyHlsAudioTracks);
+        hls.on(Hls.Events.SUBTITLE_TRACKS_UPDATED, applyHlsSubtitleTracks);
         hls.on(Hls.Events.ERROR, (_e, data) => {
           if (!data.fatal) return;
           if (hlsRecoveredRef.current < 2) {
@@ -539,20 +572,28 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
         hlsRef.current = null;
       }
     };
-  }, [activeStreamUrl, activeFormat, preferences.audioLanguage, retryCount, useCors]);
+  }, [activeStreamUrl, activeFormat, retryCount, useCors]);
 
-  // Fetch & parse all subtitle tracks into WebVTT blob URLs AND cue arrays (works even if CDN lacks CORS!)
+  // Fetch & parse all subtitle tracks into WebVTT blob URLs AND cue arrays (never reset on user track selection!)
   useEffect(() => {
     setActiveSubtitle(pickInitialSubtitle());
     setSubtitleOffsetSeconds(0);
+    setResolvedSubtitles(session.subtitles.map((s) => ({ ...s, cues: [] })));
     let active = true;
     const createdBlobUrls: string[] = [];
 
     Promise.all(
       session.subtitles.map(async (sub) => {
         try {
+          if (sub.url.startsWith('hls-sub://')) {
+            return { ...sub, cues: [] as SubtitleCue[] };
+          }
           if (
             !sub.url.startsWith('blob:') &&
+            !sub.url.startsWith('data:') &&
+            !sub.url.startsWith('file:') &&
+            !sub.url.startsWith('http://localhost') &&
+            !sub.url.startsWith('/') &&
             (session.isOfflinePlayback || (typeof navigator !== 'undefined' && !navigator.onLine))
           ) {
             return { ...sub, cues: [] as SubtitleCue[] };
@@ -561,7 +602,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
           if (!resp.ok) return { ...sub, cues: [] as SubtitleCue[] };
           const raw = await resp.text();
           const cues = parseVttCues(raw);
-          if (sub.url.startsWith('blob:')) {
+          if (sub.url.startsWith('blob:') || sub.url.startsWith('data:')) {
             return { ...sub, cues };
           }
           const vtt = /^WEBVTT/i.test(raw.trim()) ? raw : srtToVtt(raw);
@@ -573,14 +614,26 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
         }
       }),
     ).then((updated) => {
-      if (active) setResolvedSubtitles(updated);
+      if (!active) return;
+      setResolvedSubtitles((prev) => {
+        const customUploads = prev.filter((item) => item.languageCode.startsWith('custom-'));
+        const hlsTracks = prev.filter((item) => item.url.startsWith('hls-sub://'));
+        const merged = [...updated];
+        for (const extra of [...hlsTracks, ...customUploads]) {
+          if (!merged.some((m) => m.languageCode === extra.languageCode)) {
+            merged.push(extra);
+          }
+        }
+        return merged;
+      });
     });
 
     return () => {
       active = false;
       for (const u of createdBlobUrls) URL.revokeObjectURL(u);
     };
-  }, [session.contentId, session.subtitles, session.isOfflinePlayback, pickInitialSubtitle]);
+    // Intentionally omit pickInitialSubtitle so selecting subtitles never wipes fetched blobs or custom tracks
+  }, [session.contentId, session.subtitles, session.isOfflinePlayback]);
 
   const activeSubTrack = useMemo(
     () => resolvedSubtitles.find((s) => s.languageCode === activeSubtitle) || null,
@@ -594,6 +647,16 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
 
   const syncTextTracks = useCallback(() => {
     const vid = videoRef.current;
+    if (hlsRef.current && hlsRef.current.subtitleTracks && hlsRef.current.subtitleTracks.length > 0) {
+      if (activeSubtitle === 'off') {
+        hlsRef.current.subtitleTrack = -1;
+      } else {
+        const hlsSubIdx = hlsRef.current.subtitleTracks.findIndex(
+          (st) => normalizeLanguageCode(st.lang || st.name, 'en') === activeSubtitle,
+        );
+        if (hlsSubIdx >= 0) hlsRef.current.subtitleTrack = hlsSubIdx;
+      }
+    }
     if (!vid) return;
     const tracks = vid.textTracks;
     const hasCustomCues = Boolean(activeSubTrack && activeSubTrack.cues.length > 0);
@@ -1207,10 +1270,16 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
           }}
           onError={() => {
             if (useCors) {
+              if (videoRef.current && videoRef.current.currentTime > 1) {
+                resumeAtRef.current = videoRef.current.currentTime;
+              }
               setUseCors(false);
               return;
             }
             if (retryCount < 2) {
+              if (videoRef.current && videoRef.current.currentTime > 1) {
+                resumeAtRef.current = videoRef.current.currentTime;
+              }
               window.setTimeout(() => setRetryCount((c) => c + 1), 600);
               return;
             }
@@ -1218,16 +1287,18 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
             setError('Unable to play this media stream. Check connectivity or retry.');
           }}
         >
-          {resolvedSubtitles.map((sub) => (
-            <track
-              key={`${sub.languageCode}:${sub.url}`}
-              kind="subtitles"
-              srcLang={sub.languageCode}
-              label={sub.label}
-              src={sub.url}
-              default={sub.languageCode === activeSubtitle}
-            />
-          ))}
+          {resolvedSubtitles
+            .filter((sub) => !sub.url.startsWith('hls-sub://'))
+            .map((sub) => (
+              <track
+                key={`${sub.languageCode}:${sub.url}`}
+                kind="subtitles"
+                srcLang={sub.languageCode}
+                label={sub.label}
+                src={sub.url}
+                default={sub.languageCode === activeSubtitle}
+              />
+            ))}
         </video>
 
         {/* Netflix Buffering Crimson Spinner */}
@@ -1568,7 +1639,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
         <div
           role="dialog"
           aria-label="Audio and Subtitles settings"
-          className="absolute bottom-24 right-4 sm:right-8 left-4 sm:left-auto sm:w-[560px] z-30 rounded-xl border border-white/15 bg-[#141414]/95 backdrop-blur-xl shadow-2xl p-5 sm:p-6 space-y-5 max-h-[75vh] overflow-y-auto"
+          className="absolute bottom-20 sm:bottom-24 right-3 sm:right-8 left-3 sm:left-auto sm:w-[560px] z-30 rounded-xl border border-white/15 bg-[#141414]/95 backdrop-blur-xl shadow-2xl p-4 sm:p-6 space-y-4 max-h-[calc(100vh-7rem)] overflow-y-auto"
           onClick={(e) => e.stopPropagation()}
         >
           <div className="flex items-center justify-between border-b border-white/10 pb-3">
@@ -1577,17 +1648,17 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
               type="button"
               onClick={() => setActivePopover('none')}
               aria-label="Close Audio and Subtitles"
-              className="flex h-8 w-8 items-center justify-center rounded-full bg-white/10 hover:bg-white/20"
+              className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-full bg-white/10 hover:bg-white/20"
             >
               <X className="h-4 w-4" />
             </button>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-6">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
             {/* Left Column: Audio */}
             <div className="space-y-2">
               <p className="text-xs font-bold text-[#b3b3b3]">Audio</p>
-              <div className="space-y-1 max-h-48 overflow-y-auto pr-1">
+              <div className="space-y-1 max-h-44 overflow-y-auto pr-1">
                 {audioTracks.map((track) => {
                   const selected = selectedAudioId === track.id;
                   return (
@@ -1595,12 +1666,12 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                       key={track.id}
                       type="button"
                       onClick={() => handleSelectAudioOption(track)}
-                      className={`flex w-full items-center justify-between rounded-md px-3 py-2 text-left text-xs transition-colors ${
+                      className={`flex w-full min-h-[40px] items-center justify-between rounded-md px-3 py-2 text-left text-xs transition-colors ${
                         selected ? 'bg-white/15 text-white font-semibold' : 'text-zinc-300 hover:bg-white/10'
                       }`}
                     >
                       <span className="truncate">{track.label}</span>
-                      {selected && <Check className="h-4 w-4 text-white shrink-0 ml-2" />}
+                      {selected && <Check className="h-4 w-4 text-[#e50914] shrink-0 ml-2" />}
                     </button>
                   );
                 })}
@@ -1609,32 +1680,33 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
 
             {/* Right Column: Subtitles */}
             <div className="space-y-2">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <p className="text-xs font-bold text-[#b3b3b3]">Subtitles</p>
                 <button
                   type="button"
                   onClick={() => subFileInputRef.current?.click()}
-                  className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium text-zinc-300 hover:bg-white/10 hover:text-white"
+                  className="inline-flex min-h-[32px] items-center gap-1 rounded px-2 py-1 text-[11px] font-medium text-zinc-200 bg-white/10 hover:bg-white/20 hover:text-white"
                 >
                   <Plus className="h-3 w-3" />
                   Load .SRT/.VTT
                 </button>
               </div>
-              <div className="space-y-1 max-h-48 overflow-y-auto pr-1">
+              <div className="space-y-1 max-h-44 overflow-y-auto pr-1">
                 <button
                   type="button"
                   onClick={() => {
                     setActiveSubtitle('off');
                     onSubtitleLanguageChange?.('off');
+                    showToast({ type: 'info', label: 'Subtitles: Off' });
                   }}
-                  className={`flex w-full items-center justify-between rounded-md px-3 py-2 text-left text-xs transition-colors ${
+                  className={`flex w-full min-h-[40px] items-center justify-between rounded-md px-3 py-2 text-left text-xs transition-colors ${
                     activeSubtitle === 'off'
                       ? 'bg-white/15 text-white font-semibold'
                       : 'text-zinc-300 hover:bg-white/10'
                   }`}
                 >
                   <span>Off</span>
-                  {activeSubtitle === 'off' && <Check className="h-4 w-4 text-white shrink-0 ml-2" />}
+                  {activeSubtitle === 'off' && <Check className="h-4 w-4 text-[#e50914] shrink-0 ml-2" />}
                 </button>
                 {resolvedSubtitles.map((sub) => {
                   const selected = activeSubtitle === sub.languageCode;
@@ -1645,19 +1717,20 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                       onClick={() => {
                         setActiveSubtitle(sub.languageCode);
                         onSubtitleLanguageChange?.(sub.languageCode);
+                        showToast({ type: 'info', label: `Subtitles: ${sub.label}` });
                       }}
-                      className={`flex w-full items-center justify-between rounded-md px-3 py-2 text-left text-xs transition-colors ${
+                      className={`flex w-full min-h-[40px] items-center justify-between rounded-md px-3 py-2 text-left text-xs transition-colors ${
                         selected ? 'bg-white/15 text-white font-semibold' : 'text-zinc-300 hover:bg-white/10'
                       }`}
                     >
                       <span className="truncate">{sub.label}</span>
-                      {selected && <Check className="h-4 w-4 text-white shrink-0 ml-2" />}
+                      {selected && <Check className="h-4 w-4 text-[#e50914] shrink-0 ml-2" />}
                     </button>
                   );
                 })}
                 {resolvedSubtitles.length === 0 && (
                   <p className="px-3 py-1.5 text-[11px] text-zinc-500">
-                    No external subtitles found. Load a local .SRT or .VTT file above.
+                    No subtitle tracks included. Tap Load .SRT/.VTT above to add one.
                   </p>
                 )}
               </div>
@@ -1748,7 +1821,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
         <div
           role="dialog"
           aria-label="Playback Speed"
-          className="absolute bottom-24 right-4 sm:right-24 left-4 sm:left-auto sm:w-[440px] z-30 rounded-xl border border-white/15 bg-[#141414]/95 backdrop-blur-xl shadow-2xl p-5 space-y-5"
+          className="absolute bottom-20 sm:bottom-24 right-3 sm:right-24 left-3 sm:left-auto sm:w-[440px] z-30 rounded-xl border border-white/15 bg-[#141414]/95 backdrop-blur-xl shadow-2xl p-4 sm:p-5 space-y-5 max-h-[calc(100vh-7rem)] overflow-y-auto"
           onClick={(e) => e.stopPropagation()}
         >
           <div className="flex items-center justify-between">
@@ -1757,7 +1830,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
               type="button"
               onClick={() => setActivePopover('none')}
               aria-label="Close Playback Speed"
-              className="flex h-7 w-7 items-center justify-center rounded-full bg-white/10 hover:bg-white/20"
+              className="flex h-8 w-8 items-center justify-center rounded-full bg-white/10 hover:bg-white/20"
             >
               <X className="h-3.5 w-3.5" />
             </button>
@@ -1805,7 +1878,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
         <div
           role="dialog"
           aria-label="Video Quality"
-          className="absolute bottom-24 right-4 sm:right-16 w-64 z-30 rounded-xl border border-white/15 bg-[#141414]/95 backdrop-blur-xl shadow-2xl p-4 space-y-2.5"
+          className="absolute bottom-20 sm:bottom-24 right-3 sm:right-16 w-64 z-30 rounded-xl border border-white/15 bg-[#141414]/95 backdrop-blur-xl shadow-2xl p-4 space-y-2.5 max-h-[calc(100vh-7rem)] overflow-y-auto"
           onClick={(e) => e.stopPropagation()}
         >
           <div className="flex items-center justify-between border-b border-white/10 pb-2">
@@ -1814,7 +1887,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
               type="button"
               onClick={() => setActivePopover('none')}
               aria-label="Close Video Quality"
-              className="flex h-7 w-7 items-center justify-center rounded-full bg-white/10 hover:bg-white/20"
+              className="flex h-8 w-8 items-center justify-center rounded-full bg-white/10 hover:bg-white/20"
             >
               <X className="h-3.5 w-3.5" />
             </button>
@@ -2111,9 +2184,9 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
           </div>
 
           {/* Transport + Netflix Popover Controls */}
-          <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center justify-between gap-2">
             {/* Left Cluster */}
-            <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+            <div className="flex items-center gap-1 sm:gap-2 shrink-0">
               <button
                 type="button"
                 onClick={togglePlay}
@@ -2127,7 +2200,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                 type="button"
                 onClick={() => seekBy(-10, 'left')}
                 aria-label="Seek back 10 seconds"
-                className="relative flex min-h-[44px] min-w-[44px] items-center justify-center rounded-full text-white hover:bg-white/15 transition-colors"
+                className="hidden sm:flex relative min-h-[44px] min-w-[44px] items-center justify-center rounded-full text-white hover:bg-white/15 transition-colors"
               >
                 <RotateCcw className="h-5 w-5" />
                 <span className="absolute text-[8px] font-bold mt-0.5 tabular-nums">10</span>
@@ -2137,7 +2210,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                 type="button"
                 onClick={() => seekBy(10, 'right')}
                 aria-label="Seek forward 10 seconds"
-                className="relative flex min-h-[44px] min-w-[44px] items-center justify-center rounded-full text-white hover:bg-white/15 transition-colors"
+                className="hidden sm:flex relative min-h-[44px] min-w-[44px] items-center justify-center rounded-full text-white hover:bg-white/15 transition-colors"
               >
                 <RotateCw className="h-5 w-5" />
                 <span className="absolute text-[8px] font-bold mt-0.5 tabular-nums">10</span>
@@ -2166,7 +2239,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                   step={0.05}
                   value={isMuted ? 0 : volume}
                   onChange={(e) => adjustVolume(Number(e.target.value))}
-                  className="hidden sm:block w-16 md:w-20 accent-[#e50914] cursor-pointer h-1"
+                  className="hidden md:block w-16 lg:w-20 accent-[#e50914] cursor-pointer h-1"
                 />
               </div>
 
@@ -2180,7 +2253,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
             </div>
 
             {/* Right Cluster: Next Episode Hover Card, Episodes, Audio & Subtitles, Speed, Quality, PiP, Fullscreen */}
-            <div className="flex items-center gap-1 sm:gap-2 flex-wrap">
+            <div className="flex items-center gap-1 sm:gap-2 overflow-x-auto scrollbar-hide min-w-0">
               {session.nextEpisode && onPlayNextEpisode && (
                 <div
                   className="relative"

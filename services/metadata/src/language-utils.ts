@@ -371,6 +371,56 @@ function normalizeSubtitleBase(name: string): string {
     .toLowerCase();
 }
 
+export const FOCUS_LANGUAGES = ['en', 'hi'] as const;
+
+export function isEnglishOrHindiCode(raw?: string | null): boolean {
+  if (!raw || typeof raw !== 'string') return false;
+  const norm = normalizeLanguageCode(raw, '');
+  return norm === 'en' || norm === 'hi';
+}
+
+export function isEnglishOrHindiCompatible(input: {
+  language?: string | null;
+  audioTracks?: Array<string | null | undefined> | null;
+  subtitles?: Array<{ languageCode?: string | null }> | null;
+  subtitleLanguages?: Array<string | null | undefined> | null;
+}): boolean {
+  if (isEnglishOrHindiCode(input.language)) return true;
+  if (Array.isArray(input.audioTracks) && input.audioTracks.some((a) => isEnglishOrHindiCode(a))) {
+    return true;
+  }
+  if (Array.isArray(input.subtitles) && input.subtitles.some((s) => isEnglishOrHindiCode(s?.languageCode))) {
+    return true;
+  }
+  if (
+    Array.isArray(input.subtitleLanguages) &&
+    input.subtitleLanguages.some((s) => isEnglishOrHindiCode(s))
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function prioritizeEnglishAndHindiSubtitles<
+  T extends { languageCode: string; format?: string; url?: string },
+>(tracks: T[]): T[] {
+  const rank = (code: string) => {
+    const norm = normalizeLanguageCode(code, '');
+    if (norm === 'en') return 0;
+    if (norm === 'hi') return 1;
+    return 2;
+  };
+  const formatRank = (track: T) => {
+    if (track.format === 'vtt' || track.url?.toLowerCase().split('?')[0].endsWith('.vtt')) {
+      return 0;
+    }
+    return 1;
+  };
+  return [...tracks].sort(
+    (a, b) => rank(a.languageCode) - rank(b.languageCode) || formatRank(a) - formatRank(b),
+  );
+}
+
 export function extractArchiveSubtitleTracks(
   files: Array<{ name: string; format?: string }>,
   identifier: string,
@@ -403,9 +453,14 @@ export function extractArchiveSubtitleTracks(
   const targetFiles = filtered.length > 0 ? filtered : videoFileName ? [] : subFiles;
   if (targetFiles.length === 0) return [];
 
-  // Prefer .vtt over .srt when both exist for the same language
+  // Prioritize English & Hindi tracks first, and prefer .vtt over .srt per language
   const byLang = new Map<string, ExtractedSubtitleTrack>();
   const sorted = [...targetFiles].sort((a, b) => {
+    const langA = detectSubtitleLanguage(a.name, fallbackLang).languageCode;
+    const langB = detectSubtitleLanguage(b.name, fallbackLang).languageCode;
+    const rank = (c: string) => (c === 'en' ? 0 : c === 'hi' ? 1 : 2);
+    const rankDiff = rank(langA) - rank(langB);
+    if (rankDiff !== 0) return rankDiff;
     const aIsVtt = a.name.toLowerCase().endsWith('.vtt') ? 0 : 1;
     const bIsVtt = b.name.toLowerCase().endsWith('.vtt') ? 0 : 1;
     return aIsVtt - bIsVtt;
@@ -420,10 +475,10 @@ export function extractArchiveSubtitleTracks(
       .map(encodeURIComponent)
       .join('/')}`;
     byLang.set(languageCode, { languageCode, label, format, url });
-    if (byLang.size >= 8) break;
+    if (byLang.size >= 10) break;
   }
 
-  return Array.from(byLang.values());
+  return prioritizeEnglishAndHindiSubtitles(Array.from(byLang.values()));
 }
 
 export function srtToVtt(raw: string): string {

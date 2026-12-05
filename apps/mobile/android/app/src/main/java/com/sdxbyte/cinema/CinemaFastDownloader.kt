@@ -21,8 +21,8 @@ import java.util.concurrent.atomic.AtomicReference
 /**
  * High-speed multi-segment parallel HTTP Range downloader stored privately inside
  * `context.filesDir/cinema_offline_fast`. Supports pause, exact segment resume,
- * interrupted recovery, and optional SHA-256 verification without external storage
- * or system DownloadManager notifications.
+ * startup interrupted-download recovery, safe cross-host CDN redirect validation,
+ * and SHA-256 verification without external storage or system DownloadManager UI.
  */
 object CinemaFastDownloader {
 
@@ -30,6 +30,7 @@ object CinemaFastDownloader {
     private const val MAX_WORKERS = 6
     private const val MIN_SEGMENT_BYTES = 2L * 1024L * 1024L // 2 MB
     private const val IO_BUFFER_BYTES = 128 * 1024
+    private const val MAX_REDIRECTS = 6
 
     data class SegmentState(
         val index: Int,
@@ -56,7 +57,16 @@ object CinemaFastDownloader {
         val speedBytesPerSec: Long,
         val etaSeconds: Long,
         val segments: List<SegmentState>,
-        val updatedAt: Long
+        val updatedAt: Long,
+        val contentType: String = "movie",
+        val contentId: String? = null,
+        val posterUrl: String? = null,
+        val quality: String? = null,
+        val audioTracks: List<String> = emptyList(),
+        val seriesId: String? = null,
+        val seriesTitle: String? = null,
+        val seasonNumber: Int? = null,
+        val episodeNumber: Int? = null
     )
 
     private class ActiveJob(
@@ -111,7 +121,7 @@ object CinemaFastDownloader {
         }
     }
 
-    fun listEntries(context: Context): List<FastDownloadEntry> {
+    private fun listRawEntries(context: Context): List<FastDownloadEntry> {
         val root = getFastRootDir(context)
         val dirs = root.listFiles()?.filter { it.isDirectory } ?: return emptyList()
         val out = mutableListOf<FastDownloadEntry>()
@@ -119,18 +129,21 @@ object CinemaFastDownloader {
             val sf = File(dir, "state.json")
             if (!sf.exists()) continue
             try {
-                val parsed = parseState(JSONObject(sf.readText(Charsets.UTF_8)))
-                // Reconcile orphaned "downloading" entries after app restart without active worker
-                val reconciled = if ((parsed.status == "downloading" || parsed.status == "queued") && !activeJobs.containsKey(parsed.assetId)) {
-                    parsed.copy(status = "paused", speedBytesPerSec = 0L, etaSeconds = 0L)
-                } else {
-                    parsed
-                }
-                out.add(reconciled)
+                out.add(parseState(JSONObject(sf.readText(Charsets.UTF_8))))
             } catch (_: Exception) {
             }
         }
         return out.sortedByDescending { it.updatedAt }
+    }
+
+    fun listEntries(context: Context): List<FastDownloadEntry> {
+        return listRawEntries(context).map { parsed ->
+            if ((parsed.status == "downloading" || parsed.status == "queued") && !activeJobs.containsKey(parsed.assetId)) {
+                parsed.copy(status = "paused", speedBytesPerSec = 0L, etaSeconds = 0L)
+            } else {
+                parsed
+            }
+        }
     }
 
     fun enqueue(
@@ -140,15 +153,27 @@ object CinemaFastDownloader {
         url: String,
         format: String,
         hintTotalBytes: Long,
-        expectedSha256: String?
+        expectedSha256: String?,
+        contentType: String = "movie",
+        contentId: String? = null,
+        posterUrl: String? = null,
+        quality: String? = null,
+        audioTracks: List<String> = emptyList(),
+        seriesId: String? = null,
+        seriesTitle: String? = null,
+        seasonNumber: Int? = null,
+        episodeNumber: Int? = null
     ) {
         if (!CinemaDownloadStore.isSafeDownloadUrl(url)) {
             throw IllegalArgumentException("Unsupported download URL")
         }
         val appContext = context.applicationContext
         val existing = readEntry(appContext, assetId)
-        if (existing?.status == "completed" && existing.localPath != null && File(existing.localPath).exists()) {
-            return
+        if (existing?.status == "completed" && existing.localPath != null) {
+            val existingFile = Uri.parse(existing.localPath).path?.let { File(it) }
+            if (existingFile != null && existingFile.exists() && existingFile.length() > 0L) {
+                return
+            }
         }
 
         val initialEntry = if (existing != null && existing.url == url && existing.segments.isNotEmpty()) {
@@ -156,6 +181,15 @@ object CinemaFastDownloader {
                 title = title,
                 status = "queued",
                 errorMessage = null,
+                contentType = contentType.ifBlank { existing.contentType },
+                contentId = contentId ?: existing.contentId,
+                posterUrl = posterUrl ?: existing.posterUrl,
+                quality = quality ?: existing.quality,
+                audioTracks = if (audioTracks.isNotEmpty()) audioTracks else existing.audioTracks,
+                seriesId = seriesId ?: existing.seriesId,
+                seriesTitle = seriesTitle ?: existing.seriesTitle,
+                seasonNumber = seasonNumber ?: existing.seasonNumber,
+                episodeNumber = episodeNumber ?: existing.episodeNumber,
                 updatedAt = System.currentTimeMillis()
             )
         } else {
@@ -174,7 +208,16 @@ object CinemaFastDownloader {
                 speedBytesPerSec = 0L,
                 etaSeconds = 0L,
                 segments = emptyList(),
-                updatedAt = System.currentTimeMillis()
+                updatedAt = System.currentTimeMillis(),
+                contentType = contentType.ifBlank { "movie" },
+                contentId = contentId ?: assetId,
+                posterUrl = posterUrl,
+                quality = quality,
+                audioTracks = audioTracks,
+                seriesId = seriesId,
+                seriesTitle = seriesTitle,
+                seasonNumber = seasonNumber,
+                episodeNumber = episodeNumber
             )
         }
         writeEntry(appContext, initialEntry)
@@ -230,11 +273,18 @@ object CinemaFastDownloader {
         return existed
     }
 
+    /**
+     * Automatically resumes downloads that were actively downloading or queued
+     * when the process exited or updated (user-paused entries remain paused).
+     */
     fun recoverInterruptedDownloads(context: Context) {
         val appContext = context.applicationContext
-        for (entry in listEntries(appContext)) {
-            if (entry.status == "downloading" || entry.status == "queued") {
-                resume(appContext, entry.assetId)
+        for (raw in listRawEntries(appContext)) {
+            if ((raw.status == "downloading" || raw.status == "queued") &&
+                CinemaDownloadStore.isSafeDownloadUrl(raw.url) &&
+                !activeJobs.containsKey(raw.assetId)
+            ) {
+                resume(appContext, raw.assetId)
             }
         }
     }
@@ -283,10 +333,11 @@ object CinemaFastDownloader {
         val partFile = File(assetDir, "media.$ext.part")
         val finalFile = File(assetDir, "media.$ext")
 
-        if (finalFile.exists() && entry.status == "completed") return
+        if (finalFile.exists() && finalFile.length() > 0L && entry.status == "completed") return
 
-        // Probe server capabilities (Content-Length + Accept-Ranges)
+        // Probe server capabilities & resolve CDN redirects cleanly once upfront
         val probe = probeRemoteSource(entry.url)
+        val effectiveUrl = probe.resolvedUrl
         val resolvedTotal = if (probe.totalBytes > 0L) probe.totalBytes else entry.totalBytes
 
         val canParallelize = probe.supportsRanges && resolvedTotal >= CHUNK_THRESHOLD_BYTES
@@ -323,9 +374,9 @@ object CinemaFastDownloader {
         writeEntry(context, entry)
 
         if (canParallelize && segments.isNotEmpty()) {
-            runParallelSegmentedDownload(context, entry, partFile, job)
+            runParallelSegmentedDownload(context, entry, effectiveUrl, partFile, job)
         } else {
-            runSingleStreamDownload(context, entry, partFile, probe.supportsRanges, job)
+            runSingleStreamDownload(context, entry, effectiveUrl, partFile, probe.supportsRanges, job)
         }
 
         if (job.cancelFlag.get()) {
@@ -380,6 +431,7 @@ object CinemaFastDownloader {
     private fun runParallelSegmentedDownload(
         context: Context,
         entry: FastDownloadEntry,
+        sourceUrl: String,
         partFile: File,
         job: ActiveJob
     ) {
@@ -410,12 +462,19 @@ object CinemaFastDownloader {
                                 break
                             }
                             try {
-                                val conn = openConnection(entry.url, reqStart, seg.end)
+                                val conn = openConnectionFollowingRedirects(sourceUrl, "GET", reqStart, seg.end)
                                 try {
                                     val code = conn.responseCode
-                                    if (code != HttpURLConnection.HTTP_PARTIAL && code != HttpURLConnection.HTTP_OK) {
+                                    // Strict Range safety: if reqStart > 0L, server MUST honor 206 Partial Content
+                                    // so offset-0 bytes are never accidentally written to reqStart.
+                                    if (reqStart > 0L) {
+                                        if (code != HttpURLConnection.HTTP_PARTIAL) {
+                                            throw IllegalStateException("Server ignored Range header (HTTP $code) on segment ${seg.index}")
+                                        }
+                                    } else if (code != HttpURLConnection.HTTP_PARTIAL && code != HttpURLConnection.HTTP_OK) {
                                         throw IllegalStateException("HTTP $code for segment ${seg.index}")
                                     }
+
                                     val buf = ByteArray(IO_BUFFER_BYTES)
                                     var writePos = reqStart
                                     conn.inputStream.use { input ->
@@ -484,7 +543,6 @@ object CinemaFastDownloader {
         pool.shutdown()
         pool.awaitTermination(5, TimeUnit.SECONDS)
 
-        // Flush latest segment table unconditionally
         val finalDone = entry.segments.sumOf { it.downloaded }
         writeEntry(
             context,
@@ -500,6 +558,7 @@ object CinemaFastDownloader {
     private fun runSingleStreamDownload(
         context: Context,
         entry: FastDownloadEntry,
+        sourceUrl: String,
         partFile: File,
         supportsRangeResume: Boolean,
         job: ActiveJob
@@ -510,10 +569,17 @@ object CinemaFastDownloader {
             partFile.createNewFile()
             existingBytes = 0L
         }
+        if (entry.totalBytes > 0L && existingBytes >= entry.totalBytes) {
+            return
+        }
 
-        val conn = openConnection(entry.url, if (existingBytes > 0L) existingBytes else -1L, -1L)
+        val conn = openConnectionFollowingRedirects(sourceUrl, "GET", if (existingBytes > 0L) existingBytes else -1L, -1L)
         try {
             val code = conn.responseCode
+            if (code == 416 && existingBytes > 0L) {
+                // Already downloaded through EOF
+                return
+            }
             if (code !in 200..299) {
                 throw IllegalStateException("HTTP $code")
             }
@@ -583,25 +649,18 @@ object CinemaFastDownloader {
         }
     }
 
-    private data class ProbeResult(val totalBytes: Long, val supportsRanges: Boolean)
+    private data class ProbeResult(val totalBytes: Long, val supportsRanges: Boolean, val resolvedUrl: String)
 
     private fun probeRemoteSource(url: String): ProbeResult {
         try {
-            val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-                requestMethod = "HEAD"
-                connectTimeout = 10_000
-                readTimeout = 10_000
-                instanceFollowRedirects = true
-                setRequestProperty("User-Agent", "CINEMA-Android/1.0")
-                setRequestProperty("Accept-Encoding", "identity")
-            }
-            conn.connect()
+            val conn = openConnectionFollowingRedirects(url, "HEAD", -1L, -1L)
             try {
+                val finalUrl = conn.url.toString()
                 if (conn.responseCode in 200..299) {
                     val len = conn.getHeaderField("Content-Length")?.toLongOrNull() ?: -1L
                     val acceptRanges = conn.getHeaderField("Accept-Ranges")?.lowercase() == "bytes"
                     if (len > 0L && acceptRanges) {
-                        return ProbeResult(len, true)
+                        return ProbeResult(len, true, finalUrl)
                     }
                 }
             } finally {
@@ -611,37 +670,61 @@ object CinemaFastDownloader {
         }
 
         return try {
-            val conn = openConnection(url, 0L, 0L)
+            val conn = openConnectionFollowingRedirects(url, "GET", 0L, 0L)
             try {
+                val finalUrl = conn.url.toString()
                 if (conn.responseCode == HttpURLConnection.HTTP_PARTIAL) {
                     val rangeHeader = conn.getHeaderField("Content-Range") ?: ""
                     val total = rangeHeader.substringAfterLast('/', "").toLongOrNull() ?: -1L
-                    ProbeResult(total, total > 0L)
+                    ProbeResult(total, total > 0L, finalUrl)
                 } else {
                     val len = conn.getHeaderField("Content-Length")?.toLongOrNull() ?: -1L
-                    ProbeResult(len, false)
+                    ProbeResult(len, false, finalUrl)
                 }
             } finally {
                 conn.disconnect()
             }
         } catch (_: Exception) {
-            ProbeResult(-1L, false)
+            ProbeResult(-1L, false, url)
         }
     }
 
-    private fun openConnection(url: String, start: Long, end: Long): HttpURLConnection {
-        return (URL(url).openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
-            connectTimeout = 15_000
-            readTimeout = 30_000
-            instanceFollowRedirects = true
-            setRequestProperty("User-Agent", "CINEMA-Android/1.0")
-            setRequestProperty("Accept-Encoding", "identity")
-            if (start >= 0L) {
-                val rangeValue = if (end >= start) "bytes=$start-$end" else "bytes=$start-"
-                setRequestProperty("Range", rangeValue)
+    private fun openConnectionFollowingRedirects(
+        url: String,
+        method: String,
+        start: Long,
+        end: Long
+    ): HttpURLConnection {
+        var currentUrl = url
+        for (hop in 0..MAX_REDIRECTS) {
+            if (!CinemaDownloadStore.isSafeDownloadUrl(currentUrl)) {
+                throw SecurityException("Blocked unsafe download URL or redirect host")
             }
+            val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = method
+                connectTimeout = 15_000
+                readTimeout = 30_000
+                instanceFollowRedirects = false
+                setRequestProperty("User-Agent", "CINEMA-Android/1.0")
+                setRequestProperty("Accept-Encoding", "identity")
+                if (start >= 0L) {
+                    val rangeValue = if (end >= start) "bytes=$start-$end" else "bytes=$start-"
+                    setRequestProperty("Range", rangeValue)
+                }
+            }
+            val code = conn.responseCode
+            if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                val loc = conn.getHeaderField("Location")
+                conn.disconnect()
+                if (loc.isNullOrBlank()) {
+                    throw IllegalStateException("Empty redirect location (HTTP $code)")
+                }
+                currentUrl = URL(URL(currentUrl), loc).toString()
+                continue
+            }
+            return conn
         }
+        throw IllegalStateException("Too many CDN redirects")
     }
 
     private fun buildSegments(totalBytes: Long): List<SegmentState> {
@@ -690,6 +773,17 @@ object CinemaFastDownloader {
                 put("speedBytesPerSec", entry.speedBytesPerSec)
                 put("etaSeconds", entry.etaSeconds)
                 put("updatedAt", entry.updatedAt)
+                put("contentType", entry.contentType)
+                entry.contentId?.let { put("contentId", it) }
+                entry.posterUrl?.let { put("posterUrl", it) }
+                entry.quality?.let { put("quality", it) }
+                if (entry.audioTracks.isNotEmpty()) {
+                    put("audioTracks", JSONArray(entry.audioTracks))
+                }
+                entry.seriesId?.let { put("seriesId", it) }
+                entry.seriesTitle?.let { put("seriesTitle", it) }
+                entry.seasonNumber?.let { put("seasonNumber", it) }
+                entry.episodeNumber?.let { put("episodeNumber", it) }
                 val segArr = JSONArray()
                 for (s in entry.segments) {
                     segArr.put(JSONObject().apply {
@@ -723,6 +817,13 @@ object CinemaFastDownloader {
                 )
             )
         }
+        val tracks = mutableListOf<String>()
+        val tracksArr = json.optJSONArray("audioTracks")
+        if (tracksArr != null) {
+            for (i in 0 until tracksArr.length()) {
+                tracksArr.optString(i).takeIf { it.isNotBlank() }?.let { tracks.add(it) }
+            }
+        }
         return FastDownloadEntry(
             assetId = json.getString("assetId"),
             title = json.optString("title", "CINEMA Title"),
@@ -738,7 +839,16 @@ object CinemaFastDownloader {
             speedBytesPerSec = json.optLong("speedBytesPerSec", 0L),
             etaSeconds = json.optLong("etaSeconds", 0L),
             segments = segs,
-            updatedAt = json.optLong("updatedAt", System.currentTimeMillis())
+            updatedAt = json.optLong("updatedAt", System.currentTimeMillis()),
+            contentType = json.optString("contentType", "movie").ifBlank { "movie" },
+            contentId = json.optString("contentId").takeIf { it.isNotBlank() },
+            posterUrl = json.optString("posterUrl").takeIf { it.isNotBlank() },
+            quality = json.optString("quality").takeIf { it.isNotBlank() },
+            audioTracks = tracks,
+            seriesId = json.optString("seriesId").takeIf { it.isNotBlank() },
+            seriesTitle = json.optString("seriesTitle").takeIf { it.isNotBlank() },
+            seasonNumber = if (json.has("seasonNumber")) json.optInt("seasonNumber") else null,
+            episodeNumber = if (json.has("episodeNumber")) json.optInt("episodeNumber") else null
         )
     }
 }

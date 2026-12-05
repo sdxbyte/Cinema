@@ -1,5 +1,6 @@
 package com.sdxbyte.cinema
 
+import android.content.Context
 import android.graphics.Color
 import android.os.Bundle
 import android.view.View
@@ -18,6 +19,49 @@ class MainActivity : BridgeActivity() {
         @JavascriptInterface
         fun setHasBackLayer(active: Boolean) {
             hasWebBackLayer = active
+        }
+    }
+
+    /**
+     * Native Android SharedPreferences persistence mirror for user data (My List, Favorites,
+     * Watch Progress, and Playback/Language preferences) so library state survives WebView
+     * cache resets and in-app APK upgrades reliably.
+     */
+    private inner class CinemaStateBridge(private val appContext: Context) {
+        private val prefs by lazy {
+            appContext.getSharedPreferences("cinema_user_state_v1", Context.MODE_PRIVATE)
+        }
+        private val allowedKeys = setOf(
+            "cinema_guest_watchlist_v1",
+            "cinema_guest_favorites_v1",
+            "cinema_guest_progress_v1",
+            "cinema_guest_recommendations_v1",
+            "cinema_subtitle_lang_v1",
+            "cinema_subtitle_size_v1",
+            "cinema_audio_lang_v1",
+            "cinema_preferred_quality_v1",
+            "cinema_autoplay_next_v1",
+            "cinema_server_url",
+            "cinema_standalone_scrape_meta_v1"
+        )
+
+        @JavascriptInterface
+        fun getItem(key: String?): String? {
+            if (key == null || !allowedKeys.contains(key)) return null
+            return prefs.getString(key, null)
+        }
+
+        @JavascriptInterface
+        fun setItem(key: String?, value: String?) {
+            if (key == null || value == null || !allowedKeys.contains(key)) return
+            if (value.length > 512_000) return
+            prefs.edit().putString(key, value).apply()
+        }
+
+        @JavascriptInterface
+        fun removeItem(key: String?) {
+            if (key == null || !allowedKeys.contains(key)) return
+            prefs.edit().remove(key).apply()
         }
     }
 
@@ -40,6 +84,7 @@ class MainActivity : BridgeActivity() {
             settings.domStorageEnabled = true
             settings.databaseEnabled = true
             addJavascriptInterface(CinemaBackBridge(), "CinemaBackBridge")
+            addJavascriptInterface(CinemaStateBridge(applicationContext), "CinemaStateBridge")
         }
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
@@ -59,6 +104,17 @@ class MainActivity : BridgeActivity() {
                 }
             }
         })
+    }
+
+    override fun onResume() {
+        super.onResume()
+        CinemaUpdater.retryPendingInstallIfPermitted(this)
+        bridge?.webView?.post {
+            bridge?.webView?.evaluateJavascript(
+                "window.dispatchEvent(new CustomEvent('cinema:app-resume'));",
+                null
+            )
+        }
     }
 
     override fun onPause() {

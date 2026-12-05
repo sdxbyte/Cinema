@@ -5,7 +5,7 @@ import { type CatalogYearRange, getLanguageLabel } from '../../services/metadata
 import { cinemaApi } from '../lib/api.ts';
 import { MediaPosterCard } from './MediaPosterCard.tsx';
 
-const SEARCH_LANGUAGE_CODES = ['en', 'hi', 'es', 'fr', 'de', 'it', 'ja', 'ko', 'zh', 'pt', 'ru', 'ar', 'tr', 'sv'];
+const SEARCH_LANGUAGE_CODES = ['en', 'hi', 'es', 'fr', 'de', 'ja', 'ko', 'it', 'zh', 'pt', 'ru', 'ar', 'tr', 'sv'];
 const GENRE_OPTIONS = ['all', 'Sci-Fi', 'Thriller', 'Animation', 'Comedy', 'Documentary', 'Drama'];
 const ERA_OPTIONS: Array<{ value: CatalogYearRange; label: string }> = [
   { value: 'all', label: 'All Eras' },
@@ -209,6 +209,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
             return (
               <MediaPosterCard
                 key={m.id}
+                contentKind="movie"
                 title={m.title}
                 subtitle={`${m.releaseYear || 'Cinema'} · ${getLanguageLabel(m.language)}${subHint}`}
                 posterUrl={m.posterUrl}
@@ -222,6 +223,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
           {series.map((s) => (
             <MediaPosterCard
               key={s.id}
+              contentKind="series"
               title={s.title}
               subtitle={`${s.firstAirYear || 'Series'} · ${getLanguageLabel(s.language)} · Series`}
               posterUrl={s.posterUrl}
