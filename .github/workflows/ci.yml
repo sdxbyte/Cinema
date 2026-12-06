@@ -65,18 +65,38 @@ jobs:
           cp -r dist/. "$ASSETS_DIR/public/"
           cp apps/mobile/capacitor.config.json "$ASSETS_DIR/capacitor.config.json"
           echo "[]" > "$ASSETS_DIR/capacitor.plugins.json"
+      - name: Compute Android Native Fingerprint & Package OTA Web Bundle
+        run: |
+          NATIVE_HASH="$(find apps/mobile/android/app/src/main/java apps/mobile/android/app/src/main/res apps/mobile/android/app/src/main/AndroidManifest.xml apps/mobile/android/app/build.gradle -type f | sort | xargs sha256sum | sha256sum | cut -c1-16)"
+          echo "CINEMA_NATIVE_HASH=$NATIVE_HASH" >> "$GITHUB_ENV"
+          (cd dist && zip -qr ../cinema-web-bundle.zip .)
+          sha256sum cinema-web-bundle.zip > cinema-web-bundle.zip.sha256
       - name: Setup Gradle 8.14.3
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.14.3'
+      - name: Configure Persistent Android Signing Keystore
+        env:
+          CINEMA_KEYSTORE_BASE64: ${{ secrets.CINEMA_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$CINEMA_KEYSTORE_BASE64" ]; then
+            echo "$CINEMA_KEYSTORE_BASE64" | base64 -d > "${{ runner.temp }}/cinema.p12"
+            if [ -s "${{ runner.temp }}/cinema.p12" ]; then
+              echo "CINEMA_KEYSTORE_PATH=${{ runner.temp }}/cinema.p12" >> "$GITHUB_ENV"
+            fi
+          fi
       - name: Build Universal APK (com.sdxbyte.cinema)
         working-directory: apps/mobile/android
-        run: gradle assembleDebug -PcinemaVersionCode=${{ github.run_number }} -PcinemaVersionName=1.0.${{ github.run_number }}
+        env:
+          CINEMA_KEYSTORE_PASSWORD: ${{ secrets.CINEMA_KEYSTORE_PASSWORD }}
+          CINEMA_KEY_ALIAS: ${{ secrets.CINEMA_KEY_ALIAS }}
+          CINEMA_KEY_PASSWORD: ${{ secrets.CINEMA_KEY_PASSWORD }}
+        run: gradle assembleDebug -PcinemaVersionCode=${{ github.run_number }} -PcinemaVersionName=1.0.${{ github.run_number }} -PcinemaNativeHash=${{ env.CINEMA_NATIVE_HASH }}
       - uses: actions/upload-artifact@v4
         with:
           name: cinema-android-universal-apk
           path: apps/mobile/android/app/build/outputs/apk/debug/*.apk
-      - name: Publish GitHub Release with Universal APK & SHA-256
+      - name: Publish GitHub Release with OTA Web Bundle, APK & SHA-256
         if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -85,7 +105,28 @@ jobs:
           cp "$APK_FILE" cinema-universal.apk
           sha256sum cinema-universal.apk > cinema-universal.apk.sha256
           TAG="v1.0.${{ github.run_number }}"
-          gh release create "$TAG" cinema-universal.apk cinema-universal.apk.sha256 \
-            --title "CINEMA Android APK $TAG" \
-            --notes "Universal Android APK (ARM + x86_64, Android 7–15) — Netflix-inspired UI, multi-segment parallel offline downloader, non-AI automated catalog sync, and verified GitHub in-app updater." \
+          VERSION="1.0.${{ github.run_number }}"
+          REPO="${{ github.repository }}"
+          WEB_SHA="$(cut -d' ' -f1 cinema-web-bundle.zip.sha256)"
+          APK_SHA="$(cut -d' ' -f1 cinema-universal.apk.sha256)"
+          WEB_SIZE="$(stat -c%s cinema-web-bundle.zip)"
+          APK_SIZE="$(stat -c%s cinema-universal.apk)"
+          node -e '
+            const fs = require("fs");
+            const manifest = {
+              version: process.argv[1],
+              versionCode: Number(process.argv[2]),
+              nativeHash: process.argv[3],
+              webBundleUrl: `https://github.com/${process.argv[4]}/releases/download/${process.argv[5]}/cinema-web-bundle.zip`,
+              webBundleSha256: process.argv[6],
+              webBundleSizeBytes: Number(process.argv[7]),
+              apkUrl: `https://github.com/${process.argv[4]}/releases/download/${process.argv[5]}/cinema-universal.apk`,
+              apkSha256: process.argv[8],
+              apkSizeBytes: Number(process.argv[9]),
+            };
+            fs.writeFileSync("cinema-ota-manifest.json", JSON.stringify(manifest, null, 2));
+          ' "$VERSION" "${{ github.run_number }}" "${{ env.CINEMA_NATIVE_HASH }}" "$REPO" "$TAG" "$WEB_SHA" "$WEB_SIZE" "$APK_SHA" "$APK_SIZE"
+          gh release create "$TAG" cinema-universal.apk cinema-universal.apk.sha256 cinema-web-bundle.zip cinema-web-bundle.zip.sha256 cinema-ota-manifest.json \
+            --title "CINEMA Android $TAG" \
+            --notes "Universal Android APK + Seamless OTA Live Web Bundle — updates automatically inside the same installed APK whenever Web/UI/Scraper changes are pushed." \
             --latest

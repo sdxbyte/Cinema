@@ -291,16 +291,19 @@ class CinemaMedia3Plugin : Plugin() {
         call.resolve(JSObject().put("availableBytes", available).put("usedBytes", used))
     }
 
-    // ---------------- GITHUB-BASED IN-APP UPDATER ----------------
+    // ---------------- GITHUB-BASED IN-APP & OTA UPDATER ----------------
 
     @PluginMethod
     fun getAppVersion(call: PluginCall) {
-        val (verName, verCode, certSha) = CinemaUpdater.getCurrentAppInfo(context)
+        val (_, _, certSha) = CinemaUpdater.getCurrentAppInfo(context)
+        val effective = CinemaUpdater.getEffectiveVersion(context)
         call.resolve(JSObject().apply {
-            put("versionName", verName)
-            put("versionCode", verCode)
+            put("versionName", effective.versionName)
+            put("versionCode", effective.versionCode)
             put("packageId", context.packageName)
             put("signingCertSha256Prefix", certSha.take(16))
+            put("otaActive", effective.otaActive)
+            put("nativeHash", CinemaUpdater.getInstalledNativeHash())
         })
     }
 
@@ -314,11 +317,15 @@ class CinemaMedia3Plugin : Plugin() {
                     put("currentVersionCode", res.currentVersionCode)
                     put("latestVersion", res.latestVersion)
                     put("updateAvailable", res.updateAvailable)
+                    put("updateKind", res.updateKind)
                     put("releaseNotes", res.releaseNotes)
                     put("releaseUrl", res.releaseUrl)
                     res.apkDownloadUrl?.let { put("apkDownloadUrl", it) }
                     put("apkSizeBytes", res.apkSizeBytes)
                     res.expectedSha256?.let { put("expectedSha256", it) }
+                    res.webBundleDownloadUrl?.let { put("webBundleDownloadUrl", it) }
+                    put("webBundleSizeBytes", res.webBundleSizeBytes)
+                    res.webBundleSha256?.let { put("webBundleSha256", it) }
                     res.publishedAt?.let { put("publishedAt", it) }
                 })
             } catch (e: Exception) {
@@ -345,6 +352,23 @@ class CinemaMedia3Plugin : Plugin() {
     }
 
     @PluginMethod
+    fun downloadOtaWebBundle(call: PluginCall) {
+        val webBundleUrl = call.getString("webBundleDownloadUrl")
+        val targetVersion = call.getString("targetVersion")
+        if (webBundleUrl.isNullOrBlank() || targetVersion.isNullOrBlank()) {
+            call.reject("webBundleDownloadUrl and targetVersion are required")
+            return
+        }
+        val expectedSha256 = call.getString("expectedSha256")
+        try {
+            CinemaUpdater.startOtaDownload(context, webBundleUrl, expectedSha256, targetVersion)
+            call.resolve(JSObject().put("started", true))
+        } catch (e: Exception) {
+            call.reject(e.message ?: "Unable to start live web update download")
+        }
+    }
+
+    @PluginMethod
     fun getGitHubUpdateProgress(call: PluginCall) {
         val state = CinemaUpdater.getProgress(context)
         call.resolve(JSObject().apply {
@@ -352,9 +376,38 @@ class CinemaMedia3Plugin : Plugin() {
             put("bytesDownloaded", state.bytesDownloaded)
             put("totalBytes", state.totalBytes)
             put("percent", state.percent)
+            put("updateKind", state.updateKind)
             state.errorMessage?.let { put("errorMessage", it) }
             state.readyVersion?.let { put("readyVersion", it) }
         })
+    }
+
+    @PluginMethod
+    fun applyOtaUpdate(call: PluginCall) {
+        val otaPath = CinemaUpdater.getActiveOtaPath(context)
+        if (otaPath.isNullOrBlank()) {
+            call.resolve(JSObject().put("applied", false))
+            return
+        }
+        CinemaUpdater.markOtaApplied()
+        val act = activity
+        if (act == null || bridge == null) {
+            call.resolve(JSObject().put("applied", false))
+            return
+        }
+        act.runOnUiThread {
+            bridge.webView?.clearCache(true)
+            bridge.setServerBasePath(otaPath)
+            val appUrl = bridge.appUrl
+            bridge.webView?.postDelayed({
+                if (!appUrl.isNullOrBlank()) {
+                    bridge.webView?.loadUrl(appUrl)
+                } else {
+                    bridge.webView?.reload()
+                }
+            }, 120L)
+        }
+        call.resolve(JSObject().put("applied", true))
     }
 
     @PluginMethod

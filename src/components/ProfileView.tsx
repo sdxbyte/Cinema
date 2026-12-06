@@ -5,6 +5,7 @@ import {
   ExternalLink,
   HardDrive,
   RefreshCw,
+  Share2,
   ShieldCheck,
   Smartphone,
   Upload,
@@ -23,6 +24,7 @@ import type {
 import { getLanguageLabel } from '../../services/metadata/src/language-utils.ts';
 import { cinemaApi } from '../lib/api.ts';
 import { exportCinemaLibraryBackup, restoreCinemaLibraryBackup } from '../lib/recommendations.ts';
+import { getPublicShareOrigin } from '../lib/routing.ts';
 
 interface ProfileViewProps {
   preferences: UserPreferences;
@@ -70,7 +72,11 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   const nativeBridge = getNativeMedia3Bridge();
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const [appVersion, setAppVersion] = useState<{ versionName: string; versionCode: number }>({
+  const [appVersion, setAppVersion] = useState<{
+    versionName: string;
+    versionCode: number;
+    otaActive?: boolean;
+  }>({
     versionName: '1.0.0',
     versionCode: 1,
   });
@@ -92,7 +98,13 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     if (nativeBridge) {
       nativeBridge
         .getAppVersion()
-        .then((info) => setAppVersion({ versionName: info.versionName, versionCode: info.versionCode }))
+        .then((info) =>
+          setAppVersion({
+            versionName: info.versionName,
+            versionCode: info.versionCode,
+            otaActive: Boolean(info.otaActive),
+          }),
+        )
         .catch(() => {});
       nativeBridge
         .getGitHubUpdateProgress()
@@ -146,9 +158,25 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   };
 
   const handleDownloadApk = async () => {
-    if (!nativeBridge || !updateCheck?.apkDownloadUrl) return;
+    if (!nativeBridge) return;
     setUpdateError(null);
     try {
+      if (updateCheck?.updateKind === 'ota_web' && updateCheck.webBundleDownloadUrl) {
+        await nativeBridge.downloadOtaWebBundle({
+          webBundleDownloadUrl: updateCheck.webBundleDownloadUrl,
+          expectedSha256: updateCheck.webBundleSha256 || null,
+          targetVersion: updateCheck.latestVersion,
+        });
+        setUpdateProgress({
+          status: 'downloading',
+          bytesDownloaded: 0,
+          totalBytes: updateCheck.webBundleSizeBytes || 0,
+          percent: 0,
+          updateKind: 'ota_web',
+        });
+        return;
+      }
+      if (!updateCheck?.apkDownloadUrl) return;
       await nativeBridge.downloadGitHubUpdate({
         apkDownloadUrl: updateCheck.apkDownloadUrl,
         expectedSha256: updateCheck.expectedSha256 || null,
@@ -159,9 +187,20 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         bytesDownloaded: 0,
         totalBytes: updateCheck.apkSizeBytes || 0,
         percent: 0,
+        updateKind: 'apk',
       });
     } catch (err) {
-      setUpdateError(err instanceof Error ? err.message : 'Failed to start APK download.');
+      setUpdateError(err instanceof Error ? err.message : 'Failed to start update download.');
+    }
+  };
+
+  const handleApplyOtaUpdate = async () => {
+    if (!nativeBridge) return;
+    setUpdateError(null);
+    try {
+      await nativeBridge.applyOtaUpdate();
+    } catch (err) {
+      setUpdateError(err instanceof Error ? err.message : 'Unable to reload into live update.');
     }
   };
 
@@ -224,7 +263,8 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             </h1>
             <p className="text-xs text-[#b3b3b3] mt-0.5 tabular-nums">
               {nativeBridge ? 'Android Native App' : 'Web & PWA'} · v{appVersion.versionName}
-              {nativeBridge ? ` (${appVersion.versionCode})` : ''} · {catalogCounts.movies} Movies · {catalogCounts.series} Series
+              {nativeBridge ? ` (${appVersion.versionCode})` : ''}
+              {appVersion.otaActive ? ' · Live OTA' : ''} · {catalogCounts.movies} Movies · {catalogCounts.series} Series
             </p>
           </div>
         </div>
@@ -243,6 +283,34 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             className="min-h-[42px] rounded-md border border-white/15 bg-white/5 px-3.5 py-2 text-xs font-medium text-white hover:bg-white/10 tabular-nums"
           >
             Downloads ({downloadsCount})
+          </button>
+          <button
+            type="button"
+            onClick={async () => {
+              const url = getPublicShareOrigin();
+              try {
+                if (typeof navigator !== 'undefined' && navigator.share) {
+                  await navigator.share({
+                    title: 'CINEMA — Movies & Series',
+                    text: 'Watch movies and series on CINEMA',
+                    url,
+                  });
+                  return;
+                }
+                if (typeof navigator !== 'undefined' && navigator.clipboard) {
+                  await navigator.clipboard.writeText(url);
+                  setBackupNotice(`Website link copied: ${url}`);
+                  return;
+                }
+              } catch {
+                // Ignore cancelled share sheet
+              }
+              setBackupNotice(`Website link: ${url}`);
+            }}
+            className="inline-flex min-h-[42px] items-center gap-1.5 rounded-md border border-white/15 bg-white/5 px-3.5 py-2 text-xs font-medium text-white hover:bg-white/10"
+          >
+            <Share2 className="h-3.5 w-3.5" aria-hidden="true" />
+            Share Link
           </button>
           <span className="text-xs text-[#b3b3b3] px-2 tabular-nums">{watchedCount} Watched</span>
         </div>
@@ -269,7 +337,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               <div>
                 <h2 className="font-display text-base font-bold text-white">App Updates</h2>
                 <p className="text-xs text-[#b3b3b3]">
-                  Auto-downloads verified APKs from github.com/sdxbyte/Cinema &amp; prompts to install
+                  Reloads new pushes automatically inside the same APK (no re-download needed)
                 </p>
               </div>
             </div>
@@ -322,10 +390,16 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                     </span>
                   )}
                 </div>
-                {updateCheck.apkSizeBytes > 0 && (
+                {updateCheck.updateKind === 'ota_web' && (updateCheck.webBundleSizeBytes || 0) > 0 ? (
                   <span className="text-[11px] font-mono text-[#b3b3b3] tabular-nums">
-                    {formatBytesShort(updateCheck.apkSizeBytes)}
+                    Live Update · {formatBytesShort(updateCheck.webBundleSizeBytes || 0)}
                   </span>
+                ) : (
+                  updateCheck.apkSizeBytes > 0 && (
+                    <span className="text-[11px] font-mono text-[#b3b3b3] tabular-nums">
+                      {formatBytesShort(updateCheck.apkSizeBytes)}
+                    </span>
+                  )
                 )}
               </div>
 
@@ -340,8 +414,10 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                   <div className="flex items-center justify-between text-xs text-zinc-200 tabular-nums">
                     <span>
                       {updateProgress.status === 'verifying'
-                        ? 'Verifying SHA-256 & signing certificate...'
-                        : `Downloading APK ${updateProgress.percent}%`}
+                        ? 'Verifying SHA-256 checksum...'
+                        : updateProgress.updateKind === 'ota_web'
+                          ? `Syncing live update ${updateProgress.percent}%`
+                          : `Downloading APK ${updateProgress.percent}%`}
                     </span>
                     <span className="font-mono text-[#b3b3b3]">
                       {formatBytesShort(updateProgress.bytesDownloaded)}
@@ -362,7 +438,16 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
 
               <div className="flex flex-wrap items-center gap-2.5 pt-1">
                 {nativeBridge ? (
-                  updateProgress?.status === 'ready' ? (
+                  updateProgress?.status === 'ota_ready' ? (
+                    <button
+                      type="button"
+                      onClick={handleApplyOtaUpdate}
+                      className="inline-flex min-h-[42px] items-center gap-1.5 rounded-md bg-emerald-500 px-4 py-2 text-xs font-bold text-black hover:bg-emerald-400"
+                    >
+                      <RefreshCw className="h-4 w-4" />
+                      Reload to v{updateCheck.latestVersion}
+                    </button>
+                  ) : updateProgress?.status === 'ready' ? (
                     <button
                       type="button"
                       onClick={handleInstallApk}
@@ -373,7 +458,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                     </button>
                   ) : (
                     updateCheck.updateAvailable &&
-                    updateCheck.apkDownloadUrl && (
+                    (updateCheck.webBundleDownloadUrl || updateCheck.apkDownloadUrl) && (
                       <button
                         type="button"
                         disabled={updateProgress?.status === 'downloading' || updateProgress?.status === 'verifying'}
@@ -381,7 +466,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                         className="inline-flex min-h-[42px] items-center gap-1.5 rounded-md bg-[#e50914] px-4 py-2 text-xs font-bold text-white hover:bg-[#f40612] disabled:opacity-50"
                       >
                         <Download className="h-4 w-4" />
-                        Download Update APK
+                        {updateCheck.updateKind === 'ota_web' ? 'Sync & Reload Update' : 'Download Update APK'}
                       </button>
                     )
                   )
@@ -478,15 +563,35 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             </label>
           </div>
 
-          <label className="flex items-center justify-between gap-3 pt-1 cursor-pointer">
-            <span className="text-xs text-zinc-200">Autoplay next episode automatically</span>
-            <input
-              type="checkbox"
-              checked={preferences.autoplayNext}
-              onChange={(e) => onUpdatePreferences({ autoplayNext: e.target.checked })}
-              className="h-4 w-4 accent-[#e50914]"
-            />
-          </label>
+          <div className="space-y-2.5 pt-1 border-t border-white/[0.06]">
+            <label className="flex items-center justify-between gap-3 cursor-pointer">
+              <span className="text-xs text-zinc-200">Autoplay next episode automatically</span>
+              <input
+                type="checkbox"
+                checked={preferences.autoplayNext}
+                onChange={(e) => onUpdatePreferences({ autoplayNext: e.target.checked })}
+                className="h-4 w-4 accent-[#e50914]"
+              />
+            </label>
+            <label className="flex items-center justify-between gap-3 cursor-pointer">
+              <span className="text-xs text-zinc-200">Smart Downloads (delete watched &amp; queue next episode)</span>
+              <input
+                type="checkbox"
+                checked={preferences.smartDownloads ?? true}
+                onChange={(e) => onUpdatePreferences({ smartDownloads: e.target.checked })}
+                className="h-4 w-4 accent-[#e50914]"
+              />
+            </label>
+            <label className="flex items-center justify-between gap-3 cursor-pointer">
+              <span className="text-xs text-zinc-200">Download episodes over Wi-Fi only</span>
+              <input
+                type="checkbox"
+                checked={preferences.wifiOnlyDownloads ?? true}
+                onChange={(e) => onUpdatePreferences({ wifiOnlyDownloads: e.target.checked })}
+                className="h-4 w-4 accent-[#e50914]"
+              />
+            </label>
+          </div>
         </div>
 
         {/* 3. Automated Catalog Sync & Source Health (Non-AI) */}

@@ -7,8 +7,10 @@ import {
   Pause,
   Play,
   RefreshCw,
+  Sparkles,
   Square,
   Trash2,
+  Wifi,
 } from 'lucide-react';
 import { getLanguageLabel } from '../../services/metadata/src/language-utils.ts';
 import {
@@ -18,6 +20,10 @@ import {
 
 interface DownloadsViewProps {
   entries: OfflineDownloadEntry[];
+  smartDownloads?: boolean;
+  wifiOnlyDownloads?: boolean;
+  onToggleSmartDownloads?: (enabled: boolean) => void;
+  onToggleWifiOnly?: (enabled: boolean) => void;
   onPause: (assetId: string) => void;
   onResumeOrRetry: (entry: OfflineDownloadEntry) => void;
   onDelete: (assetId: string) => void;
@@ -91,6 +97,10 @@ const CircularRingProgress: React.FC<{ percent: number }> = ({ percent }) => {
 
 export const DownloadsView: React.FC<DownloadsViewProps> = ({
   entries,
+  smartDownloads = true,
+  wifiOnlyDownloads = true,
+  onToggleSmartDownloads,
+  onToggleWifiOnly,
   onPause,
   onResumeOrRetry,
   onDelete,
@@ -433,6 +443,55 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
           )}
         </div>
       </div>
+
+      {/* Netflix Smart Downloads Controls */}
+      {onToggleSmartDownloads && (
+        <div className="rounded-lg border border-white/[0.08] bg-[#181818] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[#e50914]/15 border border-[#e50914]/35 text-[#e50914]">
+              <Sparkles className="h-4 w-4" aria-hidden="true" />
+            </div>
+            <div>
+              <p className="text-sm font-semibold text-white">Smart Downloads</p>
+              <p className="text-xs text-[#b3b3b3]">
+                Deletes finished episodes and queues the next episode automatically{wifiOnlyDownloads ? ' on Wi-Fi' : ''}.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3 shrink-0">
+            {onToggleWifiOnly && smartDownloads && (
+              <button
+                type="button"
+                role="switch"
+                aria-checked={wifiOnlyDownloads}
+                onClick={() => onToggleWifiOnly(!wifiOnlyDownloads)}
+                className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium transition-colors ${
+                  wifiOnlyDownloads
+                    ? 'border-white/30 bg-white/10 text-white'
+                    : 'border-white/10 bg-[#141414] text-zinc-400 hover:text-white'
+                }`}
+              >
+                <Wifi className="h-3.5 w-3.5" aria-hidden="true" />
+                Wi-Fi Only: {wifiOnlyDownloads ? 'On' : 'Off'}
+              </button>
+            )}
+            <button
+              type="button"
+              role="switch"
+              aria-checked={smartDownloads}
+              onClick={() => onToggleSmartDownloads(!smartDownloads)}
+              className={`min-h-[38px] rounded-md px-3.5 py-1.5 text-xs font-bold transition-colors ${
+                smartDownloads
+                  ? 'bg-[#e50914] text-white hover:bg-[#f40612]'
+                  : 'bg-white/10 text-zinc-300 hover:bg-white/20'
+              }`}
+            >
+              {smartDownloads ? 'On' : 'Off'}
+            </button>
+          </div>
+        </div>
+      )}
 
       {filtered.length === 0 ? (
         <div className="rounded-xl border border-white/[0.08] bg-[#181818] p-10 sm:p-12 text-center space-y-2">

@@ -1,6 +1,7 @@
 package com.sdxbyte.cinema
 
 import android.content.Context
+import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
 import android.view.View
@@ -9,6 +10,7 @@ import androidx.activity.OnBackPressedCallback
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.getcapacitor.BridgeActivity
+import org.json.JSONObject
 
 class MainActivity : BridgeActivity() {
 
@@ -41,6 +43,8 @@ class MainActivity : BridgeActivity() {
             "cinema_audio_lang_v1",
             "cinema_preferred_quality_v1",
             "cinema_autoplay_next_v1",
+            "cinema_smart_downloads_v1",
+            "cinema_wifi_only_downloads_v1",
             "cinema_server_url",
             "cinema_standalone_scrape_meta_v1"
         )
@@ -66,6 +70,7 @@ class MainActivity : BridgeActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        CinemaUpdater.prepareBootWebBundle(applicationContext)
         registerPlugin(CinemaMedia3Plugin::class.java)
         super.onCreate(savedInstanceState)
 
@@ -87,6 +92,8 @@ class MainActivity : BridgeActivity() {
             addJavascriptInterface(CinemaStateBridge(applicationContext), "CinemaStateBridge")
         }
 
+        dispatchIncomingDeepLink(intent)
+
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 val webView = bridge?.webView
@@ -104,6 +111,28 @@ class MainActivity : BridgeActivity() {
                 }
             }
         })
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        dispatchIncomingDeepLink(intent)
+    }
+
+    private fun dispatchIncomingDeepLink(incoming: Intent?) {
+        val dataUrl = incoming?.dataString?.trim() ?: return
+        if (!dataUrl.startsWith("https://") && !dataUrl.startsWith("http://")) return
+        val quotedUrl = JSONObject.quote(dataUrl)
+        val js = """
+            (function(){
+              var u = $quotedUrl;
+              window.__cinemaPendingDeepLinkUrl = u;
+              window.dispatchEvent(new CustomEvent('cinema:deep-link', { detail: { url: u } }));
+            })();
+        """.trimIndent()
+        bridge?.webView?.post {
+            bridge?.webView?.evaluateJavascript(js, null)
+        }
     }
 
     override fun onResume() {

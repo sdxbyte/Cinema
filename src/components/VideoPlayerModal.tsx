@@ -96,6 +96,7 @@ interface VideoPlayerModalProps {
   progressMap?: Map<string, WatchProgressRecord>;
   onClose: () => void;
   onProgressSynced?: () => void;
+  onPlaybackCompleted?: (contentType: 'movie' | 'episode', contentId: string) => void;
   onPlayNextEpisode?: (episodeId: string) => void;
   onSubtitleLanguageChange?: (languageCode: string) => void;
   onSubtitleSizeChange?: (size: 'small' | 'medium' | 'large') => void;
@@ -159,6 +160,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   progressMap,
   onClose,
   onProgressSynced,
+  onPlaybackCompleted,
   onPlayNextEpisode,
   onSubtitleLanguageChange,
   onSubtitleSizeChange,
@@ -259,6 +261,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     typeof window !== 'undefined' ? readSavedSubStyle() : 'classic',
   );
   const [subtitleOffsetSeconds, setSubtitleOffsetSeconds] = useState(0);
+  const [fetchingSubtitles, setFetchingSubtitles] = useState(false);
   const [resolvedSubtitles, setResolvedSubtitles] = useState<
     Array<{ languageCode: string; label: string; url: string; isDefault?: boolean; cues: SubtitleCue[] }>
   >(() => session.subtitles.map((s) => ({ ...s, cues: [] })));
@@ -888,6 +891,55 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     [showToast],
   );
 
+  const handleFindSubtitles = useCallback(async () => {
+    if (fetchingSubtitles) return;
+    setFetchingSubtitles(true);
+    try {
+      const auth = await cinemaApi.authorizePlayback({
+        contentType: session.contentType,
+        contentId: session.contentId,
+        preferredQuality: preferences.preferredQuality,
+        action: 'stream',
+      });
+      if (!auth.subtitles || auth.subtitles.length === 0) {
+        showToast({ type: 'info', label: 'No extra subtitles indexed yet — load a .SRT/.VTT file' });
+        return;
+      }
+      const loaded = await Promise.all(
+        auth.subtitles.map(async (sub) => {
+          try {
+            const resp = await fetch(sub.url);
+            if (!resp.ok) return { ...sub, cues: [] as SubtitleCue[] };
+            const raw = await resp.text();
+            const cues = parseVttCues(raw);
+            const vtt = /^WEBVTT/i.test(raw.trim()) ? raw : srtToVtt(raw);
+            const blobUrl = URL.createObjectURL(new Blob([vtt], { type: 'text/vtt' }));
+            return { ...sub, url: blobUrl, cues };
+          } catch {
+            return { ...sub, cues: [] as SubtitleCue[] };
+          }
+        }),
+      );
+      setResolvedSubtitles((prev) => {
+        const merged = [...prev];
+        for (const item of loaded) {
+          if (!merged.some((m) => m.languageCode === item.languageCode)) {
+            merged.push(item);
+          }
+        }
+        return merged;
+      });
+      if (activeSubtitle === 'off' && loaded[0]) {
+        setActiveSubtitle(loaded[0].languageCode);
+      }
+      showToast({ type: 'info', label: `Synced ${loaded.length} subtitle track${loaded.length === 1 ? '' : 's'}` });
+    } catch {
+      showToast({ type: 'info', label: 'Offline — load a local .SRT/.VTT file' });
+    } finally {
+      setFetchingSubtitles(false);
+    }
+  }, [activeSubtitle, fetchingSubtitles, preferences.preferredQuality, session.contentId, session.contentType, showToast]);
+
   // Full Netflix Keyboard Shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -900,16 +952,21 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
       switch (e.key.toLowerCase()) {
         case ' ':
         case 'k':
+        case 'mediaplaypause':
           e.preventDefault();
           togglePlay();
           break;
         case 'arrowleft':
         case 'j':
+        case 'mediatrackprevious':
+        case 'mediarewind':
           e.preventDefault();
           seekBy(-10, 'left');
           break;
         case 'arrowright':
         case 'l':
+        case 'mediatracknext':
+        case 'mediafastforward':
           e.preventDefault();
           seekBy(10, 'right');
           break;
@@ -1264,6 +1321,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
             setIsBuffering(false);
             setHudVisible(true);
             persistProgress(true).catch(() => {});
+            onPlaybackCompleted?.(session.contentType, session.contentId);
             if (session.nextEpisode && preferences.autoplayNext && onPlayNextEpisode) {
               setNextCountdown(5);
             }
@@ -1682,14 +1740,24 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
             <div className="space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <p className="text-xs font-bold text-[#b3b3b3]">Subtitles</p>
-                <button
-                  type="button"
-                  onClick={() => subFileInputRef.current?.click()}
-                  className="inline-flex min-h-[32px] items-center gap-1 rounded px-2 py-1 text-[11px] font-medium text-zinc-200 bg-white/10 hover:bg-white/20 hover:text-white"
-                >
-                  <Plus className="h-3 w-3" />
-                  Load .SRT/.VTT
-                </button>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={fetchingSubtitles}
+                    onClick={() => void handleFindSubtitles()}
+                    className="inline-flex min-h-[32px] items-center gap-1 rounded px-2 py-1 text-[11px] font-medium text-zinc-200 bg-white/10 hover:bg-white/20 hover:text-white disabled:opacity-50 focus-visible:ring-2 focus-visible:ring-white focus-visible:outline-none"
+                  >
+                    {fetchingSubtitles ? 'Finding...' : 'Find'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => subFileInputRef.current?.click()}
+                    className="inline-flex min-h-[32px] items-center gap-1 rounded px-2 py-1 text-[11px] font-medium text-zinc-200 bg-white/10 hover:bg-white/20 hover:text-white focus-visible:ring-2 focus-visible:ring-white focus-visible:outline-none"
+                  >
+                    <Plus className="h-3 w-3" />
+                    Load .SRT/.VTT
+                  </button>
+                </div>
               </div>
               <div className="space-y-1 max-h-44 overflow-y-auto pr-1">
                 <button

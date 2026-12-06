@@ -21,6 +21,7 @@ import android.text.TextUtils
 import android.util.TypedValue
 import android.view.GestureDetector
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
@@ -1638,6 +1639,54 @@ class CinemaPlayerActivity : AppCompatActivity() {
     override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         hudOverlay.visibility = if (!isInPictureInPictureMode && hudVisible && !isLocked) View.VISIBLE else View.GONE
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        if (modalContainer.visibility == View.VISIBLE || isLocked) {
+            return super.onKeyDown(keyCode, event)
+        }
+        return when (keyCode) {
+            KeyEvent.KEYCODE_DPAD_CENTER,
+            KeyEvent.KEYCODE_ENTER,
+            KeyEvent.KEYCODE_SPACE,
+            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
+                if (currentFocus == null || currentFocus === playerView || currentFocus === rootLayout) {
+                    player?.let { p -> if (p.isPlaying) p.pause() else p.play() }
+                    setHudVisibility(true)
+                    true
+                } else {
+                    super.onKeyDown(keyCode, event)
+                }
+            }
+            KeyEvent.KEYCODE_DPAD_LEFT,
+            KeyEvent.KEYCODE_MEDIA_REWIND -> {
+                if (currentFocus == null || currentFocus === playerView || currentFocus === rootLayout) {
+                    seekRelative(-10_000L)
+                    showOsd("-10s")
+                    setHudVisibility(true)
+                    true
+                } else {
+                    super.onKeyDown(keyCode, event)
+                }
+            }
+            KeyEvent.KEYCODE_DPAD_RIGHT,
+            KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
+                if (currentFocus == null || currentFocus === playerView || currentFocus === rootLayout) {
+                    seekRelative(10_000L)
+                    showOsd("+10s")
+                    setHudVisibility(true)
+                    true
+                } else {
+                    super.onKeyDown(keyCode, event)
+                }
+            }
+            KeyEvent.KEYCODE_DPAD_UP,
+            KeyEvent.KEYCODE_DPAD_DOWN -> {
+                setHudVisibility(true)
+                super.onKeyDown(keyCode, event)
+            }
+            else -> super.onKeyDown(keyCode, event)
+        }
     }
 
     override fun onStop() {

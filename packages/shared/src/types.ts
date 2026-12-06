@@ -188,6 +188,8 @@ export interface UserPreferences {
   subtitleLanguage: string;
   subtitleSize: 'small' | 'medium' | 'large';
   audioLanguage: string;
+  smartDownloads?: boolean;
+  wifiOnlyDownloads?: boolean;
 }
 
 export interface DownloadRecord {

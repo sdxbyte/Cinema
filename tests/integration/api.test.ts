@@ -269,4 +269,17 @@ describe('CINEMA API Integration Suite', () => {
       ).status,
     ).toBe(200);
   });
+
+  it('serves verified Android App Links Digital Asset Links at /.well-known/assetlinks.json', async () => {
+    const res = await fetch(`${baseUrl}/.well-known/assetlinks.json`);
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-type')).toContain('application/json');
+    const payload = await res.json();
+    expect(Array.isArray(payload)).toBe(true);
+    const packages = payload.map((entry: { target?: { package_name?: string } }) => entry.target?.package_name);
+    expect(packages).toContain('com.sdxbyte.cinema');
+    expect(packages).toContain('com.sdxbyte.cinema.debug');
+    expect(payload[0].relation).toContain('delegate_permission/common.handle_all_urls');
+    expect(payload[0].target.sha256_cert_fingerprints.length).toBeGreaterThan(0);
+  });
 });

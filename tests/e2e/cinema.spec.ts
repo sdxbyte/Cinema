@@ -70,8 +70,9 @@ test('CINEMA Netflix E2E: billboard, swimlanes, My List, search, offline playbac
   await langBtn.click();
   await page.getByRole('dialog', { name: 'Select language' }).getByRole('button', { name: 'All Languages' }).click();
 
-  // 3. Test Search, Top Searches view, and native Back stack returning to Home
+  // 3. Test Search, Top Searches view, directory URL (/search), and native Back stack returning to Home
   await page.getByRole('button', { name: 'Search', exact: true }).first().click();
+  await expect(page).toHaveURL(/\/search$/);
   await expect(page.getByRole('heading', { name: 'Search Movies & Series' })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Top Searches' })).toBeVisible();
   await page.getByLabel('Search movies and series').fill('Haider');
@@ -79,6 +80,7 @@ test('CINEMA Netflix E2E: billboard, swimlanes, My List, search, offline playbac
 
   await page.evaluate(() => window.dispatchEvent(new CustomEvent('cinema:native-back')));
   await expect(page.locator(':text-is("Featured Now"):visible')).toBeVisible({ timeout: 5000 });
+  await expect(page).toHaveURL(/\/$/);
 
   // 4. Open featured details -> verify subtitles & More Like This -> My List + Download -> Offline Playback
   await page.locator('button:has-text("Details"):visible').first().click();
@@ -97,6 +99,7 @@ test('CINEMA Netflix E2E: billboard, swimlanes, My List, search, offline playbac
   await expect(page.getByRole('heading', { name: 'My List', exact: true })).toBeVisible();
 
   await page.getByRole('button', { name: 'Downloads', exact: true }).first().click();
+  await expect(page).toHaveURL(/\/downloads$/);
   await expect(page.getByRole('heading', { name: 'Downloads', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Play Offline' }).first()).toBeVisible({ timeout: 15000 });
   await expect(page.getByRole('button', { name: 'Save File' })).toHaveCount(0);
@@ -179,5 +182,10 @@ test('CINEMA Netflix Mobile viewport renders cleanly without horizontal overflow
 
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth);
   expect(overflow).toBe(false);
+
+  // Verify direct directory route /movies resolves cleanly
+  await page.goto('/movies');
+  await expect(page).toHaveURL(/\/movies$/);
+  await expect(page.getByRole('button', { name: 'Go back' })).toBeVisible({ timeout: 8000 });
   expect(errors).toEqual([]);
 });

@@ -389,6 +389,41 @@ function detectSubtitleLanguage(filename, fallbackLang = "en") {
 function normalizeSubtitleBase(name) {
   return name.replace(/\.(mp4|webm|mkv|vtt|srt)$/i, "").replace(/[._\-\[\]()]+(?:en|eng|english|es|spa|spanish|fr|fre|fra|french|de|ger|deu|german|hi|hin|hindi|it|ita|italian|ja|jpn|japanese|ko|kor|korean|zh|chi|zho|chinese|pt|por|portuguese|ru|rus|russian|ar|ara|arabic|sv|swe|swedish|cc|sdh|sub|subs)$/i, "").replace(/[^a-z0-9]+/gi, "").toLowerCase();
 }
+function isEnglishOrHindiCode(raw) {
+  if (!raw || typeof raw !== "string") return false;
+  const norm = normalizeLanguageCode(raw, "");
+  return norm === "en" || norm === "hi";
+}
+function isEnglishOrHindiCompatible(input) {
+  if (isEnglishOrHindiCode(input.language)) return true;
+  if (Array.isArray(input.audioTracks) && input.audioTracks.some((a) => isEnglishOrHindiCode(a))) {
+    return true;
+  }
+  if (Array.isArray(input.subtitles) && input.subtitles.some((s) => isEnglishOrHindiCode(s?.languageCode))) {
+    return true;
+  }
+  if (Array.isArray(input.subtitleLanguages) && input.subtitleLanguages.some((s) => isEnglishOrHindiCode(s))) {
+    return true;
+  }
+  return false;
+}
+function prioritizeEnglishAndHindiSubtitles(tracks) {
+  const rank = (code) => {
+    const norm = normalizeLanguageCode(code, "");
+    if (norm === "en") return 0;
+    if (norm === "hi") return 1;
+    return 2;
+  };
+  const formatRank = (track) => {
+    if (track.format === "vtt" || track.url?.toLowerCase().split("?")[0].endsWith(".vtt")) {
+      return 0;
+    }
+    return 1;
+  };
+  return [...tracks].sort(
+    (a, b) => rank(a.languageCode) - rank(b.languageCode) || formatRank(a) - formatRank(b)
+  );
+}
 function extractArchiveSubtitleTracks(files, identifier, fallbackLang = "en", videoFileName) {
   const subFiles = files.filter((f) => {
     const lower = f.name.toLowerCase();
@@ -412,6 +447,11 @@ function extractArchiveSubtitleTracks(files, identifier, fallbackLang = "en", vi
   if (targetFiles.length === 0) return [];
   const byLang = /* @__PURE__ */ new Map();
   const sorted = [...targetFiles].sort((a, b) => {
+    const langA = detectSubtitleLanguage(a.name, fallbackLang).languageCode;
+    const langB = detectSubtitleLanguage(b.name, fallbackLang).languageCode;
+    const rank = (c) => c === "en" ? 0 : c === "hi" ? 1 : 2;
+    const rankDiff = rank(langA) - rank(langB);
+    if (rankDiff !== 0) return rankDiff;
     const aIsVtt = a.name.toLowerCase().endsWith(".vtt") ? 0 : 1;
     const bIsVtt = b.name.toLowerCase().endsWith(".vtt") ? 0 : 1;
     return aIsVtt - bIsVtt;
@@ -422,9 +462,9 @@ function extractArchiveSubtitleTracks(files, identifier, fallbackLang = "en", vi
     if (byLang.has(languageCode)) continue;
     const url = `https://archive.org/download/${encodeURIComponent(identifier)}/${sf.name.split("/").map(encodeURIComponent).join("/")}`;
     byLang.set(languageCode, { languageCode, label, format, url });
-    if (byLang.size >= 8) break;
+    if (byLang.size >= 10) break;
   }
-  return Array.from(byLang.values());
+  return prioritizeEnglishAndHindiSubtitles(Array.from(byLang.values()));
 }
 function srtToVtt(raw) {
   const cleaned = raw.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n").trim();
@@ -27470,6 +27510,7 @@ var SCRAPED_SEED = {
 // packages/database/src/sqlite-store.ts
 var CinemaDatabase = class {
   constructor(dbPath = path.resolve(process.cwd(), "data/cinema.sqlite")) {
+    this.dbPath = dbPath;
     if (dbPath !== ":memory:") {
       fs.mkdirSync(path.dirname(dbPath), { recursive: true });
     }
@@ -27477,6 +27518,7 @@ var CinemaDatabase = class {
     this.db.exec("PRAGMA foreign_keys = ON;");
     this.db.exec("PRAGMA journal_mode = WAL;");
     this.initSchema();
+    this.runSchemaMigrations();
     this.seedFixturesIfEmpty();
     this.ensurePermanentAdmin();
     this.backfillDualAudioAssets();
@@ -27755,6 +27797,12 @@ var CinemaDatabase = class {
         value TEXT NOT NULL
       );
 
+      CREATE TABLE IF NOT EXISTS schema_migrations (
+        version INTEGER PRIMARY KEY,
+        name TEXT NOT NULL,
+        applied_at TEXT NOT NULL
+      );
+
       CREATE INDEX IF NOT EXISTS idx_watch_progress_user ON watch_progress(user_id, last_playback_at DESC);
       CREATE INDEX IF NOT EXISTS idx_media_sources_content ON media_sources(content_type, content_id);
       CREATE INDEX IF NOT EXISTS idx_media_sources_extref ON media_sources(external_ref);
@@ -27762,6 +27810,136 @@ var CinemaDatabase = class {
       CREATE INDEX IF NOT EXISTS idx_downloads_user ON downloads(user_id, status);
       CREATE INDEX IF NOT EXISTS idx_recommendations_code ON recommendations(share_code);
     `);
+  }
+  createDatabaseBackup(tag = "manual") {
+    if (this.dbPath === ":memory:" || !fs.existsSync(this.dbPath)) {
+      return { backupPath: null, sizeBytes: 0 };
+    }
+    try {
+      const dir = path.dirname(this.dbPath);
+      const base = path.basename(this.dbPath);
+      const safeTag = tag.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 32);
+      const backupPath = path.join(dir, `${base}.bak-${safeTag}-${Date.now()}`);
+      try {
+        this.db.exec("PRAGMA wal_checkpoint(PASSIVE);");
+      } catch {
+      }
+      fs.copyFileSync(this.dbPath, backupPath);
+      const sizeBytes = fs.statSync(backupPath).size;
+      const backups = fs.readdirSync(dir).filter((f) => f.startsWith(`${base}.bak-`)).map((f) => ({ name: f, full: path.join(dir, f), mtime: fs.statSync(path.join(dir, f)).mtimeMs })).sort((a, b) => b.mtime - a.mtime);
+      for (const old of backups.slice(3)) {
+        fs.rmSync(old.full, { force: true });
+      }
+      return { backupPath, sizeBytes };
+    } catch {
+      return { backupPath: null, sizeBytes: 0 };
+    }
+  }
+  runSchemaMigrations() {
+    const appliedRows = this.db.prepare("SELECT version FROM schema_migrations").all();
+    const applied = new Set(appliedRows.map((r) => Number(r.version)));
+    const migrations = [
+      {
+        version: 1,
+        name: "baseline_core_schema",
+        up: () => {
+        }
+      },
+      {
+        version: 2,
+        name: "scrape_sources_and_runs",
+        up: () => {
+          this.db.exec(`
+            CREATE TABLE IF NOT EXISTS scrape_sources (
+              id TEXT PRIMARY KEY,
+              name TEXT NOT NULL,
+              enabled INTEGER NOT NULL DEFAULT 1,
+              interval_minutes INTEGER NOT NULL DEFAULT 360,
+              last_run_at TEXT,
+              last_status TEXT NOT NULL DEFAULT 'idle' CHECK (last_status IN ('idle', 'success', 'degraded', 'failed')),
+              last_error TEXT,
+              items_added INTEGER NOT NULL DEFAULT 0,
+              total_runs INTEGER NOT NULL DEFAULT 0,
+              updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS scrape_runs (
+              id TEXT PRIMARY KEY,
+              started_at TEXT NOT NULL,
+              finished_at TEXT,
+              trigger_type TEXT NOT NULL CHECK (trigger_type IN ('scheduled', 'manual', 'search')),
+              added_movies INTEGER NOT NULL DEFAULT 0,
+              added_series INTEGER NOT NULL DEFAULT 0,
+              sources_checked_json TEXT NOT NULL DEFAULT '[]',
+              status TEXT NOT NULL CHECK (status IN ('success', 'partial', 'failed')),
+              error_message TEXT
+            );
+          `);
+          const now = (/* @__PURE__ */ new Date()).toISOString();
+          const defaultSources = [
+            "Internet Archive",
+            "Internet Archive TV",
+            "WikiFlix",
+            "GitHub Public Domain Index",
+            "Cinemata",
+            "RetroFlix",
+            "FMHY Archives",
+            "Agent-Reach Exa",
+            "Agent-Reach Jina",
+            "Scrapling Spider"
+          ];
+          const insertSource = this.db.prepare(`
+            INSERT OR IGNORE INTO scrape_sources (id, name, enabled, interval_minutes, last_run_at, last_status, items_added, total_runs, updated_at)
+            VALUES (?, ?, 1, 360, NULL, 'idle', 0, 0, ?)
+          `);
+          for (const name of defaultSources) {
+            const id = name.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+            insertSource.run(id, name, now);
+          }
+        }
+      },
+      {
+        version: 3,
+        name: "catalog_and_download_indexes",
+        up: () => {
+          this.db.exec(`
+            CREATE INDEX IF NOT EXISTS idx_downloads_content ON downloads(content_type, content_id);
+            CREATE INDEX IF NOT EXISTS idx_movies_created ON movies(created_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_series_created ON series(created_at DESC);
+          `);
+        }
+      },
+      {
+        version: 4,
+        name: "scrape_interval_15m",
+        up: () => {
+          this.db.exec(`
+            UPDATE scrape_sources
+            SET interval_minutes = 15, updated_at = '${(/* @__PURE__ */ new Date()).toISOString()}'
+            WHERE interval_minutes > 15;
+          `);
+        }
+      }
+    ];
+    const pending = migrations.filter((m) => !applied.has(m.version));
+    if (pending.length === 0) return;
+    if (applied.size > 0) {
+      this.createDatabaseBackup(`v${Math.max(...Array.from(applied))}`);
+    }
+    const insertMig = this.db.prepare(
+      "INSERT OR REPLACE INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)"
+    );
+    for (const mig of pending) {
+      this.db.exec("BEGIN IMMEDIATE");
+      try {
+        mig.up();
+        insertMig.run(mig.version, mig.name, (/* @__PURE__ */ new Date()).toISOString());
+        this.db.exec("COMMIT");
+      } catch (err) {
+        this.db.exec("ROLLBACK");
+        throw err;
+      }
+    }
   }
   seedFixturesIfEmpty() {
     const isTestEnv = Boolean(process.env.VITEST || process.env.NODE_ENV === "test");
@@ -29385,6 +29563,80 @@ var CinemaDatabase = class {
       createdAt: String(r.created_at)
     }));
   }
+  listSchemaMigrations() {
+    const rows = this.db.prepare("SELECT version, name, applied_at FROM schema_migrations ORDER BY version ASC").all();
+    return rows.map((r) => ({
+      version: Number(r.version),
+      name: String(r.name),
+      appliedAt: String(r.applied_at)
+    }));
+  }
+  listScrapeSources() {
+    const rows = this.db.prepare("SELECT * FROM scrape_sources ORDER BY name ASC").all();
+    return rows.map((r) => ({
+      id: String(r.id),
+      name: String(r.name),
+      enabled: Boolean(r.enabled),
+      intervalMinutes: Number(r.interval_minutes),
+      lastRunAt: r.last_run_at ? String(r.last_run_at) : null,
+      lastStatus: r.last_status || "idle",
+      lastError: r.last_error ? String(r.last_error) : null,
+      itemsAdded: Number(r.items_added || 0),
+      totalRuns: Number(r.total_runs || 0)
+    }));
+  }
+  recordScrapeRun(entry) {
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    const runStatus = entry.errorMessage ? "failed" : entry.sourcesChecked.length > 0 ? "success" : "partial";
+    this.db.prepare(
+      `INSERT INTO scrape_runs (id, started_at, finished_at, trigger_type, added_movies, added_series, sources_checked_json, status, error_message)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      crypto2.randomUUID(),
+      now,
+      now,
+      entry.triggerType,
+      entry.addedMovies,
+      entry.addedSeries,
+      JSON.stringify(entry.sourcesChecked),
+      runStatus,
+      entry.errorMessage ?? null
+    );
+    const details = entry.sourceDetails && entry.sourceDetails.length > 0 ? entry.sourceDetails : entry.sourcesChecked.map((name) => ({
+      name,
+      status: "success",
+      count: Math.max(0, entry.addedMovies + entry.addedSeries),
+      error: void 0
+    }));
+    const upsertSource = this.db.prepare(`
+      INSERT INTO scrape_sources (id, name, enabled, interval_minutes, last_run_at, last_status, last_error, items_added, total_runs, updated_at)
+      VALUES (?, ?, 1, 15, ?, ?, ?, ?, 1, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        last_run_at = excluded.last_run_at,
+        last_status = excluded.last_status,
+        last_error = excluded.last_error,
+        items_added = scrape_sources.items_added + excluded.items_added,
+        total_runs = scrape_sources.total_runs + 1,
+        updated_at = excluded.updated_at
+    `);
+    for (const d of details) {
+      const id = d.name.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+      upsertSource.run(id, d.name, now, d.status, d.error ?? null, d.count, now);
+    }
+  }
+  getScraperStatus() {
+    const sources = this.listScrapeSources();
+    const lastRunRow = this.db.prepare("SELECT finished_at FROM scrape_runs ORDER BY finished_at DESC LIMIT 1").get();
+    const totalMovies = this.db.prepare("SELECT COUNT(*) as c FROM movies").get().c;
+    const totalSeries = this.db.prepare("SELECT COUNT(*) as c FROM series").get().c;
+    return {
+      lastRunAt: lastRunRow?.finished_at ? String(lastRunRow.finished_at) : null,
+      sources,
+      totalMovies,
+      totalSeries,
+      migrations: this.listSchemaMigrations()
+    };
+  }
   // ---------------- MAPPERS ----------------
   mapProfile(row) {
     return {
@@ -30383,7 +30635,7 @@ var ARCHIVE_LANGUAGE_EXPRESSIONS = {
   ar: "(language:Arabic OR language:ara OR language:ar)",
   en: "(language:English OR language:eng OR language:en)"
 };
-var MULTI_LANG_ROTATION = ["en", "hi", "es", "fr", "de", "ja", "it", "ru", "zh", "ko"];
+var MULTI_LANG_ROTATION = ["en", "hi"];
 function stripHtml2(html) {
   return html.replace(/<[^>]+>/g, " ").replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/\s+/g, " ").trim();
 }
@@ -30400,14 +30652,14 @@ function inferGenres(text, fallback) {
   return Array.from(new Set(out)).slice(0, 3);
 }
 function parseSeasonEpisodeFromName(name) {
-  const sxe = /\bS(\d{1,2})\s*[Ex_-]?(\d{1,3})\b/i.exec(name);
+  const sxe = /(?:^|[^a-zA-Z0-9])S(\d{1,2})\s*[Ex_-]?(\d{1,3})(?=$|[^a-zA-Z0-9])/i.exec(name);
   if (sxe) {
     return {
       seasonNumber: Math.max(1, Number.parseInt(sxe[1], 10)),
       episodeNumber: Number.parseInt(sxe[2], 10)
     };
   }
-  const epOnly = /\b(?:Ep(?:isode)?|Part|Chapter|E)\s*0*(\d{1,3})\b/i.exec(name);
+  const epOnly = /(?:^|[^a-zA-Z0-9])(?:Ep(?:isode)?|Part|Chapter|E)\s*0*(\d{1,3})(?=$|[^a-zA-Z0-9])/i.exec(name);
   if (epOnly) {
     return { seasonNumber: 1, episodeNumber: Number.parseInt(epOnly[1], 10) };
   }
@@ -30509,7 +30761,8 @@ async function scrapeInternetArchiveMovies(query, limit = 8, page = 1, language,
   const cleanQ = query?.replace(/["()]/g, " ").trim();
   const collections = '(collection:feature_films OR collection:independent_films OR collection:sci-fi_horror OR collection:film_noir OR collection:comedy_films OR collection:cultfilms OR (licenseurl:*creativecommons* AND (subject:"feature film" OR subject:"full movie" OR subject:"independent film")))';
   const targetLang = language && language !== "all" ? normalizeLanguageCode(language, "") : "";
-  const langFilter = targetLang && ARCHIVE_LANGUAGE_EXPRESSIONS[targetLang] ? ` AND ${ARCHIVE_LANGUAGE_EXPRESSIONS[targetLang]}` : !cleanQ && page % 2 === 0 ? ` AND ${ARCHIVE_LANGUAGE_EXPRESSIONS[MULTI_LANG_ROTATION[(page - 1) % MULTI_LANG_ROTATION.length]]}` : "";
+  const enHiOrSubFilter = `(${ARCHIVE_LANGUAGE_EXPRESSIONS.en} OR ${ARCHIVE_LANGUAGE_EXPRESSIONS.hi} OR closed_caption:true)`;
+  const langFilter = targetLang && ARCHIVE_LANGUAGE_EXPRESSIONS[targetLang] ? ` AND ${ARCHIVE_LANGUAGE_EXPRESSIONS[targetLang]}` : !cleanQ && page % 2 === 0 ? ` AND ${ARCHIVE_LANGUAGE_EXPRESSIONS[MULTI_LANG_ROTATION[(page - 1) % MULTI_LANG_ROTATION.length]]}` : ` AND ${enHiOrSubFilter}`;
   const effectiveYearRange = yearRange && yearRange !== "all" ? yearRange : !cleanQ && page % 2 === 1 ? page % 4 === 1 ? "2020-2026" : "2000-2026" : void 0;
   const yearFilter = getArchiveYearBounds(effectiveYearRange);
   const qExpr = cleanQ ? `(${cleanQ}) AND ${collections} AND mediatype:movies${langFilter}${yearFilter}` : `${collections} AND mediatype:movies${langFilter}${yearFilter}`;
@@ -30538,7 +30791,8 @@ async function scrapeInternetArchiveSeries(query, limit = 5, page = 1, language,
   const cleanQ = query?.replace(/["()]/g, " ").trim();
   const seriesCollections = '(collection:classic_tv OR collection:television OR collection:television_shows OR subject:"complete series" OR subject:"television series" OR subject:"tv series" OR subject:"web series" OR title:"Complete Series")';
   const targetLang = language && language !== "all" ? normalizeLanguageCode(language, "") : "";
-  const langFilter = targetLang && ARCHIVE_LANGUAGE_EXPRESSIONS[targetLang] ? ` AND ${ARCHIVE_LANGUAGE_EXPRESSIONS[targetLang]}` : "";
+  const enHiSeriesFilter = `(${ARCHIVE_LANGUAGE_EXPRESSIONS.en} OR ${ARCHIVE_LANGUAGE_EXPRESSIONS.hi} OR closed_caption:true)`;
+  const langFilter = targetLang && ARCHIVE_LANGUAGE_EXPRESSIONS[targetLang] ? ` AND ${ARCHIVE_LANGUAGE_EXPRESSIONS[targetLang]}` : !cleanQ && page % 2 === 0 ? ` AND ${ARCHIVE_LANGUAGE_EXPRESSIONS[MULTI_LANG_ROTATION[(page - 1) % MULTI_LANG_ROTATION.length]]}` : ` AND ${enHiSeriesFilter}`;
   const effectiveYearRange = yearRange && yearRange !== "all" ? yearRange : !cleanQ && page % 2 === 1 ? "2000-2026" : void 0;
   const yearFilter = getArchiveYearBounds(effectiveYearRange);
   const qExpr = cleanQ ? `(${cleanQ}) AND ${seriesCollections} AND mediatype:movies${langFilter}${yearFilter}` : `${seriesCollections} AND mediatype:movies${langFilter}${yearFilter}`;
@@ -30659,24 +30913,16 @@ async function scrapeWikiFlix(query, limit = 6, page = 1, language) {
     // English
     { prop: "364", q: "1568", lang: "hi", genre: "Drama" },
     // Hindi
-    { prop: "364", q: "1321", lang: "es", genre: "Drama" },
-    // Spanish
-    { prop: "364", q: "150", lang: "fr", genre: "Drama" },
-    // French
-    { prop: "364", q: "188", lang: "de", genre: "Drama" },
-    // German
-    { prop: "364", q: "5287", lang: "ja", genre: "Drama" },
-    // Japanese
-    { prop: "364", q: "652", lang: "it", genre: "Drama" },
-    // Italian
-    { prop: "364", q: "7737", lang: "ru", genre: "Drama" },
-    // Russian
     { prop: "136", q: "157443", lang: "en", genre: "Comedy" },
     // Comedy
     { prop: "136", q: "157394", lang: "en", genre: "Sci-Fi" },
     // Sci-Fi/Fantasy
-    { prop: "361", q: "823422", lang: "en", genre: "Drama" }
+    { prop: "361", q: "823422", lang: "en", genre: "Drama" },
     // National Film Registry
+    { prop: "364", q: "1860", lang: "en", genre: "Thriller" },
+    // English Thriller/Noir fallback
+    { prop: "364", q: "1568", lang: "hi", genre: "Drama" }
+    // Hindi repeat priority
   ];
   const normTarget = language && language !== "all" ? normalizeLanguageCode(language, "en") : null;
   const matchingSection = normTarget ? sections.find((s) => s.lang === normTarget) : null;
@@ -30808,12 +31054,12 @@ async function scrapeGitHubPublicDomainIndex(query, limit = 5, page = 1) {
 }
 async function scrapeAgentReachExa(query, limit = 6, page = 1, language, yearRange) {
   const topics = [
-    "site:archive.org/details creative commons feature film 2015..2025",
-    'site:archive.org/details "full movie" 2018 OR 2020 OR 2022 OR 2024',
-    "site:archive.org/details independent feature film 2005..2020 mp4",
-    "site:archive.org/details hindi full movie 2014 OR 2018 OR 2020",
-    "site:archive.org/details sci-fi horror public domain full movie",
-    "site:archive.org/details french spanish japanese feature film 2000..2025"
+    "site:archive.org/details creative commons english feature film 2015..2025",
+    'site:archive.org/details "full movie" english OR hindi 2018 OR 2020 OR 2022 OR 2024',
+    "site:archive.org/details hindi full movie 2014 OR 2018 OR 2020 OR 2024",
+    "site:archive.org/details dual audio hindi english full movie mp4",
+    "site:archive.org/details sci-fi thriller english subtitles full movie",
+    "site:archive.org/details hindi classic cinema full movie"
   ];
   const langPrefix = language && language !== "all" ? `${language} ` : "";
   const yearHint = yearRange === "2020-2026" ? " 2020..2026" : yearRange === "2010-2019" ? " 2010..2019" : yearRange === "2000-2009" ? " 2000..2009" : yearRange === "2000-2026" ? " 2000..2026" : "";
@@ -31147,20 +31393,46 @@ async function scrapeMultiSiteCatalog(query, limitPerSource = 8, page = 1, langu
     "Agent-Reach Python",
     "Scrapling Spider"
   ];
+  const sourceDiagnostics = [];
   tasks.forEach((res, idx) => {
-    if (res.status !== "fulfilled" || res.value.length === 0) return;
-    sourcesChecked.push(sourceLabels[idx]);
+    const label = sourceLabels[idx];
+    if (res.status === "rejected") {
+      sourceDiagnostics.push({
+        name: label,
+        status: "failed",
+        count: 0,
+        error: res.reason instanceof Error ? res.reason.message : "Source request failed"
+      });
+      return;
+    }
+    const count = res.value.length;
+    if (count === 0) {
+      sourceDiagnostics.push({ name: label, status: "degraded", count: 0 });
+      return;
+    }
+    sourcesChecked.push(label);
+    sourceDiagnostics.push({ name: label, status: "success", count });
     if (idx === 1) {
       rawSeries.push(...res.value);
     } else {
       rawMovies.push(...res.value);
     }
   });
+  const allowForeignUntranslated = Boolean(
+    language && language !== "all" && normalizeLanguageCode(language, "") !== "en" && normalizeLanguageCode(language, "") !== "hi"
+  );
   const uniqueMovies = /* @__PURE__ */ new Map();
   const seenTitleLang = /* @__PURE__ */ new Set();
   for (const m of rawMovies) {
     if (m.durationSeconds < MIN_FEATURE_MOVIE_SECONDS) continue;
     if (STRICT_NON_MOVIE_OR_SERIES_RX.test(`${m.title} ${m.overview}`)) continue;
+    if (!allowForeignUntranslated && !isEnglishOrHindiCompatible({
+      language: m.language,
+      audioTracks: m.audioTracks,
+      subtitles: m.subtitles
+    })) {
+      continue;
+    }
     const baseKey = `${m.title.split(":")[0].toLowerCase().replace(/[^a-z0-9]+/g, "")}:${m.language}`;
     if (!uniqueMovies.has(m.externalRef) && !seenTitleLang.has(baseKey)) {
       uniqueMovies.set(m.externalRef, m);
@@ -31184,6 +31456,15 @@ async function scrapeMultiSiteCatalog(query, limitPerSource = 8, page = 1, langu
       if (STRICT_NON_MOVIE_OR_SERIES_RX.test(`${s.title} ${s.overview}`)) return null;
       const firstEp = s.episodes[0];
       if (!firstEp) return null;
+      const seriesAudio = Array.from(new Set(s.episodes.flatMap((e) => e.audioTracks || [])));
+      const seriesSubs = s.episodes.flatMap((e) => e.subtitles || []);
+      if (!allowForeignUntranslated && !isEnglishOrHindiCompatible({
+        language: s.language,
+        audioTracks: seriesAudio,
+        subtitles: seriesSubs
+      })) {
+        return null;
+      }
       const probe = await verifyStreamStability(firstEp.streamUrl);
       if (!probe.healthy) return null;
       return {
@@ -31198,25 +31479,43 @@ async function scrapeMultiSiteCatalog(query, limitPerSource = 8, page = 1, langu
       };
     })
   )).filter((s) => s !== null);
-  return { movies: verifiedMovies, series: verifiedSeries, sourcesChecked };
+  return { movies: verifiedMovies, series: verifiedSeries, sourcesChecked, sourceDetails: sourceDiagnostics };
 }
-async function syncScrapedCatalog(db, query, limitPerSource = 6, page = 1, language, yearRange) {
-  const scraped = await scrapeMultiSiteCatalog(query, limitPerSource, page, language, yearRange);
-  let addedMovies = 0;
-  let addedSeries = 0;
-  for (const m of scraped.movies) {
-    const created = db.upsertScrapedMovie(m);
-    if (created) addedMovies += 1;
+async function syncScrapedCatalog(db, query, limitPerSource = 6, page = 1, language, yearRange, triggerType = "manual") {
+  try {
+    const scraped = await scrapeMultiSiteCatalog(query, limitPerSource, page, language, yearRange);
+    let addedMovies = 0;
+    let addedSeries = 0;
+    for (const m of scraped.movies) {
+      const created = db.upsertScrapedMovie(m);
+      if (created) addedMovies += 1;
+    }
+    for (const s of scraped.series) {
+      const created = db.upsertScrapedSeries(s);
+      if (created) addedSeries += 1;
+    }
+    db.recordScrapeRun({
+      triggerType,
+      addedMovies,
+      addedSeries,
+      sourcesChecked: scraped.sourcesChecked,
+      sourceDetails: scraped.sourceDetails
+    });
+    return {
+      addedMovies,
+      addedSeries,
+      sourcesChecked: scraped.sourcesChecked
+    };
+  } catch (err) {
+    db.recordScrapeRun({
+      triggerType,
+      addedMovies: 0,
+      addedSeries: 0,
+      sourcesChecked: [],
+      errorMessage: err instanceof Error ? err.message : "Scrape run failed"
+    });
+    throw err;
   }
-  for (const s of scraped.series) {
-    const created = db.upsertScrapedSeries(s);
-    if (created) addedSeries += 1;
-  }
-  return {
-    addedMovies,
-    addedSeries,
-    sourcesChecked: scraped.sourcesChecked
-  };
 }
 
 // services/metadata/src/tmdb.ts
@@ -31558,12 +31857,52 @@ function createCinemaApp(db) {
     }
     next();
   };
+  app.get("/.well-known/assetlinks.json", (_req, res) => {
+    const rawFingerprints = (process.env.CINEMA_ANDROID_CERT_SHA256 || "46:AE:30:F8:88:2A:4F:C2:95:31:6F:84:AD:BC:70:C3:4B:4A:A4:CA:74:DF:D6:B8:86:FE:BA:17:6A:C2:A3:D7").split(",").map((s) => s.trim().toUpperCase()).filter(Boolean);
+    res.setHeader("Content-Type", "application/json; charset=utf-8");
+    res.setHeader("Cache-Control", "public, max-age=300");
+    res.json([
+      {
+        relation: ["delegate_permission/common.handle_all_urls"],
+        target: {
+          namespace: "android_app",
+          package_name: "com.sdxbyte.cinema",
+          sha256_cert_fingerprints: rawFingerprints
+        }
+      },
+      {
+        relation: ["delegate_permission/common.handle_all_urls"],
+        target: {
+          namespace: "android_app",
+          package_name: "com.sdxbyte.cinema.debug",
+          sha256_cert_fingerprints: rawFingerprints
+        }
+      }
+    ]);
+  });
   app.get("/api/health", (_req, res) => {
     res.json({
       ok: true,
       service: "cinema-api",
       supabaseConfigured: isSupabaseConfigured(),
       tmdbConfigured: isTmdbConfigured()
+    });
+  });
+  app.get("/api/system/info", (_req, res) => {
+    const migrations = db.listSchemaMigrations();
+    res.json({
+      service: "cinema",
+      githubRepo: "sdxbyte/Cinema",
+      schemaVersion: migrations.length > 0 ? migrations[migrations.length - 1].version : 1,
+      migrationsCount: migrations.length,
+      aiEnabled: false
+    });
+  });
+  app.get("/api/scraper/status", (_req, res) => {
+    res.json({
+      scheduledIntervalMinutes: 15,
+      aiEnabled: false,
+      ...db.getScraperStatus()
     });
   });
   app.get("/api/auth/bootstrap-status", (_req, res) => {
@@ -31722,7 +32061,7 @@ function createCinemaApp(db) {
     const user = resolveOptionalUser(req);
     if (!db.hasScrapedContent() && process.env.NODE_ENV !== "test" && !process.env.VITEST) {
       if (!activeScrapePromise) {
-        activeScrapePromise = syncScrapedCatalog(db, void 0, 6, 1).finally(() => {
+        activeScrapePromise = syncScrapedCatalog(db, void 0, 6, 1, void 0, void 0, "scheduled").finally(() => {
           activeScrapePromise = null;
         });
       }
@@ -31757,7 +32096,15 @@ function createCinemaApp(db) {
     const yearRange = typeof req.body?.yearRange === "string" ? req.body.yearRange.trim() : void 0;
     const page = typeof req.body?.page === "number" && Number.isFinite(req.body.page) ? Math.max(1, Math.round(req.body.page)) : 1;
     try {
-      const summary = await syncScrapedCatalog(db, q || void 0, 6, page, language || void 0, yearRange || void 0);
+      const summary = await syncScrapedCatalog(
+        db,
+        q || void 0,
+        6,
+        page,
+        language || void 0,
+        yearRange || void 0,
+        "manual"
+      );
       res.json({ ok: true, page, ...summary });
     } catch (err) {
       res.status(502).json({
@@ -31777,7 +32124,7 @@ function createCinemaApp(db) {
     const resolvedRange = yearRange || (Number.isFinite(year) && year >= 2020 ? "2020-2026" : Number.isFinite(year) && year >= 2010 ? "2010-2019" : Number.isFinite(year) && year >= 2e3 ? "2000-2009" : void 0);
     if ((q.trim().length >= 2 || language || resolvedRange) && process.env.NODE_ENV !== "test" && !process.env.VITEST) {
       await Promise.race([
-        syncScrapedCatalog(db, q.trim() || void 0, 4, 1, language, resolvedRange),
+        syncScrapedCatalog(db, q.trim() || void 0, 4, 1, language, resolvedRange, "search"),
         new Promise((resolve) => setTimeout(resolve, 4e3))
       ]).catch(() => {
       });
@@ -31949,7 +32296,15 @@ function createCinemaApp(db) {
         audioTracks: item.asset.audioTracks
       };
     });
-    const subtitles = db.getSubtitlesForContent(contentType, contentId).sort((a, b) => Number(b.isDefault) - Number(a.isDefault) || a.label.localeCompare(b.label)).map((sub) => ({
+    const subtitles = db.getSubtitlesForContent(contentType, contentId).sort((a, b) => {
+      const rank = (code) => {
+        const n = normalizeLanguageCode(code, "");
+        if (n === "en") return 0;
+        if (n === "hi") return 1;
+        return 2;
+      };
+      return rank(a.languageCode) - rank(b.languageCode) || Number(b.isDefault) - Number(a.isDefault) || a.label.localeCompare(b.label);
+    }).map((sub) => ({
       id: sub.id,
       languageCode: sub.languageCode,
       label: sub.label,
@@ -31960,9 +32315,12 @@ function createCinemaApp(db) {
       const mkvAsset = eligibleAssets.find(
         (x) => x.asset.format === "mkv" && isAllowedRemoteMediaHost(x.asset.storageKeyOrUrl)
       )?.asset;
-      const probeTarget = mkvAsset || (isAllowedRemoteMediaHost(asset.storageKeyOrUrl) && (asset.audioTracks.length > 1 || normalizeLanguageCode(contentLang, "en") !== "en") ? asset : null);
+      const probeTarget = mkvAsset || (isAllowedRemoteMediaHost(asset.storageKeyOrUrl) ? asset : null);
       if (probeTarget) {
-        const probe = await probeRemoteStreams(probeTarget.storageKeyOrUrl, contentLang).catch(() => null);
+        const probe = await Promise.race([
+          probeRemoteStreams(probeTarget.storageKeyOrUrl, contentLang).catch(() => null),
+          new Promise((resolve) => setTimeout(() => resolve(null), 2500))
+        ]);
         if (probe && probe.audioStreams.length > 0) {
           const detectedLangs = Array.from(new Set(probe.audioStreams.map((s) => s.languageCode)));
           db.updateAssetAudioTracks(probeTarget.id, detectedLangs);

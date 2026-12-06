@@ -1,0 +1,22 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "com.sdxbyte.cinema",
+      "sha256_cert_fingerprints": [
+        "46:AE:30:F8:88:2A:4F:C2:95:31:6F:84:AD:BC:70:C3:4B:4A:A4:CA:74:DF:D6:B8:86:FE:BA:17:6A:C2:A3:D7"
+      ]
+    }
+  },
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "com.sdxbyte.cinema.debug",
+      "sha256_cert_fingerprints": [
+        "46:AE:30:F8:88:2A:4F:C2:95:31:6F:84:AD:BC:70:C3:4B:4A:A4:CA:74:DF:D6:B8:86:FE:BA:17:6A:C2:A3:D7"
+      ]
+    }
+  }
+]

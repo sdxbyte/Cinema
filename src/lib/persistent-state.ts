@@ -14,6 +14,8 @@ export const PERSISTENT_USER_KEYS = [
   'cinema_audio_lang_v1',
   'cinema_preferred_quality_v1',
   'cinema_autoplay_next_v1',
+  'cinema_smart_downloads_v1',
+  'cinema_wifi_only_downloads_v1',
   'cinema_server_url',
   'cinema_standalone_scrape_meta_v1',
 ] as const;

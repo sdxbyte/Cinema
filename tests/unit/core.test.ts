@@ -39,6 +39,14 @@ import { findActiveCues, parseVttCues } from '../../src/lib/subtitle-cues.ts';
 import { computeDeterministicRecommendations } from '../../src/lib/recommendations.ts';
 import { compareSemverVersions, evaluateAutoUpdateAction } from '../../src/lib/api.ts';
 import {
+  buildContentShareUrl,
+  buildRecommendationShareUrl,
+  DEFAULT_PUBLIC_WEB_URL,
+  getDirectoryPathForState,
+  getPublicShareOrigin,
+  parseCinemaRoute,
+} from '../../src/lib/routing.ts';
+import {
   FIFTEEN_MINUTES_MS,
   hydratePersistentUserState,
   isCatalogCacheStale,
@@ -858,5 +866,84 @@ describe('Deterministic Recommendations, SQLite Migrations & Semver Updater Help
         '1.0.29',
       ),
     ).toBe('none');
+
+    // Prefers ~2MB OTA web bundle + in-place reload without APK download when native code didn't change
+    const otaCheck = {
+      ...baseCheck,
+      latestVersion: '1.0.31',
+      updateKind: 'ota_web' as const,
+      webBundleDownloadUrl: 'https://github.com/sdxbyte/Cinema/releases/download/v1.0.31/cinema-web-bundle.zip',
+      webBundleSizeBytes: 2_100_000,
+    };
+    expect(
+      evaluateAutoUpdateAction(otaCheck, {
+        status: 'idle',
+        bytesDownloaded: 0,
+        totalBytes: 0,
+        percent: 0,
+      }),
+    ).toBe('start_ota_download');
+
+    expect(
+      evaluateAutoUpdateAction(otaCheck, {
+        status: 'ota_ready',
+        bytesDownloaded: 2_100_000,
+        totalBytes: 2_100_000,
+        percent: 100,
+        readyVersion: '1.0.31',
+        updateKind: 'ota_web',
+      }),
+    ).toBe('apply_ota_reload');
+  });
+
+  it('generates Vercel share links with clean directories and parses directory routes', () => {
+    expect(getPublicShareOrigin({ currentOrigin: 'https://localhost', native: true })).toBe(
+      DEFAULT_PUBLIC_WEB_URL,
+    );
+    expect(getPublicShareOrigin({ currentOrigin: 'http://localhost:3000', native: false })).toBe(
+      DEFAULT_PUBLIC_WEB_URL,
+    );
+    expect(getPublicShareOrigin({ currentOrigin: 'capacitor://localhost', native: true })).toBe(
+      DEFAULT_PUBLIC_WEB_URL,
+    );
+    expect(
+      getPublicShareOrigin({ currentOrigin: 'https://cinema-black-zeta.vercel.app', native: false }),
+    ).toBe('https://cinema-black-zeta.vercel.app');
+
+    expect(
+      buildContentShareUrl('movie', 'ia-movie:charade_1963', {
+        currentOrigin: 'https://localhost',
+        native: true,
+      }),
+    ).toBe('https://cinema-black-zeta.vercel.app/movies/ia-movie%3Acharade_1963');
+
+    expect(
+      buildRecommendationShareUrl('REC123', 'series', 'ia-series:show_1', {
+        currentOrigin: 'https://localhost',
+        native: true,
+      }),
+    ).toBe('https://cinema-black-zeta.vercel.app/share/REC123?watch=series%3Aia-series%3Ashow_1');
+
+    expect(
+      getDirectoryPathForState({ activeTab: 'movies', selectedMovieId: 'm-123' }),
+    ).toBe('/movies/m-123');
+    expect(getDirectoryPathForState({ activeTab: 'downloads' })).toBe('/downloads');
+    expect(getDirectoryPathForState({ activeTab: 'home' })).toBe('/');
+
+    expect(parseCinemaRoute('/movies/ia-movie%3Acharade_1963', '')).toEqual({
+      tab: 'movies',
+      watch: { contentType: 'movie', contentId: 'ia-movie:charade_1963' },
+      recCode: undefined,
+    });
+    expect(parseCinemaRoute('/share/REC123', '?watch=series%3Ashow_1')).toEqual({
+      tab: undefined,
+      watch: { contentType: 'series', contentId: 'show_1' },
+      recCode: 'REC123',
+    });
+    expect(parseCinemaRoute('/downloads', '')).toEqual({
+      tab: 'downloads',
+      watch: undefined,
+      recCode: undefined,
+    });
   });
 });

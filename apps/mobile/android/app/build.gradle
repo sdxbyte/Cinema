@@ -7,12 +7,17 @@ android {
     namespace "com.sdxbyte.cinema"
     compileSdk 36
 
+    buildFeatures {
+        buildConfig true
+    }
+
     defaultConfig {
         applicationId "com.sdxbyte.cinema"
         minSdk 24
         targetSdk 35
         versionCode((project.findProperty("cinemaVersionCode") ?: "1").toString().toInteger())
         versionName((project.findProperty("cinemaVersionName") ?: "1.0.0").toString())
+        buildConfigField "String", "CINEMA_NATIVE_HASH", "\"${(project.findProperty("cinemaNativeHash") ?: "local").toString()}\""
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -38,6 +43,9 @@ android {
         }
         debug {
             applicationIdSuffix ".debug"
+            if (System.getenv("CINEMA_KEYSTORE_PATH") != null) {
+                signingConfig signingConfigs.release
+            }
         }
     }
 

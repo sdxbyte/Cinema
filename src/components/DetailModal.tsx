@@ -30,6 +30,7 @@ import { getLanguageLabel } from '../../services/metadata/src/language-utils.ts'
 import { cinemaApi } from '../lib/api.ts';
 import { upgradeHdImageUrl } from '../lib/image-utils.ts';
 import type { OfflineDownloadEntry } from '../lib/offline-downloads.ts';
+import { buildContentShareUrl, buildRecommendationShareUrl } from '../lib/routing.ts';
 
 interface DetailModalProps {
   movie?: MovieItem | null;
@@ -199,11 +200,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
   };
 
   const handleQuickShare = async () => {
-    const origin =
-      typeof window !== 'undefined' && window.location.origin.startsWith('http')
-        ? window.location.origin
-        : 'https://cinema.app';
-    const url = `${origin}/?watch=${encodeURIComponent(`${contentType}:${contentId}`)}`;
+    const url = buildContentShareUrl(contentType, contentId);
     await shareOrCopyUrl(url, `Watch ${title} on CINEMA`);
   };
 
@@ -220,11 +217,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
       });
       setShareNote('');
       onRecommendationCreated?.(recommendation);
-      const origin =
-        typeof window !== 'undefined' && window.location.origin.startsWith('http')
-          ? window.location.origin
-          : 'https://cinema.app';
-      const recUrl = `${origin}/?rec=${encodeURIComponent(recommendation.shareCode)}`;
+      const recUrl = buildRecommendationShareUrl(recommendation.shareCode, contentType, contentId);
       await shareOrCopyUrl(recUrl, `${title} — "${recommendation.note}"`);
     } catch (err) {
       setShareStatus(err instanceof Error ? err.message : 'Unable to save recommendation.');

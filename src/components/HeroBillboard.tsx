@@ -32,7 +32,16 @@ export const HeroBillboard: React.FC<HeroBillboardProps> = ({
 }) => {
   const [index, setIndex] = useState(0);
   const [imgFailedMap, setImgFailedMap] = useState<Record<string, boolean>>({});
+  const [pausedAutoRotate, setPausedAutoRotate] = useState(false);
   const touchStartRef = React.useRef<{ x: number; y: number } | null>(null);
+
+  React.useEffect(() => {
+    if (items.length <= 1 || pausedAutoRotate) return;
+    const timer = window.setInterval(() => {
+      setIndex((prev) => (prev + 1) % items.length);
+    }, 8000);
+    return () => window.clearInterval(timer);
+  }, [items.length, pausedAutoRotate]);
 
   if (items.length === 0) return null;
   const safeIndex = index % items.length;
@@ -52,11 +61,13 @@ export const HeroBillboard: React.FC<HeroBillboardProps> = ({
     : null;
 
   const handleTouchStart = (e: React.TouchEvent) => {
+    setPausedAutoRotate(true);
     if (items.length <= 1 || e.touches.length !== 1) return;
     touchStartRef.current = { x: e.touches[0].clientX, y: e.touches[0].clientY };
   };
 
   const handleTouchEnd = (e: React.TouchEvent) => {
+    setPausedAutoRotate(false);
     if (!touchStartRef.current || items.length <= 1 || e.changedTouches.length === 0) return;
     const dx = e.changedTouches[0].clientX - touchStartRef.current.x;
     const dy = e.changedTouches[0].clientY - touchStartRef.current.y;
@@ -73,6 +84,8 @@ export const HeroBillboard: React.FC<HeroBillboardProps> = ({
   return (
     <section
       aria-label="Featured title"
+      onMouseEnter={() => setPausedAutoRotate(true)}
+      onMouseLeave={() => setPausedAutoRotate(false)}
       className="relative w-full overflow-hidden bg-[#141414]"
     >
       {/* Mobile Netflix App Framed Poster Hero (< md) */}
@@ -183,7 +196,7 @@ export const HeroBillboard: React.FC<HeroBillboardProps> = ({
                   <button
                     type="button"
                     onClick={() => onPlay(current)}
-                    className="flex-1 flex min-h-[44px] items-center justify-center gap-1.5 rounded bg-white px-3 py-2 text-sm font-bold text-black shadow-lg active:scale-95 transition-transform"
+                    className="flex-1 flex min-h-[44px] items-center justify-center gap-1.5 rounded bg-white px-3 py-2 text-sm font-bold text-black shadow-lg active:scale-95 transition-transform focus-visible:ring-2 focus-visible:ring-[#e50914] focus-visible:outline-none"
                   >
                     <Play className="h-4 w-4 fill-current" aria-hidden="true" />
                     <span>Play</span>
@@ -192,7 +205,7 @@ export const HeroBillboard: React.FC<HeroBillboardProps> = ({
                   <button
                     type="button"
                     onClick={() => onMoreInfo(current)}
-                    className="flex-1 flex min-h-[44px] items-center justify-center gap-1.5 rounded bg-white px-3 py-2 text-sm font-bold text-black shadow-lg"
+                    className="flex-1 flex min-h-[44px] items-center justify-center gap-1.5 rounded bg-white px-3 py-2 text-sm font-bold text-black shadow-lg focus-visible:ring-2 focus-visible:ring-[#e50914] focus-visible:outline-none"
                   >
                     <span>Open</span>
                   </button>
@@ -201,7 +214,7 @@ export const HeroBillboard: React.FC<HeroBillboardProps> = ({
                 <button
                   type="button"
                   onClick={() => onToggleWatchlist(current)}
-                  className="flex-1 flex min-h-[44px] items-center justify-center gap-1.5 rounded bg-zinc-700/85 px-3 py-2 text-sm font-semibold text-white backdrop-blur-sm active:scale-95 transition-transform"
+                  className="flex-1 flex min-h-[44px] items-center justify-center gap-1.5 rounded bg-zinc-700/85 px-3 py-2 text-sm font-semibold text-white backdrop-blur-sm active:scale-95 transition-transform focus-visible:ring-2 focus-visible:ring-white focus-visible:outline-none"
                 >
                   {inWatchlist ? (
                     <Check className="h-4 w-4 text-emerald-400" aria-hidden="true" />
@@ -215,7 +228,7 @@ export const HeroBillboard: React.FC<HeroBillboardProps> = ({
                   type="button"
                   onClick={() => onMoreInfo(current)}
                   aria-label="Details"
-                  className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded bg-zinc-700/85 text-white backdrop-blur-sm active:scale-95 transition-transform"
+                  className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded bg-zinc-700/85 text-white backdrop-blur-sm active:scale-95 transition-transform focus-visible:ring-2 focus-visible:ring-white focus-visible:outline-none"
                 >
                   <Info className="h-4 w-4" />
                 </button>
@@ -314,7 +327,7 @@ export const HeroBillboard: React.FC<HeroBillboardProps> = ({
                 <button
                   type="button"
                   onClick={() => onPlay(current)}
-                  className="inline-flex min-h-[44px] items-center gap-2 rounded bg-white px-7 py-2.5 text-sm font-bold text-black hover:bg-white/85 transition-colors whitespace-nowrap shadow-lg"
+                  className="inline-flex min-h-[44px] items-center gap-2 rounded bg-white px-7 py-2.5 text-sm font-bold text-black hover:bg-white/85 transition-colors whitespace-nowrap shadow-lg focus-visible:ring-2 focus-visible:ring-[#e50914] focus-visible:outline-none"
                 >
                   <Play className="h-5 w-5 fill-current" aria-hidden="true" />
                   Play
@@ -323,7 +336,7 @@ export const HeroBillboard: React.FC<HeroBillboardProps> = ({
               <button
                 type="button"
                 onClick={() => onMoreInfo(current)}
-                className="inline-flex min-h-[44px] items-center gap-2 rounded bg-zinc-600/75 px-6 py-2.5 text-sm font-semibold text-white hover:bg-zinc-600/95 transition-colors whitespace-nowrap backdrop-blur-sm"
+                className="inline-flex min-h-[44px] items-center gap-2 rounded bg-zinc-600/75 px-6 py-2.5 text-sm font-semibold text-white hover:bg-zinc-600/95 transition-colors whitespace-nowrap backdrop-blur-sm focus-visible:ring-2 focus-visible:ring-white focus-visible:outline-none"
               >
                 <Info className="h-5 w-5" aria-hidden="true" />
                 Details
@@ -332,7 +345,7 @@ export const HeroBillboard: React.FC<HeroBillboardProps> = ({
                 type="button"
                 onClick={() => onToggleWatchlist(current)}
                 aria-label={inWatchlist ? 'Remove from My List' : 'Add to My List'}
-                className="inline-flex h-11 w-11 items-center justify-center rounded-full border border-white/45 bg-[#141414]/60 text-white hover:border-white transition-colors"
+                className="inline-flex h-11 w-11 items-center justify-center rounded-full border border-white/45 bg-[#141414]/60 text-white hover:border-white transition-colors focus-visible:ring-2 focus-visible:ring-white focus-visible:outline-none"
               >
                 {inWatchlist ? <Check className="h-4 w-4 text-emerald-400" /> : <Plus className="h-4 w-4" />}
               </button>

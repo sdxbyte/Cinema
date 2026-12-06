@@ -821,14 +821,36 @@ export function compareSemverVersions(a: string, b: string): number {
   return 0;
 }
 
-export type AutoUpdateAction = 'none' | 'start_download' | 'poll_progress' | 'prompt_install';
+export type AutoUpdateAction =
+  | 'none'
+  | 'start_download'
+  | 'start_ota_download'
+  | 'poll_progress'
+  | 'prompt_install'
+  | 'apply_ota_reload';
 
 export function evaluateAutoUpdateAction(
   check: GitHubUpdateCheck,
   progress: GitHubUpdateProgress | null,
   dismissedVersion?: string | null,
 ): AutoUpdateAction {
-  if (!check.updateAvailable || !check.apkDownloadUrl) {
+  if (!check.updateAvailable) {
+    return 'none';
+  }
+
+  if (check.updateKind === 'ota_web' && check.webBundleDownloadUrl) {
+    if (progress?.status === 'ota_ready') {
+      const readyVer = progress.readyVersion || '';
+      const isStagedLatest = !readyVer || compareSemverVersions(readyVer, check.latestVersion) >= 0;
+      return isStagedLatest ? 'apply_ota_reload' : 'start_ota_download';
+    }
+    if (progress?.status === 'downloading' || progress?.status === 'verifying') {
+      return 'poll_progress';
+    }
+    return 'start_ota_download';
+  }
+
+  if (!check.apkDownloadUrl) {
     return 'none';
   }
   if (progress?.status === 'ready') {

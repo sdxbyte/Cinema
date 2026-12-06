@@ -185,7 +185,38 @@ export function createCinemaApp(db: CinemaDatabase) {
     next();
   };
 
-  // ---------------- HEALTH & SYSTEM INFO ----------------
+  // ---------------- VERIFIED ANDROID APP LINKS & HEALTH ----------------
+  app.get('/.well-known/assetlinks.json', (_req, res) => {
+    const rawFingerprints = (
+      process.env.CINEMA_ANDROID_CERT_SHA256 ||
+      '46:AE:30:F8:88:2A:4F:C2:95:31:6F:84:AD:BC:70:C3:4B:4A:A4:CA:74:DF:D6:B8:86:FE:BA:17:6A:C2:A3:D7'
+    )
+      .split(',')
+      .map((s) => s.trim().toUpperCase())
+      .filter(Boolean);
+
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=300');
+    res.json([
+      {
+        relation: ['delegate_permission/common.handle_all_urls'],
+        target: {
+          namespace: 'android_app',
+          package_name: 'com.sdxbyte.cinema',
+          sha256_cert_fingerprints: rawFingerprints,
+        },
+      },
+      {
+        relation: ['delegate_permission/common.handle_all_urls'],
+        target: {
+          namespace: 'android_app',
+          package_name: 'com.sdxbyte.cinema.debug',
+          sha256_cert_fingerprints: rawFingerprints,
+        },
+      },
+    ]);
+  });
+
   app.get('/api/health', (_req, res) => {
     res.json({
       ok: true,

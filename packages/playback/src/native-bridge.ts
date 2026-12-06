@@ -59,21 +59,26 @@ export interface GitHubUpdateCheck {
   currentVersionCode: number;
   latestVersion: string;
   updateAvailable: boolean;
+  updateKind?: 'ota_web' | 'apk';
   releaseNotes: string;
   releaseUrl: string;
   apkDownloadUrl?: string;
   apkSizeBytes: number;
   expectedSha256?: string;
+  webBundleDownloadUrl?: string;
+  webBundleSizeBytes?: number;
+  webBundleSha256?: string;
   publishedAt?: string;
 }
 
 export interface GitHubUpdateProgress {
-  status: 'idle' | 'downloading' | 'verifying' | 'ready' | 'failed';
+  status: 'idle' | 'downloading' | 'verifying' | 'ready' | 'ota_ready' | 'failed';
   bytesDownloaded: number;
   totalBytes: number;
   percent: number;
   errorMessage?: string;
   readyVersion?: string;
+  updateKind?: 'ota_web' | 'apk';
 }
 
 export interface CinemaMedia3Plugin {
@@ -124,6 +129,8 @@ export interface CinemaMedia3Plugin {
     versionCode: number;
     packageId: string;
     signingCertSha256Prefix?: string;
+    otaActive?: boolean;
+    nativeHash?: string;
   }>;
   checkGitHubUpdate(): Promise<GitHubUpdateCheck>;
   downloadGitHubUpdate(options: {
@@ -131,7 +138,13 @@ export interface CinemaMedia3Plugin {
     expectedSha256?: string | null;
     targetVersion?: string;
   }): Promise<{ started: boolean }>;
+  downloadOtaWebBundle(options: {
+    webBundleDownloadUrl: string;
+    expectedSha256?: string | null;
+    targetVersion: string;
+  }): Promise<{ started: boolean }>;
   getGitHubUpdateProgress(): Promise<GitHubUpdateProgress>;
+  applyOtaUpdate(): Promise<{ applied: boolean }>;
   installGitHubUpdate(): Promise<{ started: boolean; reason: string }>;
 }
 

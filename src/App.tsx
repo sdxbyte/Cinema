@@ -67,9 +67,8 @@ import {
   readPersistentState,
   writePersistentState,
 } from './lib/persistent-state.ts';
+import { getDirectoryPathForState, type MainTab, parseCinemaRoute } from './lib/routing.ts';
 import { useOnlineStatus } from './lib/useOnlineStatus.ts';
-
-type MainTab = 'home' | 'series' | 'movies' | 'mylist' | 'search' | 'downloads' | 'profile';
 
 const DEFAULT_PREFS: UserPreferences = {
   userId: '',
@@ -78,6 +77,8 @@ const DEFAULT_PREFS: UserPreferences = {
   subtitleLanguage: 'en',
   subtitleSize: 'medium',
   audioLanguage: 'en',
+  smartDownloads: true,
+  wifiOnlyDownloads: true,
 };
 
 const PRESET_LANGUAGES = ['en', 'hi'];
@@ -140,6 +141,35 @@ function readSavedAutoplayNext(): boolean {
   }
 }
 
+function readSavedSmartDownloads(): boolean {
+  try {
+    const raw = readPersistentState('cinema_smart_downloads_v1');
+    return raw === null ? true : raw !== 'false';
+  } catch {
+    return true;
+  }
+}
+
+function readSavedWifiOnlyDownloads(): boolean {
+  try {
+    const raw = readPersistentState('cinema_wifi_only_downloads_v1');
+    return raw === null ? true : raw !== 'false';
+  } catch {
+    return true;
+  }
+}
+
+function isUnmeteredOrWifiConnection(): boolean {
+  if (typeof navigator === 'undefined') return true;
+  const conn = (navigator as Navigator & { connection?: { type?: string; saveData?: boolean } }).connection;
+  if (!conn) return true;
+  if (conn.saveData) return false;
+  if (conn.type && conn.type === 'cellular') return false;
+  return true;
+}
+
+const OTA_CHECK_INTERVAL_MS = 2 * 60 * 1000;
+
 export default function App() {
   const isOnline = useOnlineStatus();
   const [preferences, setPreferences] = useState<UserPreferences>(() => ({
@@ -149,8 +179,13 @@ export default function App() {
     subtitleLanguage: typeof window !== 'undefined' ? readSavedSubtitleLang() : 'en',
     subtitleSize: typeof window !== 'undefined' ? readSavedSubtitleSize() : 'medium',
     audioLanguage: typeof window !== 'undefined' ? readSavedAudioLang() : 'en',
+    smartDownloads: typeof window !== 'undefined' ? readSavedSmartDownloads() : true,
+    wifiOnlyDownloads: typeof window !== 'undefined' ? readSavedWifiOnlyDownloads() : true,
   }));
-  const [activeTab, setActiveTab] = useState<MainTab>('home');
+  const [activeTab, setActiveTab] = useState<MainTab>(() => {
+    if (typeof window === 'undefined') return 'home';
+    return parseCinemaRoute(window.location.pathname, window.location.search).tab || 'home';
+  });
   const [selectedLanguage, setSelectedLanguage] = useState<string>('all');
   const [selectedYearRange, setSelectedYearRange] = useState<CatalogYearRange>('all');
   const [selectedGenre, setSelectedGenre] = useState<string>('All');
@@ -177,9 +212,11 @@ export default function App() {
     needsPermission?: boolean;
   } | null>(null);
   const dismissedUpdateVersionRef = useRef<string | null>(null);
+  const appliedOtaVersionRef = useRef<string | null>(null);
   const lastUpdateCheckAtRef = useRef<number>(0);
   const autoUpdateCheckInFlightRef = useRef(false);
   const pendingUpdateCheckRef = useRef<GitHubUpdateCheck | null>(null);
+  const smartDownloadedCompletedRef = useRef<Set<string>>(new Set());
 
   const hasBackLayer = Boolean(
     playerSession ||
@@ -252,6 +289,22 @@ export default function App() {
   }, [hasBackLayer, backSyncTick]);
 
   useEffect(() => {
+    if (typeof window === 'undefined' || !handledDeepLink) return;
+    const nextPath = getDirectoryPathForState({
+      activeTab,
+      selectedMovieId: selectedMovie?.id,
+      selectedSeriesId: selectedSeries?.id,
+    });
+    if (window.location.pathname !== nextPath || window.location.search) {
+      try {
+        window.history.replaceState(window.history.state, '', nextPath);
+      } catch {
+        // Ignore history restrictions
+      }
+    }
+  }, [activeTab, selectedMovie?.id, selectedSeries?.id, handledDeepLink]);
+
+  useEffect(() => {
     if (typeof window === 'undefined') return;
     const onNativeBack = () => {
       backHandlerRef.current();
@@ -320,6 +373,17 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, [activeTab, selectedMovie, selectedSeries, hasActiveDownloads, refreshOfflineList]);
 
+  const triggerOtaHotReload = useCallback((version: string) => {
+    const nativeBridge = getNativeMedia3Bridge();
+    if (!nativeBridge) return;
+    if (appliedOtaVersionRef.current === version) return;
+    appliedOtaVersionRef.current = version;
+    setBannerNotice(`Updated to v${version} · Reloading...`);
+    window.setTimeout(() => {
+      nativeBridge.applyOtaUpdate().catch(() => {});
+    }, 350);
+  }, []);
+
   const runAutomaticUpdateCycle = useCallback(async (force = false) => {
     const nativeBridge = getNativeMedia3Bridge();
     if (!nativeBridge) return;
@@ -331,7 +395,9 @@ export default function App() {
     }
 
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-      if (
+      if (prog?.status === 'ota_ready' && prog.readyVersion && !playerSessionRef.current) {
+        triggerOtaHotReload(prog.readyVersion);
+      } else if (
         prog?.status === 'ready' &&
         prog.readyVersion &&
         !playerSessionRef.current &&
@@ -348,7 +414,7 @@ export default function App() {
     }
 
     const now = Date.now();
-    if (!force && lastUpdateCheckAtRef.current > 0 && now - lastUpdateCheckAtRef.current < FIFTEEN_MINUTES_MS) {
+    if (!force && lastUpdateCheckAtRef.current > 0 && now - lastUpdateCheckAtRef.current < OTA_CHECK_INTERVAL_MS) {
       return;
     }
 
@@ -359,7 +425,25 @@ export default function App() {
       pendingUpdateCheckRef.current = check;
 
       const action = evaluateAutoUpdateAction(check, prog, dismissedUpdateVersionRef.current);
-      if (action === 'prompt_install') {
+      if (action === 'apply_ota_reload') {
+        if (!playerSessionRef.current) {
+          triggerOtaHotReload(check.latestVersion);
+        }
+      } else if (action === 'start_ota_download' && check.webBundleDownloadUrl) {
+        await nativeBridge.downloadOtaWebBundle({
+          webBundleDownloadUrl: check.webBundleDownloadUrl,
+          expectedSha256: check.webBundleSha256 || null,
+          targetVersion: check.latestVersion,
+        });
+        setAutoUpdateProgress({
+          status: 'downloading',
+          bytesDownloaded: 0,
+          totalBytes: check.webBundleSizeBytes || 0,
+          percent: 0,
+          readyVersion: check.latestVersion,
+          updateKind: 'ota_web',
+        });
+      } else if (action === 'prompt_install') {
         if (!playerSessionRef.current) {
           setAutoUpdatePrompt({
             version: check.latestVersion,
@@ -380,6 +464,7 @@ export default function App() {
           totalBytes: check.apkSizeBytes || 0,
           percent: 0,
           readyVersion: check.latestVersion,
+          updateKind: 'apk',
         });
       }
     } catch {
@@ -387,7 +472,7 @@ export default function App() {
     } finally {
       autoUpdateCheckInFlightRef.current = false;
     }
-  }, []);
+  }, [triggerOtaHotReload]);
 
   useEffect(() => {
     const nativeBridge = getNativeMedia3Bridge();
@@ -400,9 +485,13 @@ export default function App() {
         .getGitHubUpdateProgress()
         .then((prog) => {
           setAutoUpdateProgress(prog);
-          if (prog.status === 'ready') {
-            const check = pendingUpdateCheckRef.current;
-            const targetVer = check?.latestVersion || prog.readyVersion || 'latest';
+          const check = pendingUpdateCheckRef.current;
+          const targetVer = check?.latestVersion || prog.readyVersion || 'latest';
+          if (prog.status === 'ota_ready') {
+            if (!playerSessionRef.current) {
+              triggerOtaHotReload(targetVer);
+            }
+          } else if (prog.status === 'ready') {
             if (
               !playerSessionRef.current &&
               dismissedUpdateVersionRef.current !== targetVer
@@ -419,22 +508,27 @@ export default function App() {
         .catch(() => {});
     }, 500);
     return () => window.clearInterval(timer);
-  }, [autoUpdateProgress]);
+  }, [autoUpdateProgress, triggerOtaHotReload]);
 
   useEffect(() => {
     if (playerSession) return;
-    if (autoUpdateProgress?.status !== 'ready' || autoUpdatePrompt) return;
-    const check = pendingUpdateCheckRef.current;
-    const targetVer = check?.latestVersion || autoUpdateProgress.readyVersion;
-    if (!targetVer || dismissedUpdateVersionRef.current === targetVer) return;
     if (!getNativeMedia3Bridge()) return;
+    const check = pendingUpdateCheckRef.current;
+    const targetVer = check?.latestVersion || autoUpdateProgress?.readyVersion;
+    if (!targetVer) return;
+    if (autoUpdateProgress?.status === 'ota_ready') {
+      triggerOtaHotReload(targetVer);
+      return;
+    }
+    if (autoUpdateProgress?.status !== 'ready' || autoUpdatePrompt) return;
+    if (dismissedUpdateVersionRef.current === targetVer) return;
     setAutoUpdatePrompt({
       version: targetVer,
       releaseNotes: check?.releaseNotes || '',
       releaseUrl: check?.releaseUrl || 'https://github.com/sdxbyte/Cinema/releases/latest',
       sizeBytes: check?.apkSizeBytes || autoUpdateProgress.totalBytes || 0,
     });
-  }, [playerSession, autoUpdateProgress, autoUpdatePrompt]);
+  }, [playerSession, autoUpdateProgress, autoUpdatePrompt, triggerOtaHotReload]);
 
   useEffect(() => {
     loadFeed();
@@ -482,53 +576,94 @@ export default function App() {
     };
   }, [loadFeed, runAutomaticUpdateCycle]);
 
-  // Handle ?rec=<shareCode> and ?watch=movie:<id>|series:<id> deep links on load
-  useEffect(() => {
-    if (handledDeepLink || !feed) return;
-    if (typeof window === 'undefined') return;
-    const params = new URLSearchParams(window.location.search);
-    const recCode = params.get('rec');
-    const watchParam = params.get('watch');
-    if (!recCode && !watchParam) {
-      setHandledDeepLink(true);
-      return;
-    }
-
-    const openTarget = (type: 'movie' | 'series', id: string, banner?: string) => {
-      if (type === 'movie') {
-        const match = feed.movies.find((m) => m.id === id);
-        if (match) setSelectedMovie(match);
-      } else {
-        const match = feed.series.find((s) => s.id === id);
-        if (match) setSelectedSeries(match);
+  const openDeepLinkRoute = useCallback(
+    async (pathname: string, search: string) => {
+      if (!feed) return;
+      const parsed = parseCinemaRoute(pathname, search);
+      if (parsed.tab) {
+        setActiveTab(parsed.tab);
       }
-      if (banner) setBannerNotice(banner);
-    };
+      if (!parsed.recCode && !parsed.watch) return;
 
-    if (recCode) {
-      setHandledDeepLink(true);
-      cinemaApi
-        .getRecommendationByCode(recCode)
-        .then(({ recommendation }) => {
-          openTarget(
+      const openTarget = async (type: 'movie' | 'series', id: string, banner?: string) => {
+        if (type === 'movie') {
+          let match = feed.movies.find((m) => m.id === id) || null;
+          if (!match) {
+            const fetched = await cinemaApi.getMovieDetail(id).catch(() => null);
+            match = fetched?.movie || null;
+          }
+          if (match) setSelectedMovie(match);
+        } else {
+          let match = feed.series.find((s) => s.id === id) || null;
+          if (!match) {
+            const fetched = await cinemaApi.getSeriesDetail(id).catch(() => null);
+            match = fetched?.series || null;
+          }
+          if (match) setSelectedSeries(match);
+        }
+        if (banner) setBannerNotice(banner);
+      };
+
+      if (parsed.recCode) {
+        try {
+          const { recommendation } = await cinemaApi.getRecommendationByCode(parsed.recCode);
+          await openTarget(
             recommendation.contentType,
             recommendation.contentId,
             `${recommendation.authorName} recommended "${recommendation.title}": ${recommendation.note}`,
           );
-        })
-        .catch(() => {});
-      return;
-    }
+          return;
+        } catch {
+          if (parsed.watch) {
+            await openTarget(parsed.watch.contentType, parsed.watch.contentId);
+          }
+          return;
+        }
+      }
 
-    if (watchParam && watchParam.includes(':')) {
-      const [cType, ...rest] = watchParam.split(':');
-      const cId = rest.join(':');
-      setHandledDeepLink(true);
-      if (cType === 'movie' || cType === 'series') {
-        openTarget(cType, cId);
+      if (parsed.watch) {
+        await openTarget(parsed.watch.contentType, parsed.watch.contentId);
+      }
+    },
+    [feed],
+  );
+
+  // Handle directory routes (/movies/:id, /series/:id, /share/:code, /watch/:typeAndId), query deep links, and Android App Links
+  useEffect(() => {
+    if (handledDeepLink || !feed) return;
+    if (typeof window === 'undefined') return;
+
+    setHandledDeepLink(true);
+    const win = window as Window & { __cinemaPendingDeepLinkUrl?: string };
+    if (win.__cinemaPendingDeepLinkUrl) {
+      const pending = win.__cinemaPendingDeepLinkUrl;
+      delete win.__cinemaPendingDeepLinkUrl;
+      try {
+        const u = new URL(pending);
+        void openDeepLinkRoute(u.pathname, u.search);
+        return;
+      } catch {
+        // Fall through to current window.location
       }
     }
-  }, [feed, handledDeepLink]);
+    void openDeepLinkRoute(window.location.pathname, window.location.search);
+  }, [feed, handledDeepLink, openDeepLinkRoute]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !feed) return;
+    const onNativeDeepLink = (ev: Event) => {
+      const detailUrl = (ev as CustomEvent<{ url?: string }>).detail?.url;
+      if (!detailUrl) return;
+      try {
+        const u = new URL(detailUrl);
+        void openDeepLinkRoute(u.pathname, u.search);
+      } catch {
+        // Ignore malformed deep link URLs
+      }
+    };
+    window.addEventListener('cinema:deep-link', onNativeDeepLink);
+    return () => window.removeEventListener('cinema:deep-link', onNativeDeepLink);
+  }, [feed, openDeepLinkRoute]);
 
   const handleScrapeRefresh = async () => {
     setScraping(true);
@@ -691,6 +826,9 @@ export default function App() {
             lastPlaybackAt: new Date().toISOString(),
           });
           await loadFeed();
+          if (res.completed) {
+            void runSmartDownloadsTransition(contentType, contentId);
+          }
           if (res.selectedEpisodeId) {
             await handlePlay('episode', res.selectedEpisodeId, false);
           }
@@ -770,6 +908,9 @@ export default function App() {
           lastPlaybackAt: new Date().toISOString(),
         });
         await loadFeed();
+        if (res.completed) {
+          void runSmartDownloadsTransition(contentType, contentId);
+        }
         if (res.selectedEpisodeId) {
           await handlePlay('episode', res.selectedEpisodeId, true);
         }
@@ -837,6 +978,17 @@ export default function App() {
     }
 
     const nextEp = contentType === 'episode' ? findNextEpisode(contentId) : null;
+    const flatSeriesEpisodes = seriesContext
+      ? seriesContext.seasons.flatMap((sea) =>
+          sea.episodes.map((ep) => ({
+            id: ep.id,
+            seasonNumber: ep.seasonNumber,
+            episodeNumber: ep.episodeNumber,
+            title: ep.title,
+            runtimeMinutes: ep.runtimeMinutes,
+          })),
+        )
+      : undefined;
     const nativeBridge = getNativeMedia3Bridge();
     const resolvedAudioTracks = media.audioTracks?.length ? media.audioTracks : [audioLanguage];
     if (nativeBridge && media.nativeLocalUri) {
@@ -855,7 +1007,20 @@ export default function App() {
         startPositionSeconds,
         subtitles: media.subtitles,
         nextEpisode: nextEp,
+        episodes: flatSeriesEpisodes,
       });
+      if (res.selectedSubtitleLanguage) {
+        setPreferences((prev) => ({ ...prev, subtitleLanguage: res.selectedSubtitleLanguage! }));
+        writePersistentState('cinema_subtitle_lang_v1', res.selectedSubtitleLanguage);
+      }
+      if (res.selectedSubtitleSize) {
+        setPreferences((prev) => ({ ...prev, subtitleSize: res.selectedSubtitleSize! }));
+        writePersistentState('cinema_subtitle_size_v1', res.selectedSubtitleSize);
+      }
+      if (res.selectedAudioLanguage) {
+        setPreferences((prev) => ({ ...prev, audioLanguage: res.selectedAudioLanguage! }));
+        writePersistentState('cinema_audio_lang_v1', res.selectedAudioLanguage);
+      }
       await cinemaApi.syncProgress({
         contentType,
         contentId,
@@ -865,8 +1030,18 @@ export default function App() {
         lastPlaybackAt: new Date().toISOString(),
       });
       await loadFeed();
+      if (res.completed) {
+        void runSmartDownloadsTransition(contentType, contentId);
+      }
       if (res.selectedEpisodeId) {
-        await handlePlay('episode', res.selectedEpisodeId, false);
+        const offlineNext = offlineEntries.find(
+          (d) => d.contentType === 'episode' && d.contentId === res.selectedEpisodeId && d.status === 'completed',
+        );
+        if (offlineNext) {
+          await handlePlayOffline(offlineNext.assetId, 'episode', res.selectedEpisodeId, offlineNext.title);
+        } else {
+          await handlePlay('episode', res.selectedEpisodeId, true);
+        }
       }
       return;
     }
@@ -1028,6 +1203,36 @@ export default function App() {
     } catch (err) {
       setBannerNotice(err instanceof Error ? err.message : 'Download authorization failed.');
     }
+  };
+
+  const runSmartDownloadsTransition = async (completedContentType: 'movie' | 'episode', completedContentId: string) => {
+    if (completedContentType !== 'episode') return;
+    if (preferences.smartDownloads === false) return;
+    if (smartDownloadedCompletedRef.current.has(completedContentId)) return;
+    smartDownloadedCompletedRef.current.add(completedContentId);
+
+    const finishedOffline = offlineEntries.find(
+      (d) => d.contentType === 'episode' && d.contentId === completedContentId && d.status === 'completed',
+    );
+    if (!finishedOffline) return;
+
+    await deleteOfflineDownload(finishedOffline.assetId).catch(() => {});
+    await refreshOfflineList();
+
+    const nextEp = findNextEpisode(completedContentId);
+    if (!nextEp) return;
+    const nextAlreadySaved = offlineEntries.some(
+      (d) => d.contentType === 'episode' && d.contentId === nextEp.id && d.status !== 'failed',
+    );
+    if (nextAlreadySaved) return;
+    if (!isOnline) return;
+    if (preferences.wifiOnlyDownloads !== false && !isUnmeteredOrWifiConnection()) return;
+
+    const parentSeries = feed?.series.find((s) =>
+      s.seasons.some((sea) => sea.episodes.some((ep) => ep.id === nextEp.id)),
+    );
+    const nextTitle = parentSeries ? `${parentSeries.title} · ${nextEp.title}` : nextEp.title;
+    await handleDownload('episode', nextEp.id, nextTitle, nextEp.stillUrl || parentSeries?.posterUrl || null);
   };
 
   const handleResumeOrRetryDownload = async (entry: OfflineDownloadEntry) => {
@@ -1375,6 +1580,8 @@ export default function App() {
       writePersistentState('cinema_subtitle_lang_v1', next.subtitleLanguage);
       writePersistentState('cinema_subtitle_size_v1', next.subtitleSize);
       writePersistentState('cinema_audio_lang_v1', next.audioLanguage);
+      writePersistentState('cinema_smart_downloads_v1', String(next.smartDownloads ?? true));
+      writePersistentState('cinema_wifi_only_downloads_v1', String(next.wifiOnlyDownloads ?? true));
       return next;
     });
   }, []);
@@ -2063,6 +2270,10 @@ export default function App() {
           <div key="downloads" className="cinema-view-enter mx-auto max-w-[1440px] px-4 sm:px-6 lg:px-12 pt-6">
             <DownloadsView
               entries={offlineEntries}
+              smartDownloads={preferences.smartDownloads ?? true}
+              wifiOnlyDownloads={preferences.wifiOnlyDownloads ?? true}
+              onToggleSmartDownloads={(enabled) => handleUpdatePreferences({ smartDownloads: enabled })}
+              onToggleWifiOnly={(enabled) => handleUpdatePreferences({ wifiOnlyDownloads: enabled })}
               onPause={async (assetId) => {
                 await pauseOfflineDownload(assetId);
                 await refreshOfflineList();
@@ -2101,6 +2312,8 @@ export default function App() {
                   subtitleLanguage: readSavedSubtitleLang(),
                   subtitleSize: readSavedSubtitleSize(),
                   audioLanguage: readSavedAudioLang(),
+                  smartDownloads: readSavedSmartDownloads(),
+                  wifiOnlyDownloads: readSavedWifiOnlyDownloads(),
                 }));
                 loadFeed();
               }}
@@ -2309,7 +2522,19 @@ export default function App() {
           onProgressSynced={() => {
             if (isOnline) loadFeed();
           }}
-          onPlayNextEpisode={(epId) => handlePlay('episode', epId, true)}
+          onPlaybackCompleted={(cType, cId) => {
+            void runSmartDownloadsTransition(cType, cId);
+          }}
+          onPlayNextEpisode={(epId) => {
+            const offlineNext = offlineEntries.find(
+              (d) => d.contentType === 'episode' && d.contentId === epId && d.status === 'completed',
+            );
+            if (offlineNext) {
+              void handlePlayOffline(offlineNext.assetId, 'episode', epId, offlineNext.title);
+            } else {
+              void handlePlay('episode', epId, true);
+            }
+          }}
           onSubtitleLanguageChange={(lang) => {
             setPreferences((prev) => ({ ...prev, subtitleLanguage: lang }));
             writePersistentState('cinema_subtitle_lang_v1', lang);
