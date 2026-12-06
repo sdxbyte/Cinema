@@ -282,4 +282,81 @@ describe('CINEMA API Integration Suite', () => {
     expect(payload[0].relation).toContain('delegate_permission/common.handle_all_urls');
     expect(payload[0].target.sha256_cert_fingerprints.length).toBeGreaterThan(0);
   });
+
+  it('selects matching dubbed audio variant and returns all availableStreams on /api/playback/authorize', async () => {
+    const createRes = await fetch(`${baseUrl}/api/admin/movies`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({
+        title: 'Multi-Dub Integration Feature',
+        overview: 'Feature with separate English and Hindi audio streams.',
+        releaseYear: 2025,
+        language: 'en',
+        source: {
+          adapterId: 'adapter-licensed',
+          licenseType: 'licensed',
+          streamAllowed: true,
+          downloadAllowed: true,
+          storageKeyOrUrl: 'local://fixtures/media/sample-feature.mp4',
+          format: 'mp4',
+          qualityLabel: 'English · 720p',
+          audioTracks: ['en'],
+        },
+      }),
+    });
+    expect(createRes.status).toBe(201);
+    const { movie } = await createRes.json();
+    const sources = db.getSourcesForContent('movie', movie.id);
+    expect(sources.length).toBeGreaterThan(0);
+
+    const hindiAsset = db.addAssetToSourceIfMissing(sources[0].id, {
+      storageKeyOrUrl: 'local://fixtures/media/sample-episode-1.mp4',
+      format: 'mp4',
+      qualityLabel: 'Hindi · 1080p',
+      fileSizeBytes: 500_000_000,
+      durationSeconds: 3600,
+      audioTracks: ['hi'],
+    });
+    expect(hindiAsset).toBeTruthy();
+
+    const hiAuthRes = await fetch(`${baseUrl}/api/playback/authorize`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({
+        contentType: 'movie',
+        contentId: movie.id,
+        preferredAudioLanguage: 'hi',
+        action: 'stream',
+      }),
+    });
+    expect(hiAuthRes.status).toBe(200);
+    const hiAuth = await hiAuthRes.json();
+    expect(hiAuth.assetId).toBe(hindiAsset!.id);
+    expect(hiAuth.audioTracks).toEqual(['hi']);
+    expect(hiAuth.availableStreams.length).toBe(2);
+
+    const enAuthRes = await fetch(`${baseUrl}/api/playback/authorize`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({
+        contentType: 'movie',
+        contentId: movie.id,
+        preferredAudioLanguage: 'en',
+        action: 'stream',
+      }),
+    });
+    expect(enAuthRes.status).toBe(200);
+    const enAuth = await enAuthRes.json();
+    expect(enAuth.assetId).not.toBe(hindiAsset!.id);
+    expect(enAuth.audioTracks).toEqual(['en']);
+
+    expect(
+      (
+        await fetch(`${baseUrl}/api/admin/movies/${movie.id}`, {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${adminToken}` },
+        })
+      ).status,
+    ).toBe(200);
+  });
 });

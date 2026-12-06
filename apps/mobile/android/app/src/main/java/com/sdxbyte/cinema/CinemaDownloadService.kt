@@ -199,11 +199,30 @@ object CinemaDownloadStore {
         if (normalized.startsWith("WEBVTT", ignoreCase = true)) {
             return "$normalized\n"
         }
-        val body = normalized.replace(
-            Regex("""(\d{2}:\d{2}:\d{2}),(\d{3})"""),
-            "$1.$2"
-        )
-        return "WEBVTT\n\n$body\n"
+        val blocks = normalized.split(Regex("""\n{2,}"""))
+        val out = StringBuilder("WEBVTT\n\n")
+        for (block in blocks) {
+            val lines = block.split("\n").map { it.trimEnd() }.filter { it.isNotBlank() }
+            if (lines.isEmpty()) continue
+            var startIdx = 0
+            if (lines.size >= 2 && lines[0].trim().all { it.isDigit() } && lines[1].contains("-->")) {
+                startIdx = 1
+            }
+            val timingLine = lines.getOrNull(startIdx) ?: continue
+            if (!timingLine.contains("-->")) continue
+            val normTiming = timingLine
+                .replace(Regex("""(\d{1,2}):(\d{2}:\d{2})[,.](\d{3})""")) { mr ->
+                    val h = mr.groupValues[1].padStart(2, '0')
+                    "$h:${mr.groupValues[2]}.${mr.groupValues[3]}"
+                }
+                .replace(Regex("""(^|\s)(\d{1,2}:\d{2})[,.](\d{3})""")) { mr ->
+                    "${mr.groupValues[1]}00:${mr.groupValues[2]}.${mr.groupValues[3]}"
+                }
+            val textLines = lines.drop(startIdx + 1)
+            if (textLines.isEmpty()) continue
+            out.append(normTiming).append('\n').append(textLines.joinToString("\n")).append("\n\n")
+        }
+        return out.toString()
     }
 
     fun saveOfflineSubtitles(context: Context, assetId: String, subtitles: JSONArray) {
@@ -221,7 +240,15 @@ object CinemaDownloadStore {
                     val rawUrl = obj.optString("url").trim()
                     if (!isSafeDownloadUrl(rawUrl)) continue
 
-                    val lang = obj.optString("languageCode", "en").ifBlank { "en" }
+                    val rawLang = obj.optString("languageCode", "en").ifBlank { "en" }.trim().lowercase()
+                    val lang = when (rawLang) {
+                        "eng" -> "en"
+                        "hin" -> "hi"
+                        "spa" -> "es"
+                        "fra", "fre" -> "fr"
+                        "deu", "ger" -> "de"
+                        else -> rawLang.substringBefore("-").substringBefore("_")
+                    }
                     if (!seenLangs.add(lang)) continue
                     val label = obj.optString("label", lang).ifBlank { lang }
 

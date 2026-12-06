@@ -360,8 +360,9 @@ function parseAudioLanguagesFromText(inputs, fallbackLang = "en") {
         if (LANGUAGE_ALIASES[seg.toLowerCase()]) add(LANGUAGE_ALIASES[seg.toLowerCase()]);
       }
     }
+    const spaced = raw.replace(/[_.+-]+/g, " ");
     for (const [rx, code] of MULTI_LANG_KEYWORDS) {
-      if (rx.test(raw)) add(code);
+      if (rx.test(spaced)) add(code);
     }
   }
   if (found.length === 0 && fallbackLang) {
@@ -466,6 +467,116 @@ function extractArchiveSubtitleTracks(files, identifier, fallbackLang = "en", vi
   }
   return prioritizeEnglishAndHindiSubtitles(Array.from(byLang.values()));
 }
+function extractVideoEpisodeSignature(fileName) {
+  const leaf = (fileName.split("/").pop() || fileName).replace(/\.(mp4|mkv|webm|srt|vtt)$/i, "");
+  const sxe = /(?:^|[^a-zA-Z0-9])S(\d{1,2})\s*[Ex_-]?(\d{1,3})(?=$|[^a-zA-Z0-9])/i.exec(leaf);
+  if (sxe) {
+    return {
+      season: Math.max(1, Number.parseInt(sxe[1], 10)),
+      episode: Number.parseInt(sxe[2], 10)
+    };
+  }
+  const epOnly = /(?:^|[^a-zA-Z0-9])(?:Ep(?:isode)?|Part|Chapter|E)\s*0*(\d{1,3})(?=$|[^a-zA-Z0-9])/i.exec(leaf);
+  if (epOnly) {
+    return { season: 1, episode: Number.parseInt(epOnly[1], 10) };
+  }
+  const trailingNum = /(?:^|[\s._-])0*(\d{1,3})(?=$|[\s._\-\[\]()]+(?:1080p|720p|480p|2160p|dual|multi|hindi|english|eng|hin|dub|dubbed|x264|x265|hevc|aac|bluray|\(|\[|$))/i.exec(
+    leaf
+  );
+  if (trailingNum) {
+    const num = Number.parseInt(trailingNum[1], 10);
+    if (num >= 1 && num <= 299 && num !== 264 && num !== 265) {
+      return { season: 1, episode: num };
+    }
+  }
+  return null;
+}
+function normalizeVideoMatchBase(name) {
+  const leaf = name.split("/").pop() || name;
+  return leaf.replace(/\.(mp4|webm|mkv)$/i, "").replace(
+    /\b(?:1080p|720p|480p|360p|2160p|4k|bluray|blu-ray|bdrip|web-dl|webdl|webrip|hdrip|dvdrip|x264|x265|h264|h265|hevc|aac|ac3|eac3|dts|dual[\s._-]*audio|multi[\s._-]*audio|dubbed|dub|hindi|english|spanish|french|german|japanese|korean|tamil|telugu|eng|hin|spa|fre|fra|ger|deu|jpn|kor)\b/gi,
+    " "
+  ).replace(/[^a-z0-9]+/gi, "").toLowerCase();
+}
+function matchArchiveVideoVariants(files, identifier, fallbackLang = "en", primaryVideoFileName, itemMetaText) {
+  const playableFiles = files.filter((f) => {
+    if (typeof f.name !== "string") return false;
+    const lower = f.name.toLowerCase();
+    if (!lower.endsWith(".mp4") && !lower.endsWith(".mkv")) return false;
+    if (lower.includes(".ia.mp4")) return false;
+    if (/trailer|teaser|sample|preview|promo/i.test(lower)) return false;
+    const size = Number(f.size || 0);
+    if (size > 0 && size < 5e6) return false;
+    return true;
+  });
+  if (playableFiles.length === 0) {
+    return { variants: [] };
+  }
+  const decodedPrimaryLeaf = primaryVideoFileName ? (() => {
+    const rawLeaf = primaryVideoFileName.split("/").pop()?.split("?")[0] || primaryVideoFileName;
+    try {
+      return decodeURIComponent(rawLeaf);
+    } catch {
+      return rawLeaf;
+    }
+  })() : "";
+  const primarySE = decodedPrimaryLeaf ? extractVideoEpisodeSignature(decodedPrimaryLeaf) : null;
+  const primaryBase = decodedPrimaryLeaf ? normalizeVideoMatchBase(decodedPrimaryLeaf) : "";
+  const mkvTotalCount = playableFiles.filter((f) => f.name.toLowerCase().endsWith(".mkv")).length;
+  const mp4TotalCount = playableFiles.filter((f) => f.name.toLowerCase().endsWith(".mp4")).length;
+  const isEpisodicCollection = Boolean(primarySE) || mkvTotalCount > 3 || mp4TotalCount > 3;
+  const matchedFiles = decodedPrimaryLeaf ? playableFiles.filter((f) => {
+    const candLeaf = f.name.split("/").pop() || f.name;
+    if (candLeaf.toLowerCase() === decodedPrimaryLeaf.toLowerCase()) return true;
+    if (candLeaf.replace(/\.(mp4|mkv)$/i, "").toLowerCase() === decodedPrimaryLeaf.replace(/\.(mp4|mkv)$/i, "").toLowerCase()) {
+      return true;
+    }
+    const candSE = extractVideoEpisodeSignature(candLeaf);
+    if (primarySE) {
+      if (candSE) {
+        return candSE.season === primarySE.season && candSE.episode === primarySE.episode;
+      }
+      return false;
+    }
+    if (candSE && isEpisodicCollection) {
+      return false;
+    }
+    const candBase = normalizeVideoMatchBase(candLeaf);
+    if (primaryBase && candBase && (candBase === primaryBase || candBase.includes(primaryBase) || primaryBase.includes(candBase))) {
+      return true;
+    }
+    return !isEpisodicCollection;
+  }) : playableFiles;
+  const targetPool = matchedFiles.length > 0 ? matchedFiles : !primarySE && !isEpisodicCollection ? playableFiles : [];
+  const variants = targetPool.map((f) => {
+    const lower = f.name.toLowerCase();
+    const format = lower.endsWith(".mkv") ? "mkv" : "mp4";
+    const url = `https://archive.org/download/${encodeURIComponent(identifier)}/${f.name.split("/").map(encodeURIComponent).join("/")}`;
+    const fileExplicitLangs = parseAudioLanguagesFromText([f.name], "");
+    const hasMultiIndicator = /dual[\s._-]*audio|multi[\s._-]*audio|multi[\s._-]*lang/i.test(
+      `${f.name} ${itemMetaText || ""}`
+    );
+    const audioTracks = format === "mkv" || hasMultiIndicator || fileExplicitLangs.length === 0 ? parseAudioLanguagesFromText([f.name, itemMetaText, fallbackLang], fallbackLang) : fileExplicitLangs;
+    const heightNum = Number(f.height || 0);
+    const resLabel = heightNum >= 2160 || /2160p|4k/i.test(f.name) ? "4K" : heightNum >= 1080 || /1080p/i.test(f.name) ? "1080p" : heightNum >= 720 || /720p/i.test(f.name) ? "720p" : heightNum >= 480 || /480p/i.test(f.name) ? "480p" : "720p";
+    const langHint = fileExplicitLangs.length === 1 ? getLanguageLabel(fileExplicitLangs[0]) : format === "mkv" && audioTracks.length > 1 ? "Multi-Audio MKV" : "";
+    const qualityLabel = langHint ? `${langHint} \xB7 ${resLabel}` : format === "mkv" ? `${resLabel} MKV` : resLabel;
+    return {
+      url,
+      name: f.name,
+      format,
+      qualityLabel,
+      fileSizeBytes: Math.max(0, Number(f.size || 0) || 0),
+      durationSeconds: Math.max(0, Math.round(Number(f.length || 0) || 0)),
+      audioTracks
+    };
+  }).sort((a, b) => {
+    if (a.format !== b.format) return a.format === "mp4" ? -1 : 1;
+    return b.fileSizeBytes - a.fileSizeBytes;
+  });
+  const mkvFile = variants.find((v) => v.format === "mkv");
+  return { mkvFile, variants };
+}
 function srtToVtt(raw) {
   const cleaned = raw.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n").trim();
   if (!cleaned) return "WEBVTT\n\n";
@@ -481,7 +592,7 @@ function srtToVtt(raw) {
     }
     const timingLine = lines[startIdx];
     if (!timingLine || !timingLine.includes("-->")) continue;
-    const normalizedTiming = timingLine.replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g, "$1.$2");
+    const normalizedTiming = timingLine.replace(/(\d{1,2}):(\d{2}:\d{2})[,.](\d{3})/g, (_m, h, rest, ms) => `${h.padStart(2, "0")}:${rest}.${ms}`).replace(/(^|\s)(\d{1,2}:\d{2})[,.](\d{3})/g, (_m, prefix, mmss, ms) => `${prefix}00:${mmss}.${ms}`);
     const textLines = lines.slice(startIdx + 1);
     if (textLines.length === 0) continue;
     outBlocks.push(`${normalizedTiming}
@@ -30696,27 +30807,27 @@ async function resolveArchiveIdentifierMovie(identifier, meta) {
     if (!isSafeHttpUrl(streamUrl)) return null;
     const primaryFormat = primaryFile.name.toLowerCase().endsWith(".mkv") ? "mkv" : "mp4";
     const normLang = normalizeLanguageCode(meta.language, "en");
-    const detectedAudioTracks = parseAudioLanguagesFromText(
-      [meta.language, title, primaryFile.name, mkvCandidates[0]?.name],
-      normLang
+    const matchedVariants = matchArchiveVideoVariants(
+      files,
+      identifier,
+      normLang,
+      primaryFile.name,
+      `${meta.language || ""} ${title}`
     );
-    const alternateAssets = [];
-    if (mp4Candidates[0] && mkvCandidates[0]) {
-      const mkv = mkvCandidates[0];
-      const mkvUrl = toArchiveUrl(mkv.name);
-      const mkvSize = mkv.size ? Number.parseInt(mkv.size, 10) : 0;
-      const mkvLen = mkv.length ? Math.round(Number.parseFloat(mkv.length)) : Math.round(lengthSec);
-      if (isSafeHttpUrl(mkvUrl) && (mkvSize === 0 || mkvSize >= 15e6)) {
-        alternateAssets.push({
-          streamUrl: mkvUrl,
-          format: "mkv",
-          qualityLabel: /1080p|2160p|4k|bluray/i.test(mkv.name) ? "1080p MKV" : "Original MKV",
-          fileSizeBytes: Number.isFinite(mkvSize) ? mkvSize : 0,
-          durationSeconds: Number.isFinite(mkvLen) && mkvLen >= MIN_FEATURE_MOVIE_SECONDS ? mkvLen : Math.round(lengthSec),
-          audioTracks: detectedAudioTracks
-        });
-      }
-    }
+    const detectedAudioTracks = Array.from(
+      /* @__PURE__ */ new Set([
+        ...parseAudioLanguagesFromText([meta.language, title, primaryFile.name], normLang),
+        ...matchedVariants.variants.flatMap((v) => v.audioTracks)
+      ])
+    );
+    const alternateAssets = matchedVariants.variants.filter((v) => v.url !== streamUrl && isSafeHttpUrl(v.url) && (v.fileSizeBytes === 0 || v.fileSizeBytes >= 15e6)).map((v) => ({
+      streamUrl: v.url,
+      format: v.format,
+      qualityLabel: v.qualityLabel,
+      fileSizeBytes: v.fileSizeBytes,
+      durationSeconds: v.durationSeconds >= MIN_FEATURE_MOVIE_SECONDS ? v.durationSeconds : Math.round(lengthSec),
+      audioTracks: v.audioTracks
+    }));
     const subtitles = extractArchiveSubtitleTracks(files, identifier, normLang);
     const preferredSub = subtitles.find((s) => s.languageCode === "en") || subtitles[0] || null;
     const titleYear = extractYearFromText(title);
@@ -30844,22 +30955,27 @@ async function scrapeInternetArchiveSeries(query, limit = 5, page = 1, language,
           const nextCount = (seasonEpCounters.get(parsedSE.seasonNumber) || 0) + 1;
           const episodeNumber = parsedSE.episodeNumber ?? nextCount;
           seasonEpCounters.set(parsedSE.seasonNumber, Math.max(nextCount, episodeNumber));
-          const mp4Base = epFile.name.replace(/\.mp4$/i, "").toLowerCase();
-          const matchingMkv = mkvEps.find((m) => m.name.replace(/\.mkv$/i, "").toLowerCase() === mp4Base);
-          const epAudioTracks = parseAudioLanguagesFromText(
-            [rawLang, showTitle, epFile.name, matchingMkv?.name],
-            normLang
+          const epMatched = matchArchiveVideoVariants(
+            allFiles,
+            doc.identifier,
+            normLang,
+            epFile.name,
+            `${showTitle} ${rawLang}`
           );
-          const alternateAssets = matchingMkv ? [
-            {
-              streamUrl: `https://archive.org/download/${encodeURIComponent(doc.identifier)}/${matchingMkv.name.split("/").map(encodeURIComponent).join("/")}`,
-              format: "mkv",
-              qualityLabel: "Original MKV",
-              fileSizeBytes: matchingMkv.size ? Number.parseInt(matchingMkv.size, 10) : 0,
-              durationSeconds: Math.round(lengthSec),
-              audioTracks: epAudioTracks
-            }
-          ] : void 0;
+          const epAudioTracks = Array.from(
+            /* @__PURE__ */ new Set([
+              ...parseAudioLanguagesFromText([rawLang, showTitle, epFile.name], normLang),
+              ...epMatched.variants.flatMap((v) => v.audioTracks)
+            ])
+          );
+          const alternateAssets = epMatched.variants.filter((v) => v.url !== streamUrl).map((v) => ({
+            streamUrl: v.url,
+            format: v.format,
+            qualityLabel: v.qualityLabel,
+            fileSizeBytes: v.fileSizeBytes,
+            durationSeconds: v.durationSeconds >= MIN_SERIES_EPISODE_SECONDS ? v.durationSeconds : Math.round(lengthSec),
+            audioTracks: v.audioTracks
+          }));
           const cleanEpName = epFile.name.split("/").pop()?.replace(/\.mp4$/i, "").replace(/[_-]+/g, " ").trim();
           const epSubtitles = extractArchiveSubtitleTracks(allFiles, doc.identifier, normLang, epFile.name);
           return {
@@ -31581,29 +31697,24 @@ async function fetchArchiveFilesMetadata(identifier, fallbackLang = "en", videoF
   try {
     const res = await fetch(`https://archive.org/metadata/${encodeURIComponent(identifier)}/files`, {
       headers: { "User-Agent": "CINEMA/1.0" },
-      signal: AbortSignal.timeout(2500)
+      signal: AbortSignal.timeout(3500)
     });
     if (!res.ok) {
-      return { subtitleTracks: [] };
+      return { alternateVariants: [], subtitleTracks: [] };
     }
     const json = await res.json();
     const files = Array.isArray(json.result) ? json.result : [];
-    const mkvCandidates = files.filter((f) => typeof f.name === "string" && f.name.toLowerCase().endsWith(".mkv")).sort((a, b) => Number(b.size || 0) - Number(a.size || 0));
-    const bestMkv = mkvCandidates[0];
-    const mkvFile = bestMkv ? {
-      url: `https://archive.org/download/${encodeURIComponent(identifier)}/${bestMkv.name.split("/").map(encodeURIComponent).join("/")}`,
-      name: bestMkv.name,
-      qualityLabel: Number(bestMkv.height || 0) >= 1080 || /1080/i.test(bestMkv.name) ? "1080p" : "720p",
-      fileSizeBytes: Math.max(0, Number(bestMkv.size || 0) || 0),
-      durationSeconds: Math.max(0, Math.round(Number(bestMkv.length || 0) || 0)),
-      audioTracks: parseAudioLanguagesFromText([fallbackLang, identifier, bestMkv.name], fallbackLang)
-    } : void 0;
+    const matched = matchArchiveVideoVariants(files, identifier, fallbackLang, videoFileName, identifier);
     const subtitleTracks = extractArchiveSubtitleTracks(files, identifier, fallbackLang, videoFileName);
-    const data = { mkvFile, subtitleTracks };
+    const data = {
+      mkvFile: matched.mkvFile,
+      alternateVariants: matched.variants,
+      subtitleTracks
+    };
     archiveFilesCache.set(cacheKey, { expiresAt: Date.now() + CACHE_TTL_MS, data });
     return data;
   } catch {
-    return { subtitleTracks: [] };
+    return { alternateVariants: [], subtitleTracks: [] };
   }
 }
 var probeCache = /* @__PURE__ */ new Map();
@@ -31628,15 +31739,16 @@ async function probeRemoteStreams(url, fallbackLang = "en") {
       const tagLang = s.tags?.language || "";
       const tagTitle = s.tags?.title || "";
       const explicitLangs = parseAudioLanguagesFromText([tagLang, tagTitle], "");
-      const resolvedCode = explicitLangs[0] || (audioRaw.length === 1 || idx === 0 ? normalizeLanguageCode(fallbackLang, "en") : "en");
+      const hasTaggedLang = explicitLangs.length > 0;
+      const resolvedCode = hasTaggedLang ? explicitLangs[0] : idx === 0 ? normalizeLanguageCode(fallbackLang, "en") : "und";
       const count = (seenAudioLangCount.get(resolvedCode) || 0) + 1;
       seenAudioLangCount.set(resolvedCode, count);
-      const baseLabel = getLanguageLabel(resolvedCode);
+      const baseLabel = resolvedCode === "und" ? `Audio Track ${idx + 1}` : getLanguageLabel(resolvedCode);
       const cleanTitle = tagTitle.trim();
-      const extraHint = cleanTitle && cleanTitle.toLowerCase() !== baseLabel.toLowerCase() && cleanTitle.length <= 24 ? ` (${cleanTitle})` : count > 1 ? ` #${count}` : "";
+      const extraHint = cleanTitle && cleanTitle.toLowerCase() !== baseLabel.toLowerCase() && cleanTitle.length <= 24 ? ` (${cleanTitle})` : count > 1 && resolvedCode !== "und" ? ` #${count}` : "";
       return {
         index: Number(s.index),
-        languageCode: resolvedCode,
+        languageCode: resolvedCode === "und" ? normalizeLanguageCode(fallbackLang, "en") : resolvedCode,
         label: `${baseLabel}${extraHint}`,
         codec: s.codec_name || "aac",
         channels: Number(s.channels || 2)
@@ -32199,18 +32311,21 @@ function createCinemaApp(db) {
       contentType: z.enum(["movie", "episode"]),
       contentId: z.string().min(1),
       preferredQuality: z.string().optional(),
+      preferredAudioLanguage: z.string().optional(),
+      forceRefresh: z.boolean().optional(),
       action: z.enum(["stream", "download"]).default("stream")
     });
     const parsed = schema.safeParse(req.body);
     if (!parsed.success) {
       return res.status(400).json({ error: "Invalid playback authorization request." });
     }
-    const { contentType, contentId, preferredQuality, action } = parsed.data;
+    const { contentType, contentId, preferredQuality, preferredAudioLanguage, forceRefresh, action } = parsed.data;
     const isTestEnv = Boolean(process.env.VITEST || process.env.NODE_ENV === "test");
     const contentLang = contentType === "movie" ? db.getMovieById(contentId)?.language || "en" : (() => {
       const ep = db.getEpisodeById(contentId);
       return ep ? db.getSeriesById(ep.seriesId)?.language || "en" : "en";
     })();
+    const targetAudioLang = normalizeLanguageCode(preferredAudioLanguage || contentLang, contentLang);
     let sources = db.getSourcesForContent(contentType, contentId);
     const adaptersById = new Map(db.listAdapters().map((a) => [a.id, a]));
     let selection = selectAuthorizedSource(sources, adaptersById, action, preferredQuality);
@@ -32224,7 +32339,7 @@ function createCinemaApp(db) {
       const existingAssets = sources.flatMap((s) => s.assets);
       const hasMkvAlready = existingAssets.some((a) => a.format === "mkv");
       const existingSubs = db.getSubtitlesForContent(contentType, contentId);
-      if (!hasMkvAlready || existingSubs.length === 0) {
+      if (forceRefresh || !hasMkvAlready || existingSubs.length === 0 || existingAssets.length <= 1) {
         const archiveAsset = existingAssets.find((a) => extractArchiveIdentifierFromUrl(a.storageKeyOrUrl));
         const archiveId = archiveAsset ? extractArchiveIdentifierFromUrl(archiveAsset.storageKeyOrUrl) : null;
         if (archiveId) {
@@ -32232,21 +32347,21 @@ function createCinemaApp(db) {
           const discovered = await fetchArchiveFilesMetadata(archiveId, contentLang, videoLeaf).catch(() => null);
           if (discovered) {
             let changed = false;
-            if (discovered.mkvFile && !hasMkvAlready) {
-              const targetSource = sources[0];
-              if (targetSource) {
+            const targetSource = sources[0];
+            if (targetSource) {
+              for (const variant of discovered.alternateVariants) {
                 const added = db.addAssetToSourceIfMissing(targetSource.id, {
-                  storageKeyOrUrl: discovered.mkvFile.url,
-                  format: "mkv",
-                  qualityLabel: discovered.mkvFile.qualityLabel,
-                  fileSizeBytes: discovered.mkvFile.fileSizeBytes,
-                  durationSeconds: discovered.mkvFile.durationSeconds || archiveAsset?.durationSeconds || 0,
-                  audioTracks: discovered.mkvFile.audioTracks
+                  storageKeyOrUrl: variant.url,
+                  format: variant.format,
+                  qualityLabel: variant.qualityLabel,
+                  fileSizeBytes: variant.fileSizeBytes,
+                  durationSeconds: variant.durationSeconds || archiveAsset?.durationSeconds || 0,
+                  audioTracks: variant.audioTracks
                 });
                 if (added) changed = true;
               }
             }
-            if (discovered.subtitleTracks.length > 0 && existingSubs.length === 0) {
+            if (discovered.subtitleTracks.length > 0 && (forceRefresh || existingSubs.length === 0)) {
               db.addSubtitlesIfMissing(
                 contentType,
                 contentId,
@@ -32273,7 +32388,12 @@ function createCinemaApp(db) {
       res.status(403).json({ error: "No authorized media source available for this title." });
       return;
     }
-    const { source, asset } = selection.selected;
+    const eligibleAssets = listAuthorizedAssets(sources, adaptersById, action);
+    const preferredAssetMatch = preferredAudioLanguage ? eligibleAssets.find(
+      (item) => (action !== "stream" || item.asset.format !== "mkv") && item.asset.audioTracks.some((lang) => languageCodesMatch(lang, targetAudioLang))
+    ) : void 0;
+    const { source } = selection.selected;
+    const asset = preferredAssetMatch ? preferredAssetMatch.asset : selection.selected.asset;
     const { token, expiresAt } = signMediaAccessToken(asset.id, actorId, action, 900);
     const isLocalFixture = asset.storageKeyOrUrl.startsWith("local://fixtures/media/");
     let primaryAssetId = asset.id;
@@ -32283,7 +32403,6 @@ function createCinemaApp(db) {
     let primaryDurationSeconds = asset.durationSeconds;
     let primaryFileSizeBytes = asset.fileSizeBytes;
     let primaryAudioTracks = [...asset.audioTracks];
-    const eligibleAssets = listAuthorizedAssets(sources, adaptersById, action);
     const availableStreams = eligibleAssets.map((item) => {
       const signed = signMediaAccessToken(item.asset.id, actorId, action, 900);
       const localFix = item.asset.storageKeyOrUrl.startsWith("local://fixtures/media/");
@@ -32319,7 +32438,7 @@ function createCinemaApp(db) {
       if (probeTarget) {
         const probe = await Promise.race([
           probeRemoteStreams(probeTarget.storageKeyOrUrl, contentLang).catch(() => null),
-          new Promise((resolve) => setTimeout(() => resolve(null), 2500))
+          new Promise((resolve) => setTimeout(() => resolve(null), 3500))
         ]);
         if (probe && probe.audioStreams.length > 0) {
           const detectedLangs = Array.from(new Set(probe.audioStreams.map((s) => s.languageCode)));
@@ -32345,9 +32464,9 @@ function createCinemaApp(db) {
               audioStreamIndex: streamInfo.index
             }));
             availableStreams.unshift(...remuxVariants);
-            const preferredAudioStream = remuxVariants.find((v) => languageCodesMatch(v.audioTracks[0], contentLang)) || (probeTarget.format === "mkv" ? remuxVariants[0] : void 0);
+            const preferredAudioStream = remuxVariants.find((v) => languageCodesMatch(v.audioTracks[0], targetAudioLang)) || (probeTarget.format === "mkv" ? remuxVariants[0] : void 0);
             if (preferredAudioStream) {
-              const streamMatchesPreferred = probeTarget.format === "mkv" || probe.audioStreams.length > 1 || !languageCodesMatch(probe.audioStreams[0]?.languageCode, contentLang);
+              const streamMatchesPreferred = probeTarget.format === "mkv" || probe.audioStreams.length > 1 || !languageCodesMatch(probe.audioStreams[0]?.languageCode, targetAudioLang);
               if (streamMatchesPreferred) {
                 primaryAssetId = probeTarget.id;
                 primaryStreamUrl = preferredAudioStream.streamUrl;

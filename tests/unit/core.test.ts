@@ -14,9 +14,11 @@ import { listAuthorizedAssets, selectAuthorizedSource } from '../../services/ing
 import {
   isEnglishOrHindiCompatible,
   languageCodesMatch,
+  matchArchiveVideoVariants,
   normalizeLanguageCode,
   parseAudioLanguagesFromText,
   prioritizeEnglishAndHindiSubtitles,
+  srtToVtt,
   toIso639_2,
 } from '../../services/metadata/src/language-utils.ts';
 import {
@@ -945,5 +947,105 @@ describe('Deterministic Recommendations, SQLite Migrations & Semver Updater Help
       watch: undefined,
       recCode: undefined,
     });
+  });
+
+  it('normalizes 1-digit hour and MM:SS SRT cues, matches episode-scoped Archive variants, and enriches standalone dubbed streams', async () => {
+    const shortSrt = [
+      '1',
+      '0:01:02,500 --> 0:01:05,750',
+      'One-digit hour line',
+      '',
+      '2',
+      '02:10,250 --> 02:13,500',
+      'Minute-second line',
+    ].join('\n');
+    const vtt = srtToVtt(shortSrt);
+    expect(vtt).toContain('00:01:02.500 --> 00:01:05.750');
+    expect(vtt).toContain('00:02:10.250 --> 00:02:13.500');
+    expect(parseVttCues(vtt)).toHaveLength(2);
+
+    // Prevent Episode 8 from attaching Episode 34 MKV while preserving dubbed variants for the same movie
+    const epMatched = matchArchiveVideoVariants(
+      [
+        { name: 'Sonic Boom 08.mp4', size: '180000000', length: '660', height: '720' },
+        { name: 'Sonic Boom 08.mkv', size: '350000000', length: '660', height: '1080' },
+        { name: 'Sonic Boom 34.mkv', size: '360000000', length: '660', height: '1080' },
+      ],
+      'sonic_boom_pack',
+      'en',
+      'Sonic Boom 08.mp4',
+      'Sonic Boom Dual Audio Hindi English',
+    );
+    expect(epMatched.variants.map((v) => v.name)).toEqual(['Sonic Boom 08.mp4', 'Sonic Boom 08.mkv']);
+
+    const dubbedMovie = matchArchiveVideoVariants(
+      [
+        { name: 'Feature_English_720p.mp4', size: '700000000', length: '5400', height: '720' },
+        { name: 'Feature_Hindi_Dubbed_1080p.mp4', size: '950000000', length: '5400', height: '1080' },
+      ],
+      'dubbed_feature_pack',
+      'en',
+      'Feature_English_720p.mp4',
+      'Feature Film Hindi Dubbed and English',
+    );
+    expect(dubbedMovie.variants).toHaveLength(2);
+    expect(dubbedMovie.variants.find((v) => v.name.includes('Hindi'))?.audioTracks).toEqual(['hi']);
+    expect(dubbedMovie.variants.find((v) => v.name.includes('English'))?.audioTracks).toEqual(['en']);
+
+    const prevFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('archive.org/advancedsearch.php') && url.includes('feature_films')) {
+        return new Response(
+          JSON.stringify({
+            response: {
+              docs: [
+                {
+                  identifier: 'dubbed_unit_film_2025',
+                  title: 'Crimson Harbor (2025)',
+                  year: 2025,
+                  description: 'Available in English and Hindi Dubbed editions.',
+                  language: 'en',
+                },
+              ],
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('archive.org/metadata/dubbed_unit_film_2025/files')) {
+        return new Response(
+          JSON.stringify({
+            result: [
+              { name: 'Crimson_Harbor_English_720p.mp4', size: '700000000', length: '5400', height: '720' },
+              { name: 'Crimson_Harbor_Hindi_Dubbed_1080p.mp4', size: '920000000', length: '5400', height: '1080' },
+              { name: 'Crimson_Harbor_Hindi.srt', size: '45000' },
+              { name: 'Crimson_Harbor_English.vtt', size: '42000' },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(JSON.stringify({}), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }) as typeof fetch;
+
+    try {
+      await scrapeStandaloneCatalog(undefined, 1, undefined, undefined, { forceLive: true });
+      const hiAuth = await authorizeStandalonePlaybackAsync('movie', 'ia-movie:dubbed_unit_film_2025', {
+        preferredAudioLanguage: 'hi',
+        forceRefresh: true,
+      });
+      expect(hiAuth?.streamUrl).toContain('Crimson_Harbor_Hindi_Dubbed_1080p.mp4');
+      expect(hiAuth?.audioTracks).toEqual(['hi']);
+      expect(hiAuth?.availableStreams?.length).toBeGreaterThanOrEqual(2);
+      expect(hiAuth?.subtitles.some((s) => s.languageCode === 'hi')).toBe(true);
+
+      const enAuth = await authorizeStandalonePlaybackAsync('movie', 'ia-movie:dubbed_unit_film_2025', {
+        preferredAudioLanguage: 'en',
+      });
+      expect(enAuth?.streamUrl).toContain('Crimson_Harbor_English_720p.mp4');
+    } finally {
+      globalThis.fetch = prevFetch;
+    }
   });
 });

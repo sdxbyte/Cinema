@@ -511,11 +511,18 @@ export const cinemaApi = {
     contentType: 'movie' | 'episode';
     contentId: string;
     preferredQuality?: string;
+    preferredAudioLanguage?: string;
+    forceRefresh?: boolean;
     action: 'stream' | 'download';
   }) => {
-    const standalone = await authorizeStandalonePlaybackAsync(body.contentType, body.contentId);
-    if (standalone && isNativeApp() && !getApiBaseUrl()) {
-      return standalone;
+    if (isNativeApp() && !getApiBaseUrl()) {
+      const standalone = await authorizeStandalonePlaybackAsync(body.contentType, body.contentId, {
+        preferredAudioLanguage: body.preferredAudioLanguage,
+        forceRefresh: body.forceRefresh,
+      });
+      if (standalone) {
+        return standalone;
+      }
     }
     const payload = await apiFetch<AuthorizedPlaybackPayload>('/api/playback/authorize', {
       method: 'POST',

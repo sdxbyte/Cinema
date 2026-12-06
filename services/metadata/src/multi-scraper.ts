@@ -12,6 +12,7 @@ import {
   extractYearFromText,
   getArchiveYearBounds,
   isEnglishOrHindiCompatible,
+  matchArchiveVideoVariants,
   MIN_FEATURE_MOVIE_SECONDS,
   MIN_SERIES_EPISODE_SECONDS,
   MIN_SERIES_EPISODES,
@@ -247,27 +248,29 @@ async function resolveArchiveIdentifierMovie(
     const primaryFormat: MediaFormat = primaryFile.name.toLowerCase().endsWith('.mkv') ? 'mkv' : 'mp4';
 
     const normLang = normalizeLanguageCode(meta.language, 'en');
-    const detectedAudioTracks = parseAudioLanguagesFromText(
-      [meta.language, title, primaryFile.name, mkvCandidates[0]?.name],
+    const matchedVariants = matchArchiveVideoVariants(
+      files,
+      identifier,
       normLang,
+      primaryFile.name,
+      `${meta.language || ''} ${title}`,
     );
-    const alternateAssets: NonNullable<ScrapedMovieCandidate['alternateAssets']> = [];
-    if (mp4Candidates[0] && mkvCandidates[0]) {
-      const mkv = mkvCandidates[0];
-      const mkvUrl = toArchiveUrl(mkv.name);
-      const mkvSize = mkv.size ? Number.parseInt(mkv.size, 10) : 0;
-      const mkvLen = mkv.length ? Math.round(Number.parseFloat(mkv.length)) : Math.round(lengthSec);
-      if (isSafeHttpUrl(mkvUrl) && (mkvSize === 0 || mkvSize >= 15_000_000)) {
-        alternateAssets.push({
-          streamUrl: mkvUrl,
-          format: 'mkv',
-          qualityLabel: /1080p|2160p|4k|bluray/i.test(mkv.name) ? '1080p MKV' : 'Original MKV',
-          fileSizeBytes: Number.isFinite(mkvSize) ? mkvSize : 0,
-          durationSeconds: Number.isFinite(mkvLen) && mkvLen >= MIN_FEATURE_MOVIE_SECONDS ? mkvLen : Math.round(lengthSec),
-          audioTracks: detectedAudioTracks,
-        });
-      }
-    }
+    const detectedAudioTracks = Array.from(
+      new Set([
+        ...parseAudioLanguagesFromText([meta.language, title, primaryFile.name], normLang),
+        ...matchedVariants.variants.flatMap((v) => v.audioTracks),
+      ]),
+    );
+    const alternateAssets: NonNullable<ScrapedMovieCandidate['alternateAssets']> = matchedVariants.variants
+      .filter((v) => v.url !== streamUrl && isSafeHttpUrl(v.url) && (v.fileSizeBytes === 0 || v.fileSizeBytes >= 15_000_000))
+      .map((v) => ({
+        streamUrl: v.url,
+        format: v.format,
+        qualityLabel: v.qualityLabel,
+        fileSizeBytes: v.fileSizeBytes,
+        durationSeconds: v.durationSeconds >= MIN_FEATURE_MOVIE_SECONDS ? v.durationSeconds : Math.round(lengthSec),
+        audioTracks: v.audioTracks,
+      }));
 
     const subtitles = extractArchiveSubtitleTracks(files, identifier, normLang);
     const preferredSub = subtitles.find((s) => s.languageCode === 'en') || subtitles[0] || null;
@@ -497,27 +500,29 @@ async function scrapeInternetArchiveSeries(
             const episodeNumber = parsedSE.episodeNumber ?? nextCount;
             seasonEpCounters.set(parsedSE.seasonNumber, Math.max(nextCount, episodeNumber));
 
-            const mp4Base = epFile.name.replace(/\.mp4$/i, '').toLowerCase();
-            const matchingMkv = mkvEps.find((m) => m.name.replace(/\.mkv$/i, '').toLowerCase() === mp4Base);
-            const epAudioTracks = parseAudioLanguagesFromText(
-              [rawLang, showTitle, epFile.name, matchingMkv?.name],
+            const epMatched = matchArchiveVideoVariants(
+              allFiles,
+              doc.identifier,
               normLang,
+              epFile.name,
+              `${showTitle} ${rawLang}`,
             );
-            const alternateAssets = matchingMkv
-              ? [
-                  {
-                    streamUrl: `https://archive.org/download/${encodeURIComponent(doc.identifier)}/${matchingMkv.name
-                      .split('/')
-                      .map(encodeURIComponent)
-                      .join('/')}`,
-                    format: 'mkv' as const,
-                    qualityLabel: 'Original MKV',
-                    fileSizeBytes: matchingMkv.size ? Number.parseInt(matchingMkv.size, 10) : 0,
-                    durationSeconds: Math.round(lengthSec),
-                    audioTracks: epAudioTracks,
-                  },
-                ]
-              : undefined;
+            const epAudioTracks = Array.from(
+              new Set([
+                ...parseAudioLanguagesFromText([rawLang, showTitle, epFile.name], normLang),
+                ...epMatched.variants.flatMap((v) => v.audioTracks),
+              ]),
+            );
+            const alternateAssets = epMatched.variants
+              .filter((v) => v.url !== streamUrl)
+              .map((v) => ({
+                streamUrl: v.url,
+                format: v.format,
+                qualityLabel: v.qualityLabel,
+                fileSizeBytes: v.fileSizeBytes,
+                durationSeconds: v.durationSeconds >= MIN_SERIES_EPISODE_SECONDS ? v.durationSeconds : Math.round(lengthSec),
+                audioTracks: v.audioTracks,
+              }));
 
             const cleanEpName = epFile.name
               .split('/')

@@ -3,9 +3,11 @@ import { promisify } from 'node:util';
 import {
   extractArchiveSubtitleTracks,
   getLanguageLabel,
+  matchArchiveVideoVariants,
   normalizeLanguageCode,
   parseAudioLanguagesFromText,
   type ExtractedSubtitleTrack,
+  type MatchedArchiveVideoVariant,
 } from '../services/metadata/src/language-utils.ts';
 
 const execFileAsync = promisify(execFile);
@@ -34,14 +36,8 @@ export interface RemoteStreamProbeResult {
 }
 
 export interface ArchiveDiscoveredFiles {
-  mkvFile?: {
-    url: string;
-    name: string;
-    qualityLabel: string;
-    fileSizeBytes: number;
-    durationSeconds: number;
-    audioTracks: string[];
-  };
+  mkvFile?: MatchedArchiveVideoVariant;
+  alternateVariants: MatchedArchiveVideoVariant[];
   subtitleTracks: ExtractedSubtitleTrack[];
 }
 
@@ -105,41 +101,27 @@ export async function fetchArchiveFilesMetadata(
   try {
     const res = await fetch(`https://archive.org/metadata/${encodeURIComponent(identifier)}/files`, {
       headers: { 'User-Agent': 'CINEMA/1.0' },
-      signal: AbortSignal.timeout(2500),
+      signal: AbortSignal.timeout(3500),
     });
     if (!res.ok) {
-      return { subtitleTracks: [] };
+      return { alternateVariants: [], subtitleTracks: [] };
     }
     const json = (await res.json()) as {
       result?: Array<{ name: string; format?: string; size?: string | number; length?: string | number; height?: string | number }>;
     };
     const files = Array.isArray(json.result) ? json.result : [];
 
-    const mkvCandidates = files
-      .filter((f) => typeof f.name === 'string' && f.name.toLowerCase().endsWith('.mkv'))
-      .sort((a, b) => Number(b.size || 0) - Number(a.size || 0));
-
-    const bestMkv = mkvCandidates[0];
-    const mkvFile = bestMkv
-      ? {
-          url: `https://archive.org/download/${encodeURIComponent(identifier)}/${bestMkv.name
-            .split('/')
-            .map(encodeURIComponent)
-            .join('/')}`,
-          name: bestMkv.name,
-          qualityLabel: Number(bestMkv.height || 0) >= 1080 || /1080/i.test(bestMkv.name) ? '1080p' : '720p',
-          fileSizeBytes: Math.max(0, Number(bestMkv.size || 0) || 0),
-          durationSeconds: Math.max(0, Math.round(Number(bestMkv.length || 0) || 0)),
-          audioTracks: parseAudioLanguagesFromText([fallbackLang, identifier, bestMkv.name], fallbackLang),
-        }
-      : undefined;
-
+    const matched = matchArchiveVideoVariants(files, identifier, fallbackLang, videoFileName, identifier);
     const subtitleTracks = extractArchiveSubtitleTracks(files, identifier, fallbackLang, videoFileName);
-    const data: ArchiveDiscoveredFiles = { mkvFile, subtitleTracks };
+    const data: ArchiveDiscoveredFiles = {
+      mkvFile: matched.mkvFile,
+      alternateVariants: matched.variants,
+      subtitleTracks,
+    };
     archiveFilesCache.set(cacheKey, { expiresAt: Date.now() + CACHE_TTL_MS, data });
     return data;
   } catch {
-    return { subtitleTracks: [] };
+    return { alternateVariants: [], subtitleTracks: [] };
   }
 }
 
@@ -176,24 +158,30 @@ export async function probeRemoteStreams(url: string, fallbackLang = 'en'): Prom
       const tagLang = s.tags?.language || '';
       const tagTitle = s.tags?.title || '';
       const explicitLangs = parseAudioLanguagesFromText([tagLang, tagTitle], '');
-      const resolvedCode =
-        explicitLangs[0] ||
-        (audioRaw.length === 1 || idx === 0 ? normalizeLanguageCode(fallbackLang, 'en') : 'en');
+      const hasTaggedLang = explicitLangs.length > 0;
+      const resolvedCode = hasTaggedLang
+        ? explicitLangs[0]
+        : idx === 0
+          ? normalizeLanguageCode(fallbackLang, 'en')
+          : 'und';
       const count = (seenAudioLangCount.get(resolvedCode) || 0) + 1;
       seenAudioLangCount.set(resolvedCode, count);
 
-      const baseLabel = getLanguageLabel(resolvedCode);
+      const baseLabel =
+        resolvedCode === 'und'
+          ? `Audio Track ${idx + 1}`
+          : getLanguageLabel(resolvedCode);
       const cleanTitle = tagTitle.trim();
       const extraHint =
         cleanTitle && cleanTitle.toLowerCase() !== baseLabel.toLowerCase() && cleanTitle.length <= 24
           ? ` (${cleanTitle})`
-          : count > 1
+          : count > 1 && resolvedCode !== 'und'
             ? ` #${count}`
             : '';
 
       return {
         index: Number(s.index),
-        languageCode: resolvedCode,
+        languageCode: resolvedCode === 'und' ? normalizeLanguageCode(fallbackLang, 'en') : resolvedCode,
         label: `${baseLabel}${extraHint}`,
         codec: s.codec_name || 'aac',
         channels: Number(s.channels || 2),

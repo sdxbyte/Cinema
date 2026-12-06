@@ -864,6 +864,7 @@ export default function App() {
         contentType,
         contentId,
         preferredQuality: preferences.preferredQuality,
+        preferredAudioLanguage: preferences.audioLanguage,
         action: 'stream',
       });
 

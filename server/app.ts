@@ -594,6 +594,8 @@ export function createCinemaApp(db: CinemaDatabase) {
       contentType: z.enum(['movie', 'episode']),
       contentId: z.string().min(1),
       preferredQuality: z.string().optional(),
+      preferredAudioLanguage: z.string().optional(),
+      forceRefresh: z.boolean().optional(),
       action: z.enum(['stream', 'download']).default('stream'),
     });
     const parsed = schema.safeParse(req.body);
@@ -601,7 +603,7 @@ export function createCinemaApp(db: CinemaDatabase) {
       return res.status(400).json({ error: 'Invalid playback authorization request.' });
     }
 
-    const { contentType, contentId, preferredQuality, action } = parsed.data;
+    const { contentType, contentId, preferredQuality, preferredAudioLanguage, forceRefresh, action } = parsed.data;
     const isTestEnv = Boolean(process.env.VITEST || process.env.NODE_ENV === 'test');
     const contentLang =
       contentType === 'movie'
@@ -610,6 +612,7 @@ export function createCinemaApp(db: CinemaDatabase) {
             const ep = db.getEpisodeById(contentId);
             return ep ? db.getSeriesById(ep.seriesId)?.language || 'en' : 'en';
           })();
+    const targetAudioLang = normalizeLanguageCode(preferredAudioLanguage || contentLang, contentLang);
 
     let sources = db.getSourcesForContent(contentType, contentId);
     const adaptersById = new Map(db.listAdapters().map((a) => [a.id, a]));
@@ -622,12 +625,12 @@ export function createCinemaApp(db: CinemaDatabase) {
       });
     }
 
-    // Best-effort discovery of companion Archive.org .mkv (dual audio) & subtitle files if missing
+    // Best-effort discovery of companion Archive.org .mkv (multi-audio), dubbed MP4 variants & subtitle files
     if (!isTestEnv) {
       const existingAssets = sources.flatMap((s) => s.assets);
       const hasMkvAlready = existingAssets.some((a) => a.format === 'mkv');
       const existingSubs = db.getSubtitlesForContent(contentType, contentId);
-      if (!hasMkvAlready || existingSubs.length === 0) {
+      if (forceRefresh || !hasMkvAlready || existingSubs.length === 0 || existingAssets.length <= 1) {
         const archiveAsset = existingAssets.find((a) => extractArchiveIdentifierFromUrl(a.storageKeyOrUrl));
         const archiveId = archiveAsset ? extractArchiveIdentifierFromUrl(archiveAsset.storageKeyOrUrl) : null;
         if (archiveId) {
@@ -635,21 +638,21 @@ export function createCinemaApp(db: CinemaDatabase) {
           const discovered = await fetchArchiveFilesMetadata(archiveId, contentLang, videoLeaf).catch(() => null);
           if (discovered) {
             let changed = false;
-            if (discovered.mkvFile && !hasMkvAlready) {
-              const targetSource = sources[0];
-              if (targetSource) {
+            const targetSource = sources[0];
+            if (targetSource) {
+              for (const variant of discovered.alternateVariants) {
                 const added = db.addAssetToSourceIfMissing(targetSource.id, {
-                  storageKeyOrUrl: discovered.mkvFile.url,
-                  format: 'mkv',
-                  qualityLabel: discovered.mkvFile.qualityLabel,
-                  fileSizeBytes: discovered.mkvFile.fileSizeBytes,
-                  durationSeconds: discovered.mkvFile.durationSeconds || archiveAsset?.durationSeconds || 0,
-                  audioTracks: discovered.mkvFile.audioTracks,
+                  storageKeyOrUrl: variant.url,
+                  format: variant.format,
+                  qualityLabel: variant.qualityLabel,
+                  fileSizeBytes: variant.fileSizeBytes,
+                  durationSeconds: variant.durationSeconds || archiveAsset?.durationSeconds || 0,
+                  audioTracks: variant.audioTracks,
                 });
                 if (added) changed = true;
               }
             }
-            if (discovered.subtitleTracks.length > 0 && existingSubs.length === 0) {
+            if (discovered.subtitleTracks.length > 0 && (forceRefresh || existingSubs.length === 0)) {
               db.addSubtitlesIfMissing(
                 contentType,
                 contentId,
@@ -678,7 +681,18 @@ export function createCinemaApp(db: CinemaDatabase) {
       return;
     }
 
-    const { source, asset } = selection.selected;
+    const eligibleAssets = listAuthorizedAssets(sources, adaptersById, action);
+    const preferredAssetMatch =
+      preferredAudioLanguage
+        ? eligibleAssets.find(
+            (item) =>
+              (action !== 'stream' || item.asset.format !== 'mkv') &&
+              item.asset.audioTracks.some((lang) => languageCodesMatch(lang, targetAudioLang)),
+          )
+        : undefined;
+
+    const { source } = selection.selected;
+    const asset = preferredAssetMatch ? preferredAssetMatch.asset : selection.selected.asset;
     const { token, expiresAt } = signMediaAccessToken(asset.id, actorId, action, 900);
     const isLocalFixture = asset.storageKeyOrUrl.startsWith('local://fixtures/media/');
     let primaryAssetId = asset.id;
@@ -691,7 +705,6 @@ export function createCinemaApp(db: CinemaDatabase) {
     let primaryFileSizeBytes = asset.fileSizeBytes;
     let primaryAudioTracks = [...asset.audioTracks];
 
-    const eligibleAssets = listAuthorizedAssets(sources, adaptersById, action);
     const availableStreams: NonNullable<AuthorizedPlaybackPayload['availableStreams']> = eligibleAssets.map((item) => {
       const signed = signMediaAccessToken(item.asset.id, actorId, action, 900);
       const localFix = item.asset.storageKeyOrUrl.startsWith('local://fixtures/media/');
@@ -732,7 +745,7 @@ export function createCinemaApp(db: CinemaDatabase) {
           : `/api/subtitles/proxy?url=${encodeURIComponent(sub.urlOrKey)}`,
       }));
 
-    // Real ffprobe/ffmpeg inspection for dual-audio MKV/MP4 stream accuracy (with 2500ms timeout guard)
+    // Real ffprobe/ffmpeg inspection for dual-audio MKV/MP4 stream accuracy (with 3500ms timeout guard)
     if (!isTestEnv && hasFfmpegBinaries()) {
       const mkvAsset = eligibleAssets.find(
         (x) => x.asset.format === 'mkv' && isAllowedRemoteMediaHost(x.asset.storageKeyOrUrl),
@@ -744,7 +757,7 @@ export function createCinemaApp(db: CinemaDatabase) {
       if (probeTarget) {
         const probe = await Promise.race([
           probeRemoteStreams(probeTarget.storageKeyOrUrl, contentLang).catch(() => null),
-          new Promise<null>((resolve) => setTimeout(() => resolve(null), 2500)),
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), 3500)),
         ]);
         if (probe && probe.audioStreams.length > 0) {
           const detectedLangs = Array.from(new Set(probe.audioStreams.map((s) => s.languageCode)));
@@ -778,14 +791,14 @@ export function createCinemaApp(db: CinemaDatabase) {
             availableStreams.unshift(...remuxVariants);
 
             const preferredAudioStream =
-              remuxVariants.find((v) => languageCodesMatch(v.audioTracks[0], contentLang)) ||
+              remuxVariants.find((v) => languageCodesMatch(v.audioTracks[0], targetAudioLang)) ||
               (probeTarget.format === 'mkv' ? remuxVariants[0] : undefined);
 
             if (preferredAudioStream) {
               const streamMatchesPreferred =
                 probeTarget.format === 'mkv' ||
                 probe.audioStreams.length > 1 ||
-                !languageCodesMatch(probe.audioStreams[0]?.languageCode, contentLang);
+                !languageCodesMatch(probe.audioStreams[0]?.languageCode, targetAudioLang);
 
               if (streamMatchesPreferred) {
                 primaryAssetId = probeTarget.id;

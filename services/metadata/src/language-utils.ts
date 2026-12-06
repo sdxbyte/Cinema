@@ -323,8 +323,10 @@ export function parseAudioLanguagesFromText(
         if (LANGUAGE_ALIASES[seg.toLowerCase()]) add(LANGUAGE_ALIASES[seg.toLowerCase()]);
       }
     }
+    // Treat filename underscores/dots/hyphens as word separators so _Hindi_ or .eng. match \b boundaries
+    const spaced = raw.replace(/[_.+-]+/g, ' ');
     for (const [rx, code] of MULTI_LANG_KEYWORDS) {
-      if (rx.test(raw)) add(code);
+      if (rx.test(spaced)) add(code);
     }
   }
 
@@ -481,6 +483,177 @@ export function extractArchiveSubtitleTracks(
   return prioritizeEnglishAndHindiSubtitles(Array.from(byLang.values()));
 }
 
+export interface MatchedArchiveVideoVariant {
+  url: string;
+  name: string;
+  format: 'mp4' | 'mkv';
+  qualityLabel: string;
+  fileSizeBytes: number;
+  durationSeconds: number;
+  audioTracks: string[];
+}
+
+export interface MatchedArchiveVideoResult {
+  mkvFile?: MatchedArchiveVideoVariant;
+  variants: MatchedArchiveVideoVariant[];
+}
+
+function extractVideoEpisodeSignature(fileName: string): { season: number; episode: number } | null {
+  const leaf = (fileName.split('/').pop() || fileName).replace(/\.(mp4|mkv|webm|srt|vtt)$/i, '');
+  const sxe = /(?:^|[^a-zA-Z0-9])S(\d{1,2})\s*[Ex_-]?(\d{1,3})(?=$|[^a-zA-Z0-9])/i.exec(leaf);
+  if (sxe) {
+    return {
+      season: Math.max(1, Number.parseInt(sxe[1], 10)),
+      episode: Number.parseInt(sxe[2], 10),
+    };
+  }
+  const epOnly = /(?:^|[^a-zA-Z0-9])(?:Ep(?:isode)?|Part|Chapter|E)\s*0*(\d{1,3})(?=$|[^a-zA-Z0-9])/i.exec(leaf);
+  if (epOnly) {
+    return { season: 1, episode: Number.parseInt(epOnly[1], 10) };
+  }
+  const trailingNum = /(?:^|[\s._-])0*(\d{1,3})(?=$|[\s._\-\[\]()]+(?:1080p|720p|480p|2160p|dual|multi|hindi|english|eng|hin|dub|dubbed|x264|x265|hevc|aac|bluray|\(|\[|$))/i.exec(
+    leaf,
+  );
+  if (trailingNum) {
+    const num = Number.parseInt(trailingNum[1], 10);
+    if (num >= 1 && num <= 299 && num !== 264 && num !== 265) {
+      return { season: 1, episode: num };
+    }
+  }
+  return null;
+}
+
+function normalizeVideoMatchBase(name: string): string {
+  const leaf = name.split('/').pop() || name;
+  return leaf
+    .replace(/\.(mp4|webm|mkv)$/i, '')
+    .replace(
+      /\b(?:1080p|720p|480p|360p|2160p|4k|bluray|blu-ray|bdrip|web-dl|webdl|webrip|hdrip|dvdrip|x264|x265|h264|h265|hevc|aac|ac3|eac3|dts|dual[\s._-]*audio|multi[\s._-]*audio|dubbed|dub|hindi|english|spanish|french|german|japanese|korean|tamil|telugu|eng|hin|spa|fre|fra|ger|deu|jpn|kor)\b/gi,
+      ' ',
+    )
+    .replace(/[^a-z0-9]+/gi, '')
+    .toLowerCase();
+}
+
+export function matchArchiveVideoVariants(
+  files: Array<{ name: string; format?: string; size?: string | number; length?: string | number; height?: string | number }>,
+  identifier: string,
+  fallbackLang = 'en',
+  primaryVideoFileName?: string,
+  itemMetaText?: string,
+): MatchedArchiveVideoResult {
+  const playableFiles = files.filter((f) => {
+    if (typeof f.name !== 'string') return false;
+    const lower = f.name.toLowerCase();
+    if (!lower.endsWith('.mp4') && !lower.endsWith('.mkv')) return false;
+    if (lower.includes('.ia.mp4')) return false;
+    if (/trailer|teaser|sample|preview|promo/i.test(lower)) return false;
+    const size = Number(f.size || 0);
+    if (size > 0 && size < 5_000_000) return false;
+    return true;
+  });
+
+  if (playableFiles.length === 0) {
+    return { variants: [] };
+  }
+
+  const decodedPrimaryLeaf = primaryVideoFileName
+    ? (() => {
+        const rawLeaf = primaryVideoFileName.split('/').pop()?.split('?')[0] || primaryVideoFileName;
+        try {
+          return decodeURIComponent(rawLeaf);
+        } catch {
+          return rawLeaf;
+        }
+      })()
+    : '';
+  const primarySE = decodedPrimaryLeaf ? extractVideoEpisodeSignature(decodedPrimaryLeaf) : null;
+  const primaryBase = decodedPrimaryLeaf ? normalizeVideoMatchBase(decodedPrimaryLeaf) : '';
+
+  const mkvTotalCount = playableFiles.filter((f) => f.name.toLowerCase().endsWith('.mkv')).length;
+  const mp4TotalCount = playableFiles.filter((f) => f.name.toLowerCase().endsWith('.mp4')).length;
+  const isEpisodicCollection = Boolean(primarySE) || mkvTotalCount > 3 || mp4TotalCount > 3;
+
+  const matchedFiles = decodedPrimaryLeaf
+    ? playableFiles.filter((f) => {
+        const candLeaf = f.name.split('/').pop() || f.name;
+        if (candLeaf.toLowerCase() === decodedPrimaryLeaf.toLowerCase()) return true;
+        if (candLeaf.replace(/\.(mp4|mkv)$/i, '').toLowerCase() === decodedPrimaryLeaf.replace(/\.(mp4|mkv)$/i, '').toLowerCase()) {
+          return true;
+        }
+        const candSE = extractVideoEpisodeSignature(candLeaf);
+        if (primarySE) {
+          if (candSE) {
+            return candSE.season === primarySE.season && candSE.episode === primarySE.episode;
+          }
+          return false;
+        }
+        if (candSE && isEpisodicCollection) {
+          return false;
+        }
+        const candBase = normalizeVideoMatchBase(candLeaf);
+        if (primaryBase && candBase && (candBase === primaryBase || candBase.includes(primaryBase) || primaryBase.includes(candBase))) {
+          return true;
+        }
+        return !isEpisodicCollection;
+      })
+    : playableFiles;
+
+  const targetPool = matchedFiles.length > 0 ? matchedFiles : !primarySE && !isEpisodicCollection ? playableFiles : [];
+
+  const variants: MatchedArchiveVideoVariant[] = targetPool
+    .map((f) => {
+      const lower = f.name.toLowerCase();
+      const format: 'mp4' | 'mkv' = lower.endsWith('.mkv') ? 'mkv' : 'mp4';
+      const url = `https://archive.org/download/${encodeURIComponent(identifier)}/${f.name
+        .split('/')
+        .map(encodeURIComponent)
+        .join('/')}`;
+      const fileExplicitLangs = parseAudioLanguagesFromText([f.name], '');
+      const hasMultiIndicator = /dual[\s._-]*audio|multi[\s._-]*audio|multi[\s._-]*lang/i.test(
+        `${f.name} ${itemMetaText || ''}`,
+      );
+      const audioTracks =
+        format === 'mkv' || hasMultiIndicator || fileExplicitLangs.length === 0
+          ? parseAudioLanguagesFromText([f.name, itemMetaText, fallbackLang], fallbackLang)
+          : fileExplicitLangs;
+      const heightNum = Number(f.height || 0);
+      const resLabel =
+        heightNum >= 2160 || /2160p|4k/i.test(f.name)
+          ? '4K'
+          : heightNum >= 1080 || /1080p/i.test(f.name)
+            ? '1080p'
+            : heightNum >= 720 || /720p/i.test(f.name)
+              ? '720p'
+              : heightNum >= 480 || /480p/i.test(f.name)
+                ? '480p'
+                : '720p';
+      const langHint =
+        fileExplicitLangs.length === 1
+          ? getLanguageLabel(fileExplicitLangs[0])
+          : format === 'mkv' && audioTracks.length > 1
+            ? 'Multi-Audio MKV'
+            : '';
+      const qualityLabel = langHint ? `${langHint} · ${resLabel}` : format === 'mkv' ? `${resLabel} MKV` : resLabel;
+      return {
+        url,
+        name: f.name,
+        format,
+        qualityLabel,
+        fileSizeBytes: Math.max(0, Number(f.size || 0) || 0),
+        durationSeconds: Math.max(0, Math.round(Number(f.length || 0) || 0)),
+        audioTracks,
+      };
+    })
+    .sort((a, b) => {
+      if (a.format !== b.format) return a.format === 'mp4' ? -1 : 1;
+      return b.fileSizeBytes - a.fileSizeBytes;
+    });
+
+  const mkvFile = variants.find((v) => v.format === 'mkv');
+  return { mkvFile, variants };
+}
+
 export function srtToVtt(raw: string): string {
   const cleaned = raw.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').trim();
   if (!cleaned) return 'WEBVTT\n\n';
@@ -502,7 +675,9 @@ export function srtToVtt(raw: string): string {
     const timingLine = lines[startIdx];
     if (!timingLine || !timingLine.includes('-->')) continue;
 
-    const normalizedTiming = timingLine.replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g, '$1.$2');
+    const normalizedTiming = timingLine
+      .replace(/(\d{1,2}):(\d{2}:\d{2})[,.](\d{3})/g, (_m, h: string, rest: string, ms: string) => `${h.padStart(2, '0')}:${rest}.${ms}`)
+      .replace(/(^|\s)(\d{1,2}:\d{2})[,.](\d{3})/g, (_m, prefix: string, mmss: string, ms: string) => `${prefix}00:${mmss}.${ms}`);
     const textLines = lines.slice(startIdx + 1);
     if (textLines.length === 0) continue;
     outBlocks.push(`${normalizedTiming}\n${textLines.join('\n')}`);

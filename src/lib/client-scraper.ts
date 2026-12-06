@@ -6,12 +6,15 @@ import {
   extractYearFromText,
   getArchiveYearBounds,
   isEnglishOrHindiCompatible,
+  languageCodesMatch,
+  matchArchiveVideoVariants,
   matchesYearRange,
   MIN_FEATURE_MOVIE_SECONDS,
   MIN_SERIES_EPISODE_SECONDS,
   MIN_SERIES_EPISODES,
   normalizeLanguageCode,
   parseAudioLanguagesFromText,
+  prioritizeEnglishAndHindiSubtitles,
   STRICT_NON_MOVIE_OR_SERIES_RX,
 } from '../../services/metadata/src/language-utils.ts';
 import { loadCatalogCache, saveCatalogCache } from './offline-downloads.ts';
@@ -19,11 +22,59 @@ import { loadCatalogCache, saveCatalogCache } from './offline-downloads.ts';
 export interface StandaloneMediaEntry {
   streamUrl: string;
   format: MediaFormat;
+  qualityLabel?: string;
   durationSeconds: number;
   fileSizeBytes: number;
   attributionText: string;
   audioTracks: string[];
+  availableStreams?: AuthorizedPlaybackPayload['availableStreams'];
   subtitles: ExtractedSubtitleTrack[];
+  enrichedArchive?: boolean;
+}
+
+function buildStandaloneStreamsList(
+  contentId: string,
+  primary: {
+    streamUrl: string;
+    format: MediaFormat;
+    qualityLabel?: string;
+    fileSizeBytes: number;
+    audioTracks: string[];
+  },
+  alternates: Array<{
+    streamUrl: string;
+    format: MediaFormat;
+    qualityLabel?: string;
+    fileSizeBytes: number;
+    audioTracks: string[];
+  }> = [],
+): NonNullable<AuthorizedPlaybackPayload['availableStreams']> {
+  const result: NonNullable<AuthorizedPlaybackPayload['availableStreams']> = [];
+  const seenUrls = new Set<string>();
+  const addVariant = (
+    v: {
+      streamUrl: string;
+      format: MediaFormat;
+      qualityLabel?: string;
+      fileSizeBytes: number;
+      audioTracks: string[];
+    },
+    idx: number,
+  ) => {
+    if (!v.streamUrl || seenUrls.has(v.streamUrl)) return;
+    seenUrls.add(v.streamUrl);
+    result.push({
+      assetId: idx === 0 ? `standalone-${contentId}` : `standalone-${contentId}-alt-${idx}`,
+      qualityLabel: v.qualityLabel || (v.format === 'mkv' ? 'Original MKV' : '720p'),
+      streamUrl: v.streamUrl,
+      format: v.format,
+      fileSizeBytes: v.fileSizeBytes,
+      audioTracks: v.audioTracks.length > 0 ? v.audioTracks : ['en'],
+    });
+  };
+  addVariant(primary, 0);
+  alternates.forEach((alt, i) => addVariant(alt, i + 1));
+  return result;
 }
 
 export interface StandaloneScrapeResult {
@@ -62,17 +113,36 @@ function hydrateBundledSeedCatalog(): { movies: MovieItem[]; series: SeriesItem[
         : m.subtitleUrl
           ? [{ languageCode: 'en', label: 'English', format: m.subtitleUrl.endsWith('.srt') ? 'srt' : 'vtt', url: m.subtitleUrl }]
           : [];
-    const detectedAudio = parseAudioLanguagesFromText(
-      [m.language, m.title, m.streamUrl],
-      normalizeLanguageCode(m.language, 'en'),
+    const primaryAudio =
+      m.audioTracks && m.audioTracks.length > 0
+        ? m.audioTracks
+        : parseAudioLanguagesFromText(
+            [m.language, m.title, m.streamUrl],
+            normalizeLanguageCode(m.language, 'en'),
+          );
+    const availableStreams = buildStandaloneStreamsList(
+      id,
+      {
+        streamUrl: m.streamUrl,
+        format: m.format,
+        qualityLabel: m.qualityLabel || '720p',
+        fileSizeBytes: m.fileSizeBytes,
+        audioTracks: primaryAudio,
+      },
+      m.alternateAssets || [],
+    );
+    const detectedAudio = Array.from(
+      new Set([...primaryAudio, ...availableStreams.flatMap((s) => s.audioTracks)]),
     );
     standaloneMediaIndex.set(`movie:${id}`, {
       streamUrl: m.streamUrl,
       format: m.format,
+      qualityLabel: m.qualityLabel || '720p',
       durationSeconds: m.durationSeconds,
       fileSizeBytes: m.fileSizeBytes,
       attributionText: m.attributionText,
       audioTracks: detectedAudio,
+      availableStreams,
       subtitles: subs,
     });
     return {
@@ -99,7 +169,7 @@ function hydrateBundledSeedCatalog(): { movies: MovieItem[]; series: SeriesItem[
         downloadable: true,
         licenseType: 'public_domain',
         attributionText: m.attributionText,
-        formats: [m.format],
+        formats: Array.from(new Set(availableStreams.map((s) => s.format))),
         qualities: [m.qualityLabel || '720p'],
         maxFileSizeBytes: m.fileSizeBytes,
       },
@@ -130,13 +200,33 @@ function hydrateBundledSeedCatalog(): { movies: MovieItem[]; series: SeriesItem[
           posterUrl: s.posterUrl,
           episodes: eps.map((ep) => {
             const epId = `${seriesId}:s${seaNum}ep${ep.episodeNumber}`;
+            const epPrimaryAudio =
+              ep.audioTracks && ep.audioTracks.length > 0
+                ? ep.audioTracks
+                : [normalizeLanguageCode(s.language, 'en')];
+            const epStreams = buildStandaloneStreamsList(
+              epId,
+              {
+                streamUrl: ep.streamUrl,
+                format: ep.format,
+                qualityLabel: '720p',
+                fileSizeBytes: ep.fileSizeBytes,
+                audioTracks: epPrimaryAudio,
+              },
+              ep.alternateAssets || [],
+            );
+            const mergedEpAudio = Array.from(
+              new Set([...epPrimaryAudio, ...epStreams.flatMap((st) => st.audioTracks)]),
+            );
             standaloneMediaIndex.set(`episode:${epId}`, {
               streamUrl: ep.streamUrl,
               format: ep.format,
+              qualityLabel: '720p',
               durationSeconds: ep.durationSeconds,
               fileSizeBytes: ep.fileSizeBytes,
               attributionText: `${s.sourceSite} (Public Domain)`,
-              audioTracks: [normalizeLanguageCode(s.language, 'en')],
+              audioTracks: mergedEpAudio,
+              availableStreams: epStreams,
               subtitles: ep.subtitles || [],
             });
             return {
@@ -368,16 +458,42 @@ async function fetchArchiveMovies(
           String(Array.isArray(doc.language) ? doc.language[0] : doc.language || normTarget || 'en'),
           normTarget || 'en',
         );
+        const matchedVariants = matchArchiveVideoVariants(files, doc.identifier, lang, mp4.name, `${doc.language || ''} ${title}`);
+        const matchedPrimary = matchedVariants.variants.find((v) => v.url === streamUrl);
+        const baseAudio = parseAudioLanguagesFromText([doc.language, title, mp4.name], lang);
+        const primaryStreamAudio = matchedPrimary ? matchedPrimary.audioTracks : baseAudio;
+        const primaryQualityLabel = matchedPrimary?.qualityLabel || '720p';
+        const availableStreams = buildStandaloneStreamsList(
+          id,
+          {
+            streamUrl,
+            format: 'mp4',
+            qualityLabel: primaryQualityLabel,
+            fileSizeBytes: Number.isFinite(sizeBytes) ? sizeBytes : 0,
+            audioTracks: primaryStreamAudio,
+          },
+          matchedVariants.variants.map((v) => ({
+            streamUrl: v.url,
+            format: v.format,
+            qualityLabel: v.qualityLabel,
+            fileSizeBytes: v.fileSizeBytes,
+            audioTracks: v.audioTracks,
+          })),
+        );
+        const mergedAudio = Array.from(new Set([...primaryStreamAudio, ...availableStreams.flatMap((s) => s.audioTracks)]));
         const subtitles = extractArchiveSubtitleTracks(files, doc.identifier, lang);
 
         standaloneMediaIndex.set(`movie:${id}`, {
           streamUrl,
           format: 'mp4',
+          qualityLabel: primaryQualityLabel,
           durationSeconds: durSec,
           fileSizeBytes: Number.isFinite(sizeBytes) ? sizeBytes : 0,
           attributionText: 'Internet Archive (Open Cinema)',
-          audioTracks: parseAudioLanguagesFromText([doc.language, title, mp4.name], lang),
+          audioTracks: mergedAudio,
+          availableStreams,
           subtitles,
+          enrichedArchive: true,
         });
 
         return {
@@ -404,7 +520,7 @@ async function fetchArchiveMovies(
             downloadable: true,
             licenseType: 'public_domain',
             attributionText: 'Internet Archive (Public Domain)',
-            formats: ['mp4'],
+            formats: Array.from(new Set(availableStreams.map((s) => s.format))),
             qualities: ['720p'],
             maxFileSizeBytes: Number.isFinite(sizeBytes) ? sizeBytes : 0,
           },
@@ -504,14 +620,37 @@ async function fetchArchiveSeries(
               .join('/')}`;
             const sizeBytes = f.size ? Number.parseInt(f.size, 10) : 0;
             const epSubtitles = extractArchiveSubtitleTracks(allFiles, doc.identifier, lang, f.name);
+            const epMatched = matchArchiveVideoVariants(allFiles, doc.identifier, lang, f.name, `${doc.language || ''} ${showTitle}`);
+            const epBaseAudio = parseAudioLanguagesFromText([doc.language, showTitle, f.name], lang);
+            const epStreams = buildStandaloneStreamsList(
+              epId,
+              {
+                streamUrl,
+                format: 'mp4',
+                qualityLabel: '720p',
+                fileSizeBytes: Number.isFinite(sizeBytes) ? sizeBytes : 0,
+                audioTracks: epBaseAudio,
+              },
+              epMatched.variants.map((v) => ({
+                streamUrl: v.url,
+                format: v.format,
+                qualityLabel: v.qualityLabel,
+                fileSizeBytes: v.fileSizeBytes,
+                audioTracks: v.audioTracks,
+              })),
+            );
+            const epAudio = Array.from(new Set([...epBaseAudio, ...epStreams.flatMap((st) => st.audioTracks)]));
             standaloneMediaIndex.set(`episode:${epId}`, {
               streamUrl,
               format: 'mp4',
+              qualityLabel: '720p',
               durationSeconds: durSec,
               fileSizeBytes: Number.isFinite(sizeBytes) ? sizeBytes : 0,
               attributionText: 'Internet Archive TV (Public Domain)',
-              audioTracks: parseAudioLanguagesFromText([doc.language, showTitle, f.name], lang),
+              audioTracks: epAudio,
+              availableStreams: epStreams,
               subtitles: epSubtitles,
+              enrichedArchive: true,
             });
             return {
               id: epId,
@@ -529,7 +668,7 @@ async function fetchArchiveSeries(
                 downloadable: true,
                 licenseType: 'public_domain' as const,
                 attributionText: 'Internet Archive TV',
-                formats: ['mp4' as const],
+                formats: Array.from(new Set(epStreams.map((st) => st.format))),
                 qualities: ['720p'],
                 maxFileSizeBytes: Number.isFinite(sizeBytes) ? sizeBytes : 0,
               },
@@ -647,15 +786,41 @@ async function fetchWikiFlixMovies(query?: string, limit = 5, page = 1, language
         const yearNum = entry.year ? Number.parseInt(String(entry.year).slice(0, 4), 10) : NaN;
         const lang = query ? 'en' : sec.lang;
         const subtitles = extractArchiveSubtitleTracks(files, ia.key, lang);
+        const matchedVariants = matchArchiveVideoVariants(files, ia.key, lang, mp4.name, title);
+        const matchedPrimary = matchedVariants.variants.find((v) => v.url === streamUrl);
+        const baseAudio = parseAudioLanguagesFromText([title, mp4.name], lang);
+        const primaryStreamAudio = matchedPrimary ? matchedPrimary.audioTracks : baseAudio;
+        const primaryQualityLabel = matchedPrimary?.qualityLabel || '720p';
+        const availableStreams = buildStandaloneStreamsList(
+          id,
+          {
+            streamUrl,
+            format: 'mp4',
+            qualityLabel: primaryQualityLabel,
+            fileSizeBytes: Number.isFinite(sizeBytes) ? sizeBytes : 0,
+            audioTracks: primaryStreamAudio,
+          },
+          matchedVariants.variants.map((v) => ({
+            streamUrl: v.url,
+            format: v.format,
+            qualityLabel: v.qualityLabel,
+            fileSizeBytes: v.fileSizeBytes,
+            audioTracks: v.audioTracks,
+          })),
+        );
+        const mergedAudio = Array.from(new Set([...primaryStreamAudio, ...availableStreams.flatMap((s) => s.audioTracks)]));
 
         standaloneMediaIndex.set(`movie:${id}`, {
           streamUrl,
           format: 'mp4',
+          qualityLabel: primaryQualityLabel,
           durationSeconds: durSec,
           fileSizeBytes: Number.isFinite(sizeBytes) ? sizeBytes : 0,
           attributionText: 'WikiFlix / Internet Archive (Public Domain)',
-          audioTracks: parseAudioLanguagesFromText([title, mp4.name], lang),
+          audioTracks: mergedAudio,
+          availableStreams,
           subtitles,
+          enrichedArchive: true,
         });
         return {
           id,
@@ -769,14 +934,37 @@ async function fetchAgentReachExaMovies(
             .join('/')}`;
           const posterUrl = `https://archive.org/services/img/${encodeURIComponent(ident)}`;
           const cleanTitle = ident.replace(/[_-]+/g, ' ').slice(0, 180);
+          const matchedVariants = matchArchiveVideoVariants(files, ident, lang, mp4.name, cleanTitle);
+          const baseAudio = parseAudioLanguagesFromText([cleanTitle, mp4.name], lang);
+          const availableStreams = buildStandaloneStreamsList(
+            id,
+            {
+              streamUrl,
+              format: 'mp4',
+              qualityLabel: '720p',
+              fileSizeBytes: Number.isFinite(sizeBytes) ? sizeBytes : 0,
+              audioTracks: baseAudio,
+            },
+            matchedVariants.variants.map((v) => ({
+              streamUrl: v.url,
+              format: v.format,
+              qualityLabel: v.qualityLabel,
+              fileSizeBytes: v.fileSizeBytes,
+              audioTracks: v.audioTracks,
+            })),
+          );
+          const mergedAudio = Array.from(new Set([...baseAudio, ...availableStreams.flatMap((s) => s.audioTracks)]));
           standaloneMediaIndex.set(`movie:${id}`, {
             streamUrl,
             format: 'mp4',
+            qualityLabel: '720p',
             durationSeconds: durSec,
             fileSizeBytes: Number.isFinite(sizeBytes) ? sizeBytes : 0,
             attributionText: 'Agent-Reach Exa / Internet Archive',
-            audioTracks: parseAudioLanguagesFromText([cleanTitle, mp4.name], lang),
+            audioTracks: mergedAudio,
+            availableStreams,
             subtitles,
+            enrichedArchive: true,
           });
           return {
             id,
@@ -971,21 +1159,70 @@ export async function scrapeStandaloneCatalog(
   };
 }
 
+function extractArchiveIdFromMediaUrl(urlStr: string): string | null {
+  try {
+    const parsed = new URL(urlStr);
+    const host = parsed.hostname.toLowerCase();
+    if (host !== 'archive.org' && !host.endsWith('.archive.org')) return null;
+    const match = /^\/(?:download|\d+\/items)\/([^/]+)\//i.exec(parsed.pathname);
+    return match ? decodeURIComponent(match[1]) : null;
+  } catch {
+    return null;
+  }
+}
+
 function buildStandalonePlaybackPayload(
   contentId: string,
   entry: StandaloneMediaEntry,
+  preferredAudioLanguage?: string,
 ): AuthorizedPlaybackPayload {
-  return {
+  const availableStreams =
+    entry.availableStreams && entry.availableStreams.length > 0
+      ? entry.availableStreams
+      : buildStandaloneStreamsList(contentId, {
+          streamUrl: entry.streamUrl,
+          format: entry.format,
+          qualityLabel: entry.qualityLabel || '720p',
+          fileSizeBytes: entry.fileSizeBytes,
+          audioTracks: entry.audioTracks,
+        });
+
+  const preferredVariant =
+    preferredAudioLanguage
+      ? availableStreams.find(
+          (st) =>
+            st.format !== 'mkv' &&
+            st.audioTracks.some((lang) => languageCodesMatch(lang, preferredAudioLanguage)),
+        ) ||
+        availableStreams.find((st) => st.audioTracks.some((lang) => languageCodesMatch(lang, preferredAudioLanguage)))
+      : undefined;
+
+  const primaryStream = preferredVariant || {
     assetId: `standalone-${contentId}`,
     streamUrl: entry.streamUrl,
     format: entry.format,
-    qualityLabel: '720p',
-    durationSeconds: entry.durationSeconds,
+    qualityLabel: entry.qualityLabel || '720p',
     fileSizeBytes: entry.fileSizeBytes,
-    checksumSha256: null,
     audioTracks: entry.audioTracks.length > 0 ? entry.audioTracks : ['en'],
+  };
+
+  return {
+    assetId: primaryStream.assetId,
+    streamUrl: primaryStream.streamUrl,
+    format: primaryStream.format,
+    qualityLabel: primaryStream.qualityLabel,
+    durationSeconds: entry.durationSeconds,
+    fileSizeBytes: primaryStream.fileSizeBytes,
+    checksumSha256: null,
+    audioTracks:
+      primaryStream.audioTracks.length > 0
+        ? primaryStream.audioTracks
+        : entry.audioTracks.length > 0
+          ? entry.audioTracks
+          : ['en'],
+    availableStreams,
     subtitles: entry.subtitles.map((sub, idx) => ({
-      id: `sub-${contentId}-${sub.languageCode}`,
+      id: `sub-${contentId}-${sub.languageCode}-${idx}`,
       languageCode: sub.languageCode,
       label: sub.label,
       url: sub.url,
@@ -1000,15 +1237,17 @@ function buildStandalonePlaybackPayload(
 export function authorizeStandalonePlayback(
   contentType: 'movie' | 'episode',
   contentId: string,
+  preferredAudioLanguage?: string,
 ): AuthorizedPlaybackPayload | null {
   const entry = standaloneMediaIndex.get(`${contentType}:${contentId}`);
   if (!entry) return null;
-  return buildStandalonePlaybackPayload(contentId, entry);
+  return buildStandalonePlaybackPayload(contentId, entry, preferredAudioLanguage);
 }
 
 export async function authorizeStandalonePlaybackAsync(
   contentType: 'movie' | 'episode',
   contentId: string,
+  options?: { preferredAudioLanguage?: string; forceRefresh?: boolean },
 ): Promise<AuthorizedPlaybackPayload | null> {
   let entry = standaloneMediaIndex.get(`${contentType}:${contentId}`);
   if (!entry) {
@@ -1016,5 +1255,84 @@ export async function authorizeStandalonePlaybackAsync(
     entry = standaloneMediaIndex.get(`${contentType}:${contentId}`);
   }
   if (!entry) return null;
-  return buildStandalonePlaybackPayload(contentId, entry);
+
+  const archiveId = extractArchiveIdFromMediaUrl(entry.streamUrl);
+  const needsEnrichment =
+    Boolean(archiveId) &&
+    (typeof navigator === 'undefined' || navigator.onLine !== false) &&
+    (options?.forceRefresh ||
+      !entry.enrichedArchive ||
+      (entry.availableStreams?.length || 0) <= 1 ||
+      entry.subtitles.length === 0);
+
+  if (archiveId && needsEnrichment) {
+    try {
+      const filesRes = await fetch(`https://archive.org/metadata/${encodeURIComponent(archiveId)}/files`, {
+        signal: AbortSignal.timeout(4000),
+      });
+      if (filesRes.ok) {
+        const filesJson = (await filesRes.json()) as {
+          result?: Array<{ name: string; format?: string; size?: string; length?: string; height?: string }>;
+        };
+        const files = Array.isArray(filesJson.result) ? filesJson.result : [];
+        if (files.length > 0) {
+          const currentEntry = entry;
+          const videoLeaf = currentEntry.streamUrl.split('/').pop()?.split('?')[0];
+          const fallbackLang = currentEntry.audioTracks[0] || 'en';
+          const matched = matchArchiveVideoVariants(files, archiveId, fallbackLang, videoLeaf, archiveId);
+          const matchedPrimary = matched.variants.find((v) => v.url === currentEntry.streamUrl);
+          const discoveredSubs = extractArchiveSubtitleTracks(files, archiveId, fallbackLang, videoLeaf);
+
+          const mergedStreams = buildStandaloneStreamsList(
+            contentId,
+            {
+              streamUrl: currentEntry.streamUrl,
+              format: currentEntry.format,
+              qualityLabel: matchedPrimary?.qualityLabel || currentEntry.qualityLabel || '720p',
+              fileSizeBytes: currentEntry.fileSizeBytes,
+              audioTracks:
+                matchedPrimary?.audioTracks ||
+                currentEntry.availableStreams?.find((s) => s.streamUrl === currentEntry.streamUrl)?.audioTracks ||
+                currentEntry.audioTracks,
+            },
+            [
+              ...matched.variants.map((v) => ({
+                streamUrl: v.url,
+                format: v.format,
+                qualityLabel: v.qualityLabel,
+                fileSizeBytes: v.fileSizeBytes,
+                audioTracks: v.audioTracks,
+              })),
+              ...(entry.availableStreams || []),
+            ],
+          );
+
+          const mergedSubs = [...entry.subtitles];
+          for (const sub of discoveredSubs) {
+            if (!mergedSubs.some((existing) => existing.url === sub.url)) {
+              mergedSubs.push(sub);
+            }
+          }
+
+          const mergedAudio = Array.from(
+            new Set([...entry.audioTracks, ...mergedStreams.flatMap((st) => st.audioTracks)]),
+          );
+
+          entry = {
+            ...entry,
+            audioTracks: mergedAudio,
+            availableStreams: mergedStreams,
+            subtitles: prioritizeEnglishAndHindiSubtitles(mergedSubs),
+            enrichedArchive: true,
+          };
+          standaloneMediaIndex.set(`${contentType}:${contentId}`, entry);
+          await persistStandaloneMediaIndex();
+        }
+      }
+    } catch {
+      // Non-fatal: continue with cached entry
+    }
+  }
+
+  return buildStandalonePlaybackPayload(contentId, entry, options?.preferredAudioLanguage);
 }
