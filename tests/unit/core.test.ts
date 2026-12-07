@@ -12,12 +12,18 @@ import {
 import { calculateProgressMetrics, resolveProgressConflict } from '../../packages/playback/src/sync.ts';
 import { listAuthorizedAssets, selectAuthorizedSource } from '../../services/ingestion/src/validator.ts';
 import {
+  detectSubtitleLanguage,
+  extractArchiveSubtitleTracks,
+  extractPixelHeight,
+  formatPixelTierLabel,
   isEnglishOrHindiCompatible,
   languageCodesMatch,
   matchArchiveVideoVariants,
   normalizeLanguageCode,
   parseAudioLanguagesFromText,
+  parseQualityPreferenceToHeight,
   prioritizeEnglishAndHindiSubtitles,
+  selectBestStreamForAudioAndPixels,
   srtToVtt,
   toIso639_2,
 } from '../../services/metadata/src/language-utils.ts';
@@ -770,12 +776,24 @@ describe('Deterministic Recommendations, SQLite Migrations & Semver Updater Help
             durationSeconds: 1800,
             stillUrl: null,
           },
+          {
+            seasonNumber: 1,
+            episodeNumber: 3,
+            title: 'Episode 3',
+            overview: 'Third episode.',
+            runtimeMinutes: 30,
+            streamUrl: 'https://archive.org/download/unit_test_show/ep3.mp4',
+            format: 'mp4',
+            fileSizeBytes: 27_000_000,
+            durationSeconds: 1800,
+            stillUrl: null,
+          },
         ],
       });
       expect(sInsertedFirst).toBe(true);
       expect(db.listMovies(false).some((m) => m.title === 'Unit Test Feature Film')).toBe(true);
       const foundSeries = db.listSeries(false).find((s) => s.title === 'Unit Test Anthology Series');
-      expect(foundSeries?.seasons[0]?.episodes.length).toBe(2);
+      expect(foundSeries?.seasons[0]?.episodes.length).toBe(3);
     } finally {
       db.close();
     }
@@ -1046,6 +1064,208 @@ describe('Deterministic Recommendations, SQLite Migrations & Semver Updater Help
       expect(enAuth?.streamUrl).toContain('Crimson_Harbor_English_720p.mp4');
     } finally {
       globalThis.fetch = prevFetch;
+    }
+  });
+
+  it('prevents subtitle tags from polluting audio detection, resolves English_HI correctly, preserves single-movie subtitles, and prioritizes fast downloads', () => {
+    expect(parseAudioLanguagesFromText('Cinema Classic (English Subtitles).mp4', 'hi')).toEqual(['hi']);
+    expect(parseAudioLanguagesFromText('Classic.1080pHindiDub.mp4', 'en')).toEqual(['hi']);
+
+    expect(detectSubtitleLanguage('Movie_English_HI.srt').languageCode).toBe('en');
+    expect(detectSubtitleLanguage('Movie.hin.vtt').languageCode).toBe('hi');
+
+    const singleMovieSubs = extractArchiveSubtitleTracks(
+      [
+        { name: 'Feature_Film_720p.mp4' },
+        { name: 'Hindi.srt' },
+        { name: 'English.vtt' },
+      ],
+      'single_movie_sub_pack',
+      'en',
+      'Feature_Film_720p.mp4',
+    );
+    expect(singleMovieSubs.map((s) => s.languageCode)).toEqual(['en', 'hi']);
+
+    const epSubs = extractArchiveSubtitleTracks(
+      [
+        { name: 'Series_Ep01.mp4' },
+        { name: 'Series_Ep02.mp4' },
+        { name: 'Series_Ep03.mp4' },
+        { name: 'Series_Ep02.en.srt' },
+      ],
+      'series_ep_isolation',
+      'en',
+      'Series_Ep01.mp4',
+    );
+    expect(epSubs).toEqual([]);
+
+    const splitVariants = matchArchiveVideoVariants(
+      [
+        { name: 'Horizon_English_720p.mp4', size: '720000000', length: '5400', height: '720' },
+        { name: 'Horizon_Hindi_English_DualAudio_1080p.mkv', size: '2400000000', length: '5400', height: '1080' },
+      ],
+      'horizon_dual',
+      'en',
+      'Horizon_English_720p.mp4',
+      'Horizon Dual Audio Hindi English',
+    );
+    const enVar = splitVariants.variants.find((v) => v.name.includes('English_720p'));
+    expect(enVar?.audioTracks).toEqual(['en']);
+
+    const adapters = new Map([
+      [
+        'a-pd',
+        {
+          id: 'a-pd',
+          name: 'Open',
+          adapterType: 'public_domain' as const,
+          baseUrl: 'https://archive.org',
+          isEnabled: true,
+          priority: 1,
+          healthStatus: 'healthy' as const,
+          lastSyncAt: null,
+          lastError: null,
+        },
+      ],
+    ]);
+    const dlSources = [
+      {
+        id: 's-dl',
+        adapterId: 'a-pd',
+        contentType: 'movie' as const,
+        contentId: 'm-dl',
+        externalRef: null,
+        priority: 1,
+        healthStatus: 'healthy' as const,
+        lastCheckedAt: null,
+        lastError: null,
+        rights: {
+          id: 'r-dl',
+          sourceId: 's-dl',
+          licenseType: 'public_domain' as const,
+          streamAllowed: true,
+          downloadAllowed: true,
+          allowedRegions: ['GLOBAL'],
+          expiresAt: null,
+          attributionText: null,
+        },
+        assets: [
+          {
+            id: 'as-mkv-huge',
+            sourceId: 's-dl',
+            storageKeyOrUrl: 'https://archive.org/download/sample/film.mkv',
+            format: 'mkv' as const,
+            qualityLabel: 'Multi-Audio MKV · 1080p',
+            fileSizeBytes: 3_200_000_000,
+            durationSeconds: 5400,
+            isDrmProtected: false,
+            checksumSha256: null,
+            audioTracks: ['hi', 'en'],
+          },
+          {
+            id: 'as-mp4-720',
+            sourceId: 's-dl',
+            storageKeyOrUrl: 'https://archive.org/download/sample/film_hi_720p.mp4',
+            format: 'mp4' as const,
+            qualityLabel: 'Hindi · 720p',
+            fileSizeBytes: 850_000_000,
+            durationSeconds: 5400,
+            isDrmProtected: false,
+            checksumSha256: null,
+            audioTracks: ['hi'],
+          },
+        ],
+      },
+    ];
+    const autoDl = selectAuthorizedSource(dlSources, adapters, 'download', 'auto');
+    expect(autoDl.ok).toBe(true);
+    expect(autoDl.selected?.asset.id).toBe('as-mp4-720');
+    const loose720 = selectAuthorizedSource(dlSources, adapters, 'download', '720p');
+    expect(loose720.selected?.asset.id).toBe('as-mp4-720');
+  });
+
+  it('decouples Pixel resolution from Audio language selection like Netflix and prunes invalid non-En/Hi or non-feature items', () => {
+    expect(extractPixelHeight('Hindi · 1080p', 'https://cdn.example.org/film_1080p.mp4')).toBe(1080);
+    expect(extractPixelHeight('4K', '')).toBe(2160);
+    expect(formatPixelTierLabel(1080)).toBe('1080p Full HD');
+    expect(formatPixelTierLabel(480)).toBe('480p SD');
+    expect(parseQualityPreferenceToHeight('auto')).toBe(-1);
+    expect(parseQualityPreferenceToHeight('720p')).toBe(720);
+
+    const variants = [
+      {
+        streamUrl: 'https://cdn.example.org/movie_en_1080p.mp4',
+        format: 'mp4',
+        qualityLabel: 'English · 1080p',
+        fileSizeBytes: 1_500_000_000,
+        audioTracks: ['en'],
+      },
+      {
+        streamUrl: 'https://cdn.example.org/movie_en_480p.mp4',
+        format: 'mp4',
+        qualityLabel: 'English · 480p',
+        fileSizeBytes: 450_000_000,
+        audioTracks: ['en'],
+      },
+      {
+        streamUrl: 'https://cdn.example.org/movie_hi_1080p.mp4',
+        format: 'mp4',
+        qualityLabel: 'Hindi · 1080p',
+        fileSizeBytes: 1_600_000_000,
+        audioTracks: ['hi'],
+      },
+      {
+        streamUrl: 'https://cdn.example.org/movie_hi_480p.mp4',
+        format: 'mp4',
+        qualityLabel: 'Hindi · 480p',
+        fileSizeBytes: 480_000_000,
+        audioTracks: ['hi'],
+      },
+    ];
+
+    // Changing Pixels preserves Hindi audio
+    const hi1080 = selectBestStreamForAudioAndPixels(variants, 'hi', 1080);
+    const hi480 = selectBestStreamForAudioAndPixels(variants, 'hi', 480);
+    expect(hi1080?.streamUrl).toContain('movie_hi_1080p.mp4');
+    expect(hi1080?.audioTracks).toEqual(['hi']);
+    expect(hi480?.streamUrl).toContain('movie_hi_480p.mp4');
+    expect(hi480?.audioTracks).toEqual(['hi']);
+
+    // Switching Audio to English preserves 480p Pixel tier
+    const en480 = selectBestStreamForAudioAndPixels(variants, 'en', 480);
+    expect(en480?.streamUrl).toContain('movie_en_480p.mp4');
+    expect(en480?.audioTracks).toEqual(['en']);
+
+    // SQLite strict catalog pruning removes non-En/Hi & short/ISO records while keeping valid En/Hi features
+    const db = new CinemaDatabase(':memory:');
+    try {
+      const actorId = db.getOrCreateGuestUserId();
+      const badLang = db.createMovie(actorId, {
+        title: 'Foreign Only Film',
+        overview: 'No English or Hindi anywhere.',
+        releaseYear: 2022,
+        runtimeMinutes: 105,
+        language: 'tl',
+        isTestFixture: false,
+      });
+      const badShort = db.createMovie(actorId, {
+        title: 'Quick 10m Clip',
+        overview: 'Too short to be feature film.',
+        releaseYear: 2024,
+        runtimeMinutes: 10,
+        language: 'en',
+        isTestFixture: false,
+      });
+
+      const pruned = db.pruneInvalidCatalog();
+      expect(pruned.removedMovies).toBeGreaterThanOrEqual(2);
+      const remainingIds = new Set(db.listMovies(false).map((m) => m.id));
+      expect(remainingIds.has(badLang.id)).toBe(false);
+      expect(remainingIds.has(badShort.id)).toBe(false);
+      // Haider (Hindi feature) remains
+      expect(db.listMovies(false).some((m) => /Haider/i.test(m.title))).toBe(true);
+    } finally {
+      db.close();
     }
   });
 });

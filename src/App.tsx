@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Bookmark,
@@ -25,6 +25,7 @@ import {
 import {
   type CatalogYearRange,
   getLanguageLabel,
+  languageCodesMatch,
   matchesYearRange,
   normalizeLanguageCode,
 } from '../services/metadata/src/language-utils.ts';
@@ -36,15 +37,19 @@ import type {
   WatchProgressRecord,
 } from '../packages/shared/src/types.ts';
 import { CarouselRow } from './components/CarouselRow.tsx';
-import { DetailModal } from './components/DetailModal.tsx';
-import { DownloadsView } from './components/DownloadsView.tsx';
 import { HeroBillboard } from './components/HeroBillboard.tsx';
 import { MediaPosterCard } from './components/MediaPosterCard.tsx';
 import { OfflineIndicator } from './components/OfflineIndicator.tsx';
-import { ProfileView } from './components/ProfileView.tsx';
 import { PWAInstallButton } from './components/PWAInstallButton.tsx';
-import { SearchView } from './components/SearchView.tsx';
-import { type PlayerSessionInput, VideoPlayerModal } from './components/VideoPlayerModal.tsx';
+import type { PlayerSessionInput } from './components/VideoPlayerModal.tsx';
+
+const DetailModal = lazy(() => import('./components/DetailModal.tsx').then((m) => ({ default: m.DetailModal })));
+const DownloadsView = lazy(() => import('./components/DownloadsView.tsx').then((m) => ({ default: m.DownloadsView })));
+const ProfileView = lazy(() => import('./components/ProfileView.tsx').then((m) => ({ default: m.ProfileView })));
+const SearchView = lazy(() => import('./components/SearchView.tsx').then((m) => ({ default: m.SearchView })));
+const VideoPlayerModal = lazy(() =>
+  import('./components/VideoPlayerModal.tsx').then((m) => ({ default: m.VideoPlayerModal })),
+);
 import {
   cinemaApi,
   evaluateAutoUpdateAction,
@@ -511,6 +516,32 @@ export default function App() {
   }, [autoUpdateProgress, triggerOtaHotReload]);
 
   useEffect(() => {
+    if (!isOnline) return;
+    const preloadPlayer = () => {
+      void import('./components/VideoPlayerModal.tsx');
+    };
+    if (activeTab === 'downloads' || offlineEntries.length > 0) {
+      preloadPlayer();
+      return;
+    }
+    const timer = window.setTimeout(preloadPlayer, 500);
+    return () => window.clearTimeout(timer);
+  }, [isOnline, activeTab, offlineEntries.length]);
+
+  useEffect(() => {
+    if (!isOnline) return;
+    const preloadPlayer = () => {
+      void import('./components/VideoPlayerModal.tsx');
+    };
+    if (activeTab === 'downloads' || offlineEntries.length > 0) {
+      preloadPlayer();
+      return;
+    }
+    const timer = window.setTimeout(preloadPlayer, 500);
+    return () => window.clearTimeout(timer);
+  }, [isOnline, activeTab, offlineEntries.length]);
+
+  useEffect(() => {
     if (playerSession) return;
     if (!getNativeMedia3Bridge()) return;
     const check = pendingUpdateCheckRef.current;
@@ -792,6 +823,9 @@ export default function App() {
         )
       : undefined;
 
+    const pickPreferredAudioLanguage = (tracks: string[] | undefined, fallback: string) =>
+      tracks?.find((t) => languageCodesMatch(t, preferences.audioLanguage)) || tracks?.[0] || fallback;
+
     if (!isOnline) {
       const offline = await getOfflinePlayableByContent(contentType, contentId);
       if (offline) {
@@ -808,10 +842,11 @@ export default function App() {
             cacheKey: offline.cacheKey || offline.assetId,
             format: offline.format,
             qualityLabel,
-            audioLanguage: resolvedAudioTracks[0] || audioLanguage,
+            audioLanguage: pickPreferredAudioLanguage(resolvedAudioTracks, audioLanguage),
             audioTracks: resolvedAudioTracks,
             preferredSubtitleLanguage: preferences.subtitleLanguage,
             preferredSubtitleSize: preferences.subtitleSize,
+            preferredQuality: preferences.preferredQuality,
             startPositionSeconds,
             subtitles: offline.subtitles,
             nextEpisode: nextEp,
@@ -845,7 +880,7 @@ export default function App() {
           streamUrl: offline.objectUrl,
           format: offline.format,
           qualityLabel,
-          audioLanguage: resolvedAudioTracks[0] || audioLanguage,
+          audioLanguage: pickPreferredAudioLanguage(resolvedAudioTracks, audioLanguage),
           audioTracks: resolvedAudioTracks,
           startPositionSeconds,
           subtitles: offline.subtitles,
@@ -878,11 +913,12 @@ export default function App() {
           streamUrl: auth.streamUrl,
           format: auth.format,
           qualityLabel: auth.qualityLabel || qualityLabel,
-          audioLanguage: auth.audioTracks[0] || audioLanguage,
+          audioLanguage: pickPreferredAudioLanguage(auth.audioTracks, audioLanguage),
           audioTracks: auth.audioTracks.length > 0 ? auth.audioTracks : [audioLanguage],
           availableStreams: auth.availableStreams,
           preferredSubtitleLanguage: preferences.subtitleLanguage,
           preferredSubtitleSize: preferences.subtitleSize,
+          preferredQuality: preferences.preferredQuality,
           startPositionSeconds,
           subtitles: auth.subtitles,
           nextEpisode: nextEp,
@@ -899,6 +935,10 @@ export default function App() {
         if (res.selectedAudioLanguage) {
           setPreferences((prev) => ({ ...prev, audioLanguage: res.selectedAudioLanguage! }));
           writePersistentState('cinema_audio_lang_v1', res.selectedAudioLanguage);
+        }
+        if (res.selectedQualityPreference) {
+          setPreferences((prev) => ({ ...prev, preferredQuality: res.selectedQualityPreference! }));
+          writePersistentState('cinema_preferred_quality_v1', res.selectedQualityPreference);
         }
         await cinemaApi.syncProgress({
           contentType,
@@ -928,7 +968,7 @@ export default function App() {
         streamUrl: auth.streamUrl,
         format: auth.format,
         qualityLabel: auth.qualityLabel || qualityLabel,
-        audioLanguage: auth.audioTracks[0] || audioLanguage,
+        audioLanguage: pickPreferredAudioLanguage(auth.audioTracks, audioLanguage),
         audioTracks: auth.audioTracks.length > 0 ? auth.audioTracks : [audioLanguage],
         availableStreams: auth.availableStreams,
         durationSeconds: auth.durationSeconds,
@@ -992,6 +1032,10 @@ export default function App() {
       : undefined;
     const nativeBridge = getNativeMedia3Bridge();
     const resolvedAudioTracks = media.audioTracks?.length ? media.audioTracks : [audioLanguage];
+    const pickedAudioLang =
+      resolvedAudioTracks.find((t) => languageCodesMatch(t, preferences.audioLanguage)) ||
+      resolvedAudioTracks[0] ||
+      audioLanguage;
     if (nativeBridge && media.nativeLocalUri) {
       const res = await nativeBridge.playMedia({
         contentType,
@@ -1001,10 +1045,11 @@ export default function App() {
         offlineLocalUri: media.nativeLocalUri,
         cacheKey: media.cacheKey || assetId,
         format: media.format,
-        audioLanguage: resolvedAudioTracks[0] || audioLanguage,
+        audioLanguage: pickedAudioLang,
         audioTracks: resolvedAudioTracks,
         preferredSubtitleLanguage: preferences.subtitleLanguage,
         preferredSubtitleSize: preferences.subtitleSize,
+        preferredQuality: preferences.preferredQuality,
         startPositionSeconds,
         subtitles: media.subtitles,
         nextEpisode: nextEp,
@@ -1021,6 +1066,10 @@ export default function App() {
       if (res.selectedAudioLanguage) {
         setPreferences((prev) => ({ ...prev, audioLanguage: res.selectedAudioLanguage! }));
         writePersistentState('cinema_audio_lang_v1', res.selectedAudioLanguage);
+      }
+      if (res.selectedQualityPreference) {
+        setPreferences((prev) => ({ ...prev, preferredQuality: res.selectedQualityPreference! }));
+        writePersistentState('cinema_preferred_quality_v1', res.selectedQualityPreference);
       }
       await cinemaApi.syncProgress({
         contentType,
@@ -1054,7 +1103,7 @@ export default function App() {
       backdropUrl,
       streamUrl: media.objectUrl,
       format: media.format,
-      audioLanguage: resolvedAudioTracks[0] || audioLanguage,
+      audioLanguage: pickedAudioLang,
       audioTracks: resolvedAudioTracks,
       startPositionSeconds,
       subtitles: media.subtitles,
@@ -1099,6 +1148,7 @@ export default function App() {
         contentType,
         contentId,
         preferredQuality: preferences.preferredQuality,
+        preferredAudioLanguage: preferences.audioLanguage,
         action: 'download',
       });
 
@@ -1106,9 +1156,18 @@ export default function App() {
         auth.audioTracks && auth.audioTracks.length > 0 ? auth.audioTracks : [contentAudioFallback];
       const nativeBridge = getNativeMedia3Bridge();
       if (nativeBridge) {
-        // On Android Media3, prefer a direct downloadable MKV if available so multi-audio works offline inside APK storage
+        const primaryMatchesPreferred = resolvedAudioTracks.some((lang) =>
+          languageCodesMatch(lang, preferences.audioLanguage),
+        );
+        // Prefer fast MP4 when it already covers preferred audio; only swap to direct MKV for true multi-audio or missing dub
         const directMkv = auth.availableStreams?.find(
-          (st) => st.format === 'mkv' && st.streamUrl && !st.streamUrl.includes('/api/media/remux'),
+          (st) =>
+            st.format === 'mkv' &&
+            st.streamUrl &&
+            !st.streamUrl.includes('/api/media/remux') &&
+            (st.audioTracks.length > 1 ||
+              (!primaryMatchesPreferred &&
+                st.audioTracks.some((lang) => languageCodesMatch(lang, preferences.audioLanguage)))),
         );
         const dlAssetId = directMkv ? directMkv.assetId : auth.assetId;
         const dlUrl = directMkv ? directMkv.streamUrl : auth.streamUrl;
@@ -2258,67 +2317,73 @@ export default function App() {
 
         {activeTab === 'search' && (
           <div key="search" className="cinema-view-enter mx-auto max-w-[1440px] px-4 sm:px-6 lg:px-12 pt-6">
-            <SearchView
-              offlineContentKeys={offlineContentKeys}
-              onSelectMovie={(m) => setSelectedMovie(m)}
-              onSelectSeries={(s) => setSelectedSeries(s)}
-              onBack={() => setActiveTab('home')}
-            />
+            <Suspense fallback={<div className="py-12 text-center text-xs text-zinc-400">Loading search…</div>}>
+              <SearchView
+                offlineContentKeys={offlineContentKeys}
+                onSelectMovie={(m) => setSelectedMovie(m)}
+                onSelectSeries={(s) => setSelectedSeries(s)}
+                onBack={() => setActiveTab('home')}
+              />
+            </Suspense>
           </div>
         )}
 
         {activeTab === 'downloads' && (
           <div key="downloads" className="cinema-view-enter mx-auto max-w-[1440px] px-4 sm:px-6 lg:px-12 pt-6">
-            <DownloadsView
-              entries={offlineEntries}
-              smartDownloads={preferences.smartDownloads ?? true}
-              wifiOnlyDownloads={preferences.wifiOnlyDownloads ?? true}
-              onToggleSmartDownloads={(enabled) => handleUpdatePreferences({ smartDownloads: enabled })}
-              onToggleWifiOnly={(enabled) => handleUpdatePreferences({ wifiOnlyDownloads: enabled })}
-              onPause={async (assetId) => {
-                await pauseOfflineDownload(assetId);
-                await refreshOfflineList();
-              }}
-              onResumeOrRetry={handleResumeOrRetryDownload}
-              onDelete={async (assetId) => {
-                await deleteOfflineDownload(assetId);
-                await refreshOfflineList();
-              }}
-              onPlayOffline={(entry) =>
-                handlePlayOffline(entry.assetId, entry.contentType, entry.contentId, entry.title)
-              }
-            />
+            <Suspense fallback={<div className="py-12 text-center text-xs text-zinc-400">Loading downloads…</div>}>
+              <DownloadsView
+                entries={offlineEntries}
+                smartDownloads={preferences.smartDownloads ?? true}
+                wifiOnlyDownloads={preferences.wifiOnlyDownloads ?? true}
+                onToggleSmartDownloads={(enabled) => handleUpdatePreferences({ smartDownloads: enabled })}
+                onToggleWifiOnly={(enabled) => handleUpdatePreferences({ wifiOnlyDownloads: enabled })}
+                onPause={async (assetId) => {
+                  await pauseOfflineDownload(assetId);
+                  await refreshOfflineList();
+                }}
+                onResumeOrRetry={handleResumeOrRetryDownload}
+                onDelete={async (assetId) => {
+                  await deleteOfflineDownload(assetId);
+                  await refreshOfflineList();
+                }}
+                onPlayOffline={(entry) =>
+                  handlePlayOffline(entry.assetId, entry.contentType, entry.contentId, entry.title)
+                }
+              />
+            </Suspense>
           </div>
         )}
 
         {activeTab === 'profile' && (
           <div key="profile" className="cinema-view-enter">
-            <ProfileView
-              preferences={preferences}
-              watchlistCount={watchlistMovies.length + watchlistSeries.length}
-              favoritesCount={favoriteMovies.length + favoriteSeries.length}
-              downloadsCount={offlineEntries.filter((d) => d.status === 'completed').length}
-              watchedCount={(feed?.recentlyWatched || []).length}
-              catalogCounts={{ movies: movies.length, series: series.length }}
-              scraping={scraping}
-              onUpdatePreferences={handleUpdatePreferences}
-              onSyncCatalog={handleScrapeRefresh}
-              onOpenDownloads={() => setActiveTab('downloads')}
-              onOpenMyList={() => setActiveTab('mylist')}
-              onBackupRestored={() => {
-                setPreferences((prev) => ({
-                  ...prev,
-                  preferredQuality: readSavedPreferredQuality(),
-                  autoplayNext: readSavedAutoplayNext(),
-                  subtitleLanguage: readSavedSubtitleLang(),
-                  subtitleSize: readSavedSubtitleSize(),
-                  audioLanguage: readSavedAudioLang(),
-                  smartDownloads: readSavedSmartDownloads(),
-                  wifiOnlyDownloads: readSavedWifiOnlyDownloads(),
-                }));
-                loadFeed();
-              }}
-            />
+            <Suspense fallback={<div className="py-12 text-center text-xs text-zinc-400">Loading profile…</div>}>
+              <ProfileView
+                preferences={preferences}
+                watchlistCount={watchlistMovies.length + watchlistSeries.length}
+                favoritesCount={favoriteMovies.length + favoriteSeries.length}
+                downloadsCount={offlineEntries.filter((d) => d.status === 'completed').length}
+                watchedCount={(feed?.recentlyWatched || []).length}
+                catalogCounts={{ movies: movies.length, series: series.length }}
+                scraping={scraping}
+                onUpdatePreferences={handleUpdatePreferences}
+                onSyncCatalog={handleScrapeRefresh}
+                onOpenDownloads={() => setActiveTab('downloads')}
+                onOpenMyList={() => setActiveTab('mylist')}
+                onBackupRestored={() => {
+                  setPreferences((prev) => ({
+                    ...prev,
+                    preferredQuality: readSavedPreferredQuality(),
+                    autoplayNext: readSavedAutoplayNext(),
+                    subtitleLanguage: readSavedSubtitleLang(),
+                    subtitleSize: readSavedSubtitleSize(),
+                    audioLanguage: readSavedAudioLang(),
+                    smartDownloads: readSavedSmartDownloads(),
+                    wifiOnlyDownloads: readSavedWifiOnlyDownloads(),
+                  }));
+                  loadFeed();
+                }}
+              />
+            </Suspense>
           </div>
         )}
       </main>
@@ -2358,56 +2423,58 @@ export default function App() {
       <OfflineIndicator onOpenDownloads={() => setActiveTab('downloads')} />
 
       {(selectedMovie || selectedSeries) && (
-        <DetailModal
-          movie={selectedMovie}
-          series={selectedSeries}
-          relatedMovies={relatedMedia.relatedMovies}
-          relatedSeries={relatedMedia.relatedSeries}
-          progressMap={progressMap}
-          watchlistKeys={watchlistKeys}
-          favoriteKeys={favoriteKeys}
-          offlineEntries={offlineEntries}
-          onClose={() => {
-            setSelectedMovie(null);
-            setSelectedSeries(null);
-          }}
-          onSelectMovie={(m) => {
-            setSelectedSeries(null);
-            setSelectedMovie(m);
-          }}
-          onSelectSeries={(s) => {
-            setSelectedMovie(null);
-            setSelectedSeries(s);
-          }}
-          onPlay={(cType, cId, zero) => {
-            setSelectedMovie(null);
-            setSelectedSeries(null);
-            handlePlay(cType, cId, zero);
-          }}
-          onPlayOffline={(assetId, cType, cId, title) => {
-            setSelectedMovie(null);
-            setSelectedSeries(null);
-            handlePlayOffline(assetId, cType, cId, title);
-          }}
-          onDownload={handleDownload}
-          onPauseDownload={async (assetId) => {
-            await pauseOfflineDownload(assetId);
-            await refreshOfflineList();
-          }}
-          onResumeDownload={handleResumeOrRetryDownload}
-          onDeleteDownload={async (assetId) => {
-            await deleteOfflineDownload(assetId);
-            await refreshOfflineList();
-          }}
-          onToggleWatchlist={handleToggleWatchlist}
-          onToggleFavorite={async (cType, cId) => {
-            await cinemaApi.toggleFavorite(cType, cId);
-            await loadFeed();
-          }}
-          onRecommendationCreated={() => {
-            loadFeed();
-          }}
-        />
+        <Suspense fallback={null}>
+          <DetailModal
+            movie={selectedMovie}
+            series={selectedSeries}
+            relatedMovies={relatedMedia.relatedMovies}
+            relatedSeries={relatedMedia.relatedSeries}
+            progressMap={progressMap}
+            watchlistKeys={watchlistKeys}
+            favoriteKeys={favoriteKeys}
+            offlineEntries={offlineEntries}
+            onClose={() => {
+              setSelectedMovie(null);
+              setSelectedSeries(null);
+            }}
+            onSelectMovie={(m) => {
+              setSelectedSeries(null);
+              setSelectedMovie(m);
+            }}
+            onSelectSeries={(s) => {
+              setSelectedMovie(null);
+              setSelectedSeries(s);
+            }}
+            onPlay={(cType, cId, zero) => {
+              setSelectedMovie(null);
+              setSelectedSeries(null);
+              handlePlay(cType, cId, zero);
+            }}
+            onPlayOffline={(assetId, cType, cId, title) => {
+              setSelectedMovie(null);
+              setSelectedSeries(null);
+              handlePlayOffline(assetId, cType, cId, title);
+            }}
+            onDownload={handleDownload}
+            onPauseDownload={async (assetId) => {
+              await pauseOfflineDownload(assetId);
+              await refreshOfflineList();
+            }}
+            onResumeDownload={handleResumeOrRetryDownload}
+            onDeleteDownload={async (assetId) => {
+              await deleteOfflineDownload(assetId);
+              await refreshOfflineList();
+            }}
+            onToggleWatchlist={handleToggleWatchlist}
+            onToggleFavorite={async (cType, cId) => {
+              await cinemaApi.toggleFavorite(cType, cId);
+              await loadFeed();
+            }}
+            onRecommendationCreated={() => {
+              loadFeed();
+            }}
+          />
+        </Suspense>
       )}
 
       {/* Netflix Bottom-Sheet / Modal Picker for Era & Audio Languages */}
@@ -2515,40 +2582,52 @@ export default function App() {
       )}
 
       {playerSession && (
-        <VideoPlayerModal
-          session={playerSession}
-          preferences={preferences}
-          progressMap={progressMap}
-          onClose={() => setPlayerSession(null)}
-          onProgressSynced={() => {
-            if (isOnline) loadFeed();
-          }}
-          onPlaybackCompleted={(cType, cId) => {
-            void runSmartDownloadsTransition(cType, cId);
-          }}
-          onPlayNextEpisode={(epId) => {
-            const offlineNext = offlineEntries.find(
-              (d) => d.contentType === 'episode' && d.contentId === epId && d.status === 'completed',
-            );
-            if (offlineNext) {
-              void handlePlayOffline(offlineNext.assetId, 'episode', epId, offlineNext.title);
-            } else {
-              void handlePlay('episode', epId, true);
-            }
-          }}
-          onSubtitleLanguageChange={(lang) => {
-            setPreferences((prev) => ({ ...prev, subtitleLanguage: lang }));
-            writePersistentState('cinema_subtitle_lang_v1', lang);
-          }}
-          onSubtitleSizeChange={(size) => {
-            setPreferences((prev) => ({ ...prev, subtitleSize: size }));
-            writePersistentState('cinema_subtitle_size_v1', size);
-          }}
-          onAudioLanguageChange={(lang) => {
-            setPreferences((prev) => ({ ...prev, audioLanguage: lang }));
-            writePersistentState('cinema_audio_lang_v1', lang);
-          }}
-        />
+        <Suspense
+          fallback={
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-black text-xs text-zinc-300">
+              Starting player…
+            </div>
+          }
+        >
+          <VideoPlayerModal
+            session={playerSession}
+            preferences={preferences}
+            progressMap={progressMap}
+            onClose={() => setPlayerSession(null)}
+            onProgressSynced={() => {
+              if (isOnline) loadFeed();
+            }}
+            onPlaybackCompleted={(cType, cId) => {
+              void runSmartDownloadsTransition(cType, cId);
+            }}
+            onPlayNextEpisode={(epId) => {
+              const offlineNext = offlineEntries.find(
+                (d) => d.contentType === 'episode' && d.contentId === epId && d.status === 'completed',
+              );
+              if (offlineNext) {
+                void handlePlayOffline(offlineNext.assetId, 'episode', epId, offlineNext.title);
+              } else {
+                void handlePlay('episode', epId, true);
+              }
+            }}
+            onSubtitleLanguageChange={(lang) => {
+              setPreferences((prev) => ({ ...prev, subtitleLanguage: lang }));
+              writePersistentState('cinema_subtitle_lang_v1', lang);
+            }}
+            onSubtitleSizeChange={(size) => {
+              setPreferences((prev) => ({ ...prev, subtitleSize: size }));
+              writePersistentState('cinema_subtitle_size_v1', size);
+            }}
+            onAudioLanguageChange={(lang) => {
+              setPreferences((prev) => ({ ...prev, audioLanguage: lang }));
+              writePersistentState('cinema_audio_lang_v1', lang);
+            }}
+            onQualityPreferenceChange={(quality) => {
+              setPreferences((prev) => ({ ...prev, preferredQuality: quality }));
+              writePersistentState('cinema_preferred_quality_v1', quality);
+            }}
+          />
+        </Suspense>
       )}
 
       {/* Automatic Verified GitHub APK Install Prompt */}

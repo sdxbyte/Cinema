@@ -43,16 +43,42 @@ export function selectAuthorizedSource(
       dash: 3,
       mkv: 4,
     };
+    const FORMAT_DOWNLOAD_PRIORITY: Record<string, number> = {
+      mp4: 0,
+      webm: 1,
+      mkv: 2,
+      hls: 3,
+      dash: 4,
+    };
+    const normPreferred = preferredQuality?.trim().toLowerCase() || '';
+    const hasExplicitQuality = Boolean(normPreferred && normPreferred !== 'auto');
+    const matchesPreferredQuality = (label: string): boolean => {
+      if (!hasExplicitQuality) return false;
+      const l = label.trim().toLowerCase();
+      return l === normPreferred || l.includes(normPreferred);
+    };
+    const isOversized4kOrRaw = (asset: MediaAsset): boolean => {
+      const q = asset.qualityLabel.toLowerCase();
+      return q.includes('2160') || q.includes('4k') || asset.fileSizeBytes > 2_000_000_000;
+    };
+
     const orderedAssets = [...source.assets].sort((a, b) => {
       if (action === 'stream') {
         const fmtDiff = (FORMAT_WEB_PRIORITY[a.format] ?? 5) - (FORMAT_WEB_PRIORITY[b.format] ?? 5);
         if (fmtDiff !== 0) return fmtDiff;
+      } else {
+        const fmtDiff = (FORMAT_DOWNLOAD_PRIORITY[a.format] ?? 5) - (FORMAT_DOWNLOAD_PRIORITY[b.format] ?? 5);
+        if (fmtDiff !== 0) return fmtDiff;
       }
-      if (preferredQuality && a.qualityLabel === preferredQuality && b.qualityLabel !== preferredQuality) {
-        return -1;
-      }
-      if (preferredQuality && b.qualityLabel === preferredQuality && a.qualityLabel !== preferredQuality) {
-        return 1;
+
+      const aMatch = matchesPreferredQuality(a.qualityLabel);
+      const bMatch = matchesPreferredQuality(b.qualityLabel);
+      if (aMatch !== bMatch) return aMatch ? -1 : 1;
+
+      if (action === 'download' && !hasExplicitQuality) {
+        const aHeavy = isOversized4kOrRaw(a);
+        const bHeavy = isOversized4kOrRaw(b);
+        if (aHeavy !== bHeavy) return aHeavy ? 1 : -1;
       }
       return b.fileSizeBytes - a.fileSizeBytes;
     });

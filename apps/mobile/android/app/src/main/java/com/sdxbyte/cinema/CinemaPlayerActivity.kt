@@ -49,6 +49,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaSession
@@ -227,6 +228,7 @@ class CinemaPlayerActivity : AppCompatActivity() {
         }
         preferredSubLang = intent.getStringExtra(EXTRA_PREFERRED_SUB_LANG) ?: "en"
         preferredSubSize = intent.getStringExtra(EXTRA_PREFERRED_SUB_SIZE) ?: "medium"
+        selectedMaxHeight = parseQualityPreferenceHeight(intent.getStringExtra(EXTRA_PREFERRED_QUALITY))
         nextEpisodeId = intent.getStringExtra(EXTRA_NEXT_EPISODE_ID) ?: ""
         nextEpisodeTitle = intent.getStringExtra(EXTRA_NEXT_EPISODE_TITLE) ?: ""
         episodesJson = intent.getStringExtra(EXTRA_EPISODES_JSON) ?: "[]"
@@ -293,7 +295,12 @@ class CinemaPlayerActivity : AppCompatActivity() {
         buildNetflixPlayerUi(title, subtitleText, currentQualityLabel)
 
         val cacheDataSourceFactory = CinemaDownloadStore.getCacheDataSourceFactory(this)
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(15_000, 50_000, 900, 1_800)
+            .setPrioritizeTimeOverSizeThresholds(true)
+            .build()
         val exoPlayer = ExoPlayer.Builder(this)
+            .setLoadControl(loadControl)
             .setMediaSourceFactory(DefaultMediaSourceFactory(cacheDataSourceFactory))
             .setAudioAttributes(
                 Media3AudioAttributes.Builder()
@@ -400,23 +407,37 @@ class CinemaPlayerActivity : AppCompatActivity() {
         if (subsRawJson.isNotBlank()) {
             try {
                 val subsArray = JSONArray(subsRawJson)
+                val availLangs = mutableListOf<String>()
+                for (i in 0 until subsArray.length()) {
+                    val obj = subsArray.optJSONObject(i) ?: continue
+                    val lang = normalizeLangCode(obj.optString("languageCode", "en"))
+                    availLangs.add(lang)
+                }
+                val normPrefSub = normalizeLangCode(preferredSubLang)
+                val targetDefaultLang = when {
+                    preferredSubLang == "off" -> ""
+                    availLangs.any { it == normPrefSub } -> normPrefSub
+                    availLangs.any { it == "en" } -> "en"
+                    availLangs.any { it == "hi" } -> "hi"
+                    else -> availLangs.firstOrNull().orEmpty()
+                }
                 val configs = mutableListOf<MediaItem.SubtitleConfiguration>()
                 for (i in 0 until subsArray.length()) {
                     val obj = subsArray.optJSONObject(i) ?: continue
                     val subUrl = obj.optString("url")
                     if (subUrl.isBlank()) continue
                     val lang = obj.optString("languageCode", "en")
+                    val normSubCode = normalizeLangCode(lang)
                     val label = obj.optString("label", languageDisplayName(lang))
                     val subPath = (Uri.parse(subUrl).path ?: subUrl).lowercase(Locale.US)
                     val isProxiedVtt = subPath.contains("/api/subtitles/") || subPath.endsWith(".vtt")
                     val isSrt = !isProxiedVtt && subPath.endsWith(".srt")
                     val subMime = if (isSrt) MimeTypes.APPLICATION_SUBRIP else MimeTypes.TEXT_VTT
-                    val subMatches = preferredSubLang != "off" &&
-                        normalizeLangCode(lang) == normalizeLangCode(preferredSubLang)
+                    val subMatches = targetDefaultLang.isNotBlank() && normSubCode == targetDefaultLang
                     configs.add(
                         MediaItem.SubtitleConfiguration.Builder(Uri.parse(subUrl))
                             .setMimeType(subMime)
-                            .setLanguage(normalizeLangCode(lang))
+                            .setLanguage(normSubCode)
                             .setLabel(label)
                             .setSelectionFlags(if (subMatches) C.SELECTION_FLAG_DEFAULT else 0)
                             .build()
@@ -444,6 +465,7 @@ class CinemaPlayerActivity : AppCompatActivity() {
             remuxBaseOffsetMs = 0L
             seekTargetMs = max(0L, positionMs)
         }
+        reappliedInitialSubPref = false
         currentStreamUrl = resolvedUrl
         currentFormat = format
         exo.setMediaItem(buildMediaItem(resolvedUrl, format))
@@ -593,7 +615,7 @@ class CinemaPlayerActivity : AppCompatActivity() {
         titleCol.addView(subtitleStatusTv)
         topBar.addView(titleCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
 
-        qualityBtn = actionChip(qualityLabel) {
+        qualityBtn = actionChip(formatQualityButtonBadge()) {
             openQualityModal()
         }
         topBar.addView(qualityBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(38)).apply {
@@ -1042,6 +1064,14 @@ class CinemaPlayerActivity : AppCompatActivity() {
         val tracks = exo.currentTracks
         val audioGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
         val totalEmbeddedAudio = audioGroups.sumOf { it.length }
+        val hintTrackLangs = try {
+            val arr = JSONArray(audioTracksJson)
+            (0 until arr.length()).mapNotNull { idx ->
+                arr.optString(idx).trim().takeIf { it.isNotBlank() }?.let { normalizeLangCode(it) }
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
         var audioOptionIdx = 0
         var hasActiveEmbedded = false
 
@@ -1057,10 +1087,11 @@ class CinemaPlayerActivity : AppCompatActivity() {
                     val normCode = when {
                         !isUnknownLang -> normalizeLangCode(rawLang)
                         totalEmbeddedAudio == 1 -> primaryAudioLanguage
+                        audioOptionIdx < hintTrackLangs.size -> hintTrackLangs[audioOptionIdx]
                         else -> ""
                     }
                     val label = fmt.label ?: when {
-                        normCode.isNotBlank() -> "${languageDisplayName(normCode)}${if (audioOptionIdx == 0) " [Original]" else ""}"
+                        normCode.isNotBlank() -> "${languageDisplayName(normCode)}${if (audioOptionIdx == 0) " [Original]" else " (Track ${audioOptionIdx + 1})"}"
                         else -> "Audio Track ${audioOptionIdx + 1}"
                     }
                     val isSelected = group.isTrackSelected(trackIdx)
@@ -1091,76 +1122,92 @@ class CinemaPlayerActivity : AppCompatActivity() {
             }
         }
 
-        // Also expose all distinct dubbed MP4/MKV and /api/media/remux variants without collapsing or faking tracks
-        try {
-            val streams = JSONArray(availableStreamsJson)
-            val seenStreamVariantKeys = mutableSetOf<String>()
-            val activeCleanUrl = stripRemuxStartParam(currentStreamUrl)
-            for (i in 0 until streams.length()) {
-                val obj = streams.optJSONObject(i) ?: continue
-                val url = obj.optString("streamUrl").trim()
-                if (url.isBlank()) continue
-                val cleanUrl = stripRemuxStartParam(url)
-                val fmt = obj.optString("format", "mp4")
-                val qLabel = obj.optString("qualityLabel", "HD")
-                val isRemux = obj.optBoolean("isRemux", isRemuxStreamUrl(url))
-                val langs = obj.optJSONArray("audioTracks")
+        // Expose deduplicated Audio languages from availableStreamsJson, preserving the chosen Pixel resolution
+        val activeCleanUrl = stripRemuxStartParam(currentStreamUrl)
+        val streamCandidates = parseStreamCandidates()
+        val langBuckets = linkedMapOf<String, MutableList<StreamCandidate>>()
 
-                // Skip repeating the exact already-loaded stream if ExoPlayer already enumerated its embedded tracks
-                if (cleanUrl == activeCleanUrl && hasActiveEmbedded) continue
+        for (cand in streamCandidates) {
+            if (cand.url.isBlank()) continue
+            val cleanCand = stripRemuxStartParam(cand.url)
+            if (cleanCand == activeCleanUrl && hasActiveEmbedded) continue
 
-                val langCount = langs?.length() ?: 0
-                if (langCount == 0) {
-                    val key = "$cleanUrl|und"
-                    if (!seenStreamVariantKeys.add(key)) continue
-                    val rowLabel = "$qLabel (${fmt.uppercase(Locale.US)})"
-                    val isSelected = cleanUrl == activeCleanUrl
-                    audioOptionIdx += 1
-                    audioCol.addView(optionRow(rowLabel, isSelected) {
-                        val absPosMs = remuxBaseOffsetMs + max(0L, exo.currentPosition)
-                        currentQualityLabel = qLabel
-                        qualityBtn.text = qLabel
-                        loadStreamMediaItem(url, fmt, absPosMs)
-                        showOsd("Audio: $rowLabel")
-                        closeModal()
-                    })
-                    continue
+            val langs = if (cand.audioTracks.isEmpty()) listOf("und") else cand.audioTracks
+            langs.forEachIndexed { j, rawLang ->
+                val isUnknown = rawLang.isBlank() || rawLang.equals("und", ignoreCase = true) || rawLang.equals("unknown", ignoreCase = true)
+                val code = if (isUnknown) "und" else normalizeLangCode(rawLang)
+                val bucketKey = if (cand.isRemux) {
+                    "remux:$code:${cand.audioStreamIndex ?: j}"
+                } else if (code == "und") {
+                    "und:$cleanCand"
+                } else {
+                    "lang:$code"
                 }
-
-                for (j in 0 until langCount) {
-                    val rawLang = langs?.optString(j).orEmpty().trim()
-                    val isUnknown = rawLang.isBlank() || rawLang.equals("und", ignoreCase = true)
-                    val code = if (isUnknown) "und" else normalizeLangCode(rawLang)
-                    val key = "$cleanUrl|$code"
-                    if (!seenStreamVariantKeys.add(key)) continue
-
-                    val langDisplay = if (code == "und") "Audio Track ${j + 1}" else languageDisplayName(code)
-                    val rowLabel = if (isRemux) {
-                        qLabel.substringBefore(" · ").ifBlank { langDisplay }
-                    } else {
-                        "$langDisplay ($qLabel${if (fmt.equals("mkv", ignoreCase = true)) " MKV" else ""})"
-                    }
-                    val isSelected = cleanUrl == activeCleanUrl && (code == "und" || primaryAudioLanguage == code)
-                    audioOptionIdx += 1
-                    audioCol.addView(optionRow(rowLabel, isSelected) {
-                        if (code != "und") primaryAudioLanguage = code
-                        val absPosMs = remuxBaseOffsetMs + max(0L, exo.currentPosition)
-                        if (!fmt.equals("mkv", ignoreCase = true) && !isRemuxStreamUrl(url)) {
-                            fallbackStreamUrl = url
-                            fallbackFormat = fmt
-                            fallbackQualityLabel = qLabel
-                        }
-                        triedMkvFallback = false
-                        currentQualityLabel = qLabel
-                        qualityBtn.text = qLabel
-                        applyAudioAndSubtitlePreferences(exo)
-                        loadStreamMediaItem(url, fmt, absPosMs)
-                        showOsd("Audio: $rowLabel")
-                        closeModal()
-                    })
-                }
+                langBuckets.getOrPut(bucketKey) { mutableListOf() }.add(cand)
             }
-        } catch (_: Exception) {
+        }
+
+        data class StreamAudioEntry(
+            val rowLabel: String,
+            val code: String,
+            val cand: StreamCandidate,
+            val isSelected: Boolean,
+            val rank: Int
+        )
+        val entries = mutableListOf<StreamAudioEntry>()
+        for ((bucketKey, bucketCands) in langBuckets) {
+            val code = when {
+                bucketKey.startsWith("lang:") -> bucketKey.removePrefix("lang:")
+                bucketKey.startsWith("remux:") -> bucketKey.removePrefix("remux:").substringBefore(":")
+                else -> "und"
+            }
+            val best = selectBestStreamForAudioAndPixels(
+                bucketCands,
+                if (code == "und") null else code,
+                selectedMaxHeight
+            ) ?: bucketCands.firstOrNull() ?: continue
+
+            val langDisplay = if (code == "und") "Audio Track ${audioOptionIdx + entries.size + 1}" else languageDisplayName(code)
+            val isOrig = code != "und" && code == normalizeLangCode(intent.getStringExtra(EXTRA_AUDIO_LANGUAGE) ?: "en")
+            val rowLabel = when {
+                code == "und" -> langDisplay
+                best.fmt.equals("mkv", ignoreCase = true) && !best.isRemux -> "$langDisplay (MKV)"
+                isOrig -> "$langDisplay [Original]"
+                else -> "$langDisplay (Dubbed)"
+            }
+            val isSelected = stripRemuxStartParam(best.url) == activeCleanUrl && (code == "und" || primaryAudioLanguage == code)
+            val focusRank = when (code) {
+                "en" -> 0
+                "hi" -> 1
+                else -> 2
+            }
+            entries.add(StreamAudioEntry(rowLabel, code, best, isSelected, focusRank))
+        }
+
+        entries.sortedBy { it.rank }.forEach { entry ->
+            audioOptionIdx += 1
+            audioCol.addView(optionRow(entry.rowLabel, entry.isSelected) {
+                if (entry.code != "und") primaryAudioLanguage = entry.code
+                val bestForPixels = if (entry.code != "und") {
+                    selectBestStreamForAudioAndPixels(streamCandidates, entry.code, selectedMaxHeight) ?: entry.cand
+                } else {
+                    entry.cand
+                }
+                val absPosMs = remuxBaseOffsetMs + max(0L, exo.currentPosition)
+                if (!bestForPixels.fmt.equals("mkv", ignoreCase = true) && !isRemuxStreamUrl(bestForPixels.url)) {
+                    fallbackStreamUrl = bestForPixels.url
+                    fallbackFormat = bestForPixels.fmt
+                    fallbackQualityLabel = bestForPixels.qLabel
+                }
+                triedMkvFallback = false
+                val pxH = extractPixelHeight(bestForPixels.qLabel, bestForPixels.url)
+                currentQualityLabel = if (selectedMaxHeight > 0) formatPixelTierLabel(selectedMaxHeight) else if (pxH > 0) formatPixelTierLabel(pxH) else bestForPixels.qLabel
+                qualityBtn.text = formatQualityButtonBadge()
+                applyAudioAndSubtitlePreferences(exo)
+                loadStreamMediaItem(bestForPixels.url, bestForPixels.fmt, absPosMs)
+                showOsd("Audio: ${entry.rowLabel}")
+                closeModal()
+            })
         }
 
         if (audioOptionIdx == 0) {
@@ -1184,6 +1231,15 @@ class CinemaPlayerActivity : AppCompatActivity() {
             closeModal()
         })
 
+        data class SubTrackOption(
+            val group: Tracks.Group,
+            val trackIdx: Int,
+            val code: String,
+            val label: String,
+            val isSelected: Boolean,
+            val rank: Int
+        )
+        val subOptions = mutableListOf<SubTrackOption>()
         var subIdx = 0
         textGroups.forEach { group ->
             for (trackIdx in 0 until group.length) {
@@ -1193,22 +1249,30 @@ class CinemaPlayerActivity : AppCompatActivity() {
                 val label = fmt.label ?: if (rawLang.isNotBlank()) languageDisplayName(code) else "Subtitle ${subIdx + 1}"
                 subIdx += 1
                 val isSelected = !textDisabled && group.isTrackSelected(trackIdx)
-                val subCodes = listOfNotNull(code, toIso639Two(code)).toTypedArray()
-                subCol.addView(optionRow(label, isSelected) {
-                    manualSubChoiceMade = true
-                    preferredSubLang = code
-                    exo.trackSelectionParameters = exo.trackSelectionParameters
-                        .buildUpon()
-                        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
-                        .clearOverridesOfType(C.TRACK_TYPE_TEXT)
-                        .setPreferredTextLanguages(*subCodes)
-                        .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, trackIdx))
-                        .build()
-                    updateSubtitleStatusLabel(exo.currentTracks)
-                    showOsd("Subtitles: $label")
-                    closeModal()
-                })
+                val rank = when (code) {
+                    "en" -> 0
+                    "hi" -> 1
+                    else -> 2
+                }
+                subOptions.add(SubTrackOption(group, trackIdx, code, label, isSelected, rank))
             }
+        }
+        subOptions.sortedBy { it.rank }.forEach { opt ->
+            val subCodes = listOfNotNull(opt.code, toIso639Two(opt.code)).toTypedArray()
+            subCol.addView(optionRow(opt.label, opt.isSelected) {
+                manualSubChoiceMade = true
+                preferredSubLang = opt.code
+                exo.trackSelectionParameters = exo.trackSelectionParameters
+                    .buildUpon()
+                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                    .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                    .setPreferredTextLanguages(*subCodes)
+                    .setOverrideForType(TrackSelectionOverride(opt.group.mediaTrackGroup, opt.trackIdx))
+                    .build()
+                updateSubtitleStatusLabel(exo.currentTracks)
+                showOsd("Subtitles: ${opt.label}")
+                closeModal()
+            })
         }
 
         if (subIdx == 0) {
@@ -1349,47 +1413,57 @@ class CinemaPlayerActivity : AppCompatActivity() {
         header.addView(actionChip("Close") { closeModal() })
         card.addView(header)
 
-        var addedStreams = 0
-        try {
-            val streams = JSONArray(availableStreamsJson)
-            if (streams.length() > 1) {
-                val activeCleanUrl = stripRemuxStartParam(currentStreamUrl)
-                for (i in 0 until streams.length()) {
-                    val obj = streams.optJSONObject(i) ?: continue
-                    val qLabel = obj.optString("qualityLabel", "HD")
-                    val url = obj.optString("streamUrl")
-                    val fmt = obj.optString("format", "mp4")
-                    if (url.isBlank()) continue
-                    addedStreams += 1
-                    card.addView(optionRow("$qLabel (${fmt.uppercase(Locale.US)})", stripRemuxStartParam(url) == activeCleanUrl) {
-                        val absPosMs = remuxBaseOffsetMs + max(0L, exo.currentPosition)
-                        currentQualityLabel = qLabel
-                        qualityBtn.text = qLabel
-                        loadStreamMediaItem(url, fmt, absPosMs)
-                        showOsd("Quality: $qLabel")
-                        closeModal()
-                    })
-                }
-            }
-        } catch (_: Exception) {
+        val candidates = parseStreamCandidates()
+        val matchingAudioNonMkv = candidates.filter { !it.fmt.equals("mkv", true) && it.audioTracks.contains(primaryAudioLanguage) }
+        val matchingAudioAny = candidates.filter { it.audioTracks.contains(primaryAudioLanguage) }
+        val fallbackNonMkv = candidates.filter { !it.fmt.equals("mkv", true) }
+        val pool = when {
+            matchingAudioNonMkv.isNotEmpty() -> matchingAudioNonMkv
+            matchingAudioAny.isNotEmpty() -> matchingAudioAny
+            fallbackNonMkv.isNotEmpty() -> fallbackNonMkv
+            else -> candidates
         }
 
-        if (addedStreams <= 1) {
-            listOf(-1 to "Auto (Best Available)", 1080 to "High (Up to 1080p)", 720 to "Standard (Up to 720p)", 480 to "Data Saver (480p)").forEach { (maxH, label) ->
-                card.addView(optionRow(label, selectedMaxHeight == maxH) {
-                    selectedMaxHeight = maxH
-                    val builder = exo.trackSelectionParameters.buildUpon()
-                    if (maxH <= 0) {
-                        builder.clearVideoSizeConstraints()
-                        qualityBtn.text = currentQualityLabel
-                    } else {
-                        builder.setMaxVideoSize(maxH * 16 / 9, maxH)
-                        qualityBtn.text = "${maxH}p"
-                    }
-                    exo.trackSelectionParameters = builder.build()
-                    closeModal()
-                })
-            }
+        val distinctPixelHeights = pool
+            .mapNotNull { cand -> extractPixelHeight(cand.qLabel, cand.url).takeIf { it > 0 } }
+            .distinct()
+            .sortedDescending()
+
+        val pixelChoices: List<Pair<Int, String>> = if (distinctPixelHeights.size > 1) {
+            listOf(-1 to "Auto (Best Available)") + distinctPixelHeights.map { h -> h to formatPixelTierLabel(h) }
+        } else {
+            listOf(
+                -1 to "Auto (Best Available)",
+                1080 to "1080p Full HD",
+                720 to "720p HD",
+                480 to "480p SD",
+                360 to "360p"
+            )
+        }
+
+        val activeCleanUrl = stripRemuxStartParam(currentStreamUrl)
+        pixelChoices.forEach { (maxH, label) ->
+            card.addView(optionRow(label, selectedMaxHeight == maxH) {
+                selectedMaxHeight = maxH
+                applyAudioAndSubtitlePreferences(exo)
+
+                val matchedStream = if (distinctPixelHeights.size > 1) {
+                    selectBestStreamForAudioAndPixels(candidates, primaryAudioLanguage, maxH)
+                } else null
+
+                if (matchedStream != null && stripRemuxStartParam(matchedStream.url) != activeCleanUrl) {
+                    val absPosMs = remuxBaseOffsetMs + max(0L, exo.currentPosition)
+                    currentQualityLabel = if (maxH > 0) formatPixelTierLabel(maxH) else label
+                    qualityBtn.text = formatQualityButtonBadge()
+                    loadStreamMediaItem(matchedStream.url, matchedStream.fmt, absPosMs)
+                } else {
+                    currentQualityLabel = if (maxH > 0) formatPixelTierLabel(maxH) else "Auto"
+                    qualityBtn.text = formatQualityButtonBadge()
+                    updateSubtitleStatusLabel(exo.currentTracks)
+                }
+                showOsd("Quality: $label")
+                closeModal()
+            })
         }
 
         modalContainer.addView(
@@ -1492,20 +1566,141 @@ class CinemaPlayerActivity : AppCompatActivity() {
     private fun applyAudioAndSubtitlePreferences(exo: ExoPlayer) {
         val disabled = preferredSubLang == "off"
         val normAudio = normalizeLangCode(primaryAudioLanguage)
-        val audioCodes = listOfNotNull(normAudio, toIso639Two(normAudio)).toTypedArray()
+        val audioCodes = listOfNotNull(normAudio, toIso639Two(normAudio)).distinct().toTypedArray()
         val normSub = normalizeLangCode(preferredSubLang)
-        val subCodes = listOfNotNull(normSub, toIso639Two(normSub)).toTypedArray()
+        val subCodes = listOfNotNull(
+            normSub,
+            toIso639Two(normSub),
+            "en",
+            "eng",
+            "hi",
+            "hin"
+        ).distinct().toTypedArray()
 
-        exo.trackSelectionParameters = exo.trackSelectionParameters
+        val builder = exo.trackSelectionParameters
             .buildUpon()
+            .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+            .clearOverridesOfType(C.TRACK_TYPE_TEXT)
             .setPreferredAudioLanguages(*audioCodes)
             .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, disabled)
             .apply {
                 if (!disabled && preferredSubLang.isNotBlank()) {
                     setPreferredTextLanguages(*subCodes)
                 }
+                if (selectedMaxHeight > 0) {
+                    setMaxVideoSize(selectedMaxHeight * 16 / 9, selectedMaxHeight)
+                } else {
+                    clearVideoSizeConstraints()
+                }
             }
-            .build()
+        exo.trackSelectionParameters = builder.build()
+    }
+
+    private data class StreamCandidate(
+        val url: String,
+        val fmt: String,
+        val qLabel: String,
+        val fileSizeBytes: Long,
+        val isRemux: Boolean,
+        val audioStreamIndex: Int?,
+        val audioTracks: List<String>
+    )
+
+    private fun extractPixelHeight(qLabel: String?, url: String?): Int {
+        val combined = "${qLabel.orEmpty()} ${url.orEmpty()}".lowercase(Locale.US)
+        return when {
+            Regex("""(?:\b4k\b|2160p|3840x2160)""").containsMatchIn(combined) -> 2160
+            Regex("""(?:1080p|1920x1080|\bfhd\b|full\s*hd)""").containsMatchIn(combined) -> 1080
+            Regex("""(?:720p|1280x720)""").containsMatchIn(combined) -> 720
+            Regex("""(?:480p|854x480|720x480|\bsd\b)""").containsMatchIn(combined) -> 480
+            Regex("""(?:360p|640x360)""").containsMatchIn(combined) -> 360
+            Regex("""240p""").containsMatchIn(combined) -> 240
+            else -> 0
+        }
+    }
+
+    private fun formatPixelTierLabel(height: Int): String = when {
+        height <= 0 -> "Auto (Best Available)"
+        height >= 2160 -> "4K (2160p)"
+        height >= 1080 -> "1080p Full HD"
+        height >= 720 -> "720p HD"
+        height >= 480 -> "480p SD"
+        else -> "${height}p"
+    }
+
+    private fun parseQualityPreferenceHeight(pref: String?): Int {
+        val cleaned = pref?.trim()?.lowercase(Locale.US).orEmpty()
+        if (cleaned.isBlank() || cleaned == "auto" || cleaned.startsWith("auto")) return -1
+        val h = extractPixelHeight(cleaned, null)
+        return if (h > 0) h else -1
+    }
+
+    private fun formatQualityButtonBadge(): String {
+        if (selectedMaxHeight > 0) return if (selectedMaxHeight >= 2160) "4K" else "${selectedMaxHeight}p"
+        val h = extractPixelHeight(currentQualityLabel, currentStreamUrl)
+        if (h > 0) return if (h >= 2160) "4K" else "${h}p"
+        return currentQualityLabel.ifBlank { "HD" }
+    }
+
+    private fun parseStreamCandidates(): List<StreamCandidate> {
+        val list = mutableListOf<StreamCandidate>()
+        try {
+            val streams = JSONArray(availableStreamsJson)
+            for (i in 0 until streams.length()) {
+                val obj = streams.optJSONObject(i) ?: continue
+                val url = obj.optString("streamUrl").trim()
+                if (url.isBlank()) continue
+                val fmt = obj.optString("format", "mp4")
+                val qLabel = obj.optString("qualityLabel", "HD")
+                val size = obj.optLong("fileSizeBytes", 0L)
+                val isRemux = obj.optBoolean("isRemux", isRemuxStreamUrl(url))
+                val audioIdx = if (obj.has("audioStreamIndex") && !obj.isNull("audioStreamIndex")) obj.optInt("audioStreamIndex") else null
+                val langsArr = obj.optJSONArray("audioTracks")
+                val langs = mutableListOf<String>()
+                if (langsArr != null) {
+                    for (j in 0 until langsArr.length()) {
+                        val raw = langsArr.optString(j).trim()
+                        if (raw.isNotBlank() && !raw.equals("und", true) && !raw.equals("unknown", true)) {
+                            langs.add(normalizeLangCode(raw))
+                        }
+                    }
+                }
+                list.add(StreamCandidate(url, fmt, qLabel, size, isRemux, audioIdx, langs))
+            }
+        } catch (_: Exception) {
+        }
+        return list
+    }
+
+    private fun selectBestStreamForAudioAndPixels(
+        candidates: List<StreamCandidate>,
+        targetAudio: String?,
+        targetMaxHeight: Int
+    ): StreamCandidate? {
+        if (candidates.isEmpty()) return null
+        val normAudio = targetAudio?.trim()?.takeIf { it.isNotBlank() && !it.equals("und", true) }?.let { normalizeLangCode(it) }
+        val audioFiltered = if (normAudio != null) {
+            candidates.filter { it.audioTracks.contains(normAudio) }
+        } else emptyList()
+        val pool = if (audioFiltered.isNotEmpty()) audioFiltered else candidates
+        val nonMkv = pool.filter { !it.fmt.equals("mkv", ignoreCase = true) }
+        val playable = if (nonMkv.isNotEmpty()) nonMkv else pool
+
+        return playable.minWithOrNull { a, b ->
+            val hA = extractPixelHeight(a.qLabel, a.url).let { if (it > 0) it else 720 }
+            val hB = extractPixelHeight(b.qLabel, b.url).let { if (it > 0) it else 720 }
+            if (targetMaxHeight > 0) {
+                val exactDiff = (if (hA == targetMaxHeight) 0 else 1) - (if (hB == targetMaxHeight) 0 else 1)
+                if (exactDiff != 0) return@minWithOrNull exactDiff
+                val aUnder = if (hA <= targetMaxHeight) 0 else 1
+                val bUnder = if (hB <= targetMaxHeight) 0 else 1
+                if (aUnder != bUnder) return@minWithOrNull aUnder - bUnder
+                if (hA != hB) return@minWithOrNull if (aUnder == 0) hB - hA else hA - hB
+            } else if (hA != hB) {
+                return@minWithOrNull hB - hA
+            }
+            b.fileSizeBytes.compareTo(a.fileSizeBytes)
+        }
     }
 
     private fun applyCaptionStyle() {
@@ -1543,7 +1738,8 @@ class CinemaPlayerActivity : AppCompatActivity() {
         val activeSubIdx = activeSubGroup?.let { g -> (0 until g.length).firstOrNull { g.isTrackSelected(it) } ?: 0 } ?: 0
         val activeSub = activeSubGroup?.getTrackFormat(activeSubIdx)
         val subPart = activeSub?.let { " · ${it.label ?: languageDisplayName(it.language ?: "en")} Subtitles" } ?: ""
-        subtitleStatusTv.text = "$currentQualityLabel · $audioName$subPart"
+        val cleanPx = if (selectedMaxHeight > 0) formatPixelTierLabel(selectedMaxHeight) else formatPixelTierLabel(extractPixelHeight(currentQualityLabel, currentStreamUrl).let { if (it > 0) it else 720 })
+        subtitleStatusTv.text = "$cleanPx · $audioName$subPart"
     }
 
     private fun toggleLock(lock: Boolean) {
@@ -1889,6 +2085,7 @@ class CinemaPlayerActivity : AppCompatActivity() {
             putExtra(RESULT_SELECTED_AUDIO_LANG, primaryAudioLanguage)
             putExtra(RESULT_SELECTED_SUB_LANG, preferredSubLang)
             putExtra(RESULT_SELECTED_SUB_SIZE, preferredSubSize)
+            putExtra(RESULT_SELECTED_QUALITY, if (selectedMaxHeight > 0) "${selectedMaxHeight}p" else "auto")
             selectedEpisodeResultId?.let { putExtra(RESULT_SELECTED_EPISODE_ID, it) }
         }
         setResult(Activity.RESULT_OK, result)
@@ -1918,6 +2115,7 @@ class CinemaPlayerActivity : AppCompatActivity() {
         const val EXTRA_AVAILABLE_STREAMS_JSON = "availableStreamsJson"
         const val EXTRA_PREFERRED_SUB_LANG = "preferredSubtitleLanguage"
         const val EXTRA_PREFERRED_SUB_SIZE = "preferredSubtitleSize"
+        const val EXTRA_PREFERRED_QUALITY = "preferredQuality"
         const val EXTRA_START_SECONDS = "startSeconds"
         const val EXTRA_SUBTITLES_JSON = "subtitlesJson"
         const val EXTRA_EPISODES_JSON = "episodesJson"
@@ -1929,5 +2127,6 @@ class CinemaPlayerActivity : AppCompatActivity() {
         const val RESULT_SELECTED_AUDIO_LANG = "selectedAudioLanguage"
         const val RESULT_SELECTED_SUB_LANG = "selectedSubtitleLanguage"
         const val RESULT_SELECTED_SUB_SIZE = "selectedSubtitleSize"
+        const val RESULT_SELECTED_QUALITY = "selectedQualityPreference"
     }
 }

@@ -125,7 +125,8 @@ export async function fetchArchiveFilesMetadata(
   }
 }
 
-const probeCache = new Map<string, { expiresAt: number; data: RemoteStreamProbeResult }>();
+const probeCache = new Map<string, { expiresAt: number; data: RemoteStreamProbeResult | null }>();
+const NEGATIVE_PROBE_TTL_MS = 10 * 60 * 1000;
 
 export async function probeRemoteStreams(url: string, fallbackLang = 'en'): Promise<RemoteStreamProbeResult | null> {
   if (!hasFfmpegBinaries() || !isAllowedRemoteMediaHost(url)) return null;
@@ -138,7 +139,7 @@ export async function probeRemoteStreams(url: string, fallbackLang = 'en'): Prom
     const { stdout } = await execFileAsync(
       'ffprobe',
       ['-v', 'quiet', '-print_format', 'json', '-show_streams', url],
-      { timeout: 5500, maxBuffer: 2_000_000 },
+      { timeout: 3000, maxBuffer: 2_000_000 },
     );
     const parsed = JSON.parse(stdout) as {
       streams?: Array<{
@@ -212,6 +213,7 @@ export async function probeRemoteStreams(url: string, fallbackLang = 'en'): Prom
     probeCache.set(url, { expiresAt: Date.now() + CACHE_TTL_MS, data });
     return data;
   } catch {
+    probeCache.set(url, { expiresAt: Date.now() + NEGATIVE_PROBE_TTL_MS, data: null });
     return null;
   }
 }

@@ -11,6 +11,7 @@ import java.net.URL
 import java.nio.ByteBuffer
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -22,15 +23,29 @@ import java.util.concurrent.atomic.AtomicReference
  * High-speed multi-segment parallel HTTP Range downloader stored privately inside
  * `context.filesDir/cinema_offline_fast`. Supports pause, exact segment resume,
  * startup interrupted-download recovery, safe cross-host CDN redirect validation,
- * and SHA-256 verification without external storage or system DownloadManager UI.
+ * slow-socket stall recovery, and SHA-256 verification without external storage.
  */
 object CinemaFastDownloader {
 
-    private const val CHUNK_THRESHOLD_BYTES = 8L * 1024L * 1024L // 8 MB
-    private const val MAX_WORKERS = 6
-    private const val MIN_SEGMENT_BYTES = 2L * 1024L * 1024L // 2 MB
-    private const val IO_BUFFER_BYTES = 128 * 1024
+    private const val CHUNK_THRESHOLD_BYTES = 4L * 1024L * 1024L // 4 MB
+    private const val MAX_WORKERS = 12
+    private const val SEGMENT_CHUNK_BYTES = 3L * 1024L * 1024L // 3 MB dynamic chunks
+    private const val MAX_CHUNK_COUNT = 512
+    private const val IO_BUFFER_BYTES = 256 * 1024
     private const val MAX_REDIRECTS = 6
+    private const val CONNECT_TIMEOUT_MS = 10_000
+    private const val READ_TIMEOUT_MS = 8_000
+    private const val STALL_CHECK_AFTER_MS = 5_000L
+    private const val MIN_STALL_BYTES_PER_SEC = 48_000L // 48 KB/s fast CDN failover
+    private const val STATE_FLUSH_INTERVAL_MS = 900L
+
+    init {
+        try {
+            System.setProperty("http.maxConnections", "48")
+            System.setProperty("http.keepAlive", "true")
+        } catch (_: Exception) {
+        }
+    }
 
     data class SegmentState(
         val index: Int,
@@ -74,7 +89,7 @@ object CinemaFastDownloader {
         val mode: AtomicReference<String> = AtomicReference("pause")
     )
 
-    private val queueExecutor = Executors.newFixedThreadPool(2)
+    private val queueExecutor = Executors.newFixedThreadPool(4)
     private val activeJobs = ConcurrentHashMap<String, ActiveJob>()
     private val stateLock = Any()
 
@@ -438,98 +453,133 @@ object CinemaFastDownloader {
         val pendingSegments = entry.segments.filter { !it.done && it.downloaded < it.length }
         if (pendingSegments.isEmpty()) return
 
+        val workQueue = ConcurrentLinkedQueue(pendingSegments)
         val initialDownloaded = entry.segments.sumOf { it.downloaded }
         val totalBytesDownloaded = AtomicLong(initialDownloaded)
-        val startedAtMs = System.currentTimeMillis()
-        val sessionBytes = AtomicLong(0L)
+        val windowStartMs = AtomicLong(System.currentTimeMillis())
+        val windowBytes = AtomicLong(0L)
+        val currentSpeed = AtomicLong(0L)
         val lastFlushMs = AtomicLong(0L)
         val workerError = AtomicReference<Exception?>(null)
 
         val workerCount = pendingSegments.size.coerceAtMost(MAX_WORKERS)
         val pool = Executors.newFixedThreadPool(workerCount)
-        val latch = CountDownLatch(pendingSegments.size)
+        val latch = CountDownLatch(workerCount)
 
         RandomAccessFile(partFile, "rw").use { raf ->
             val channel = raf.channel
-            for (seg in pendingSegments) {
+            for (workerIdx in 0 until workerCount) {
                 pool.execute {
+                    val buf = ByteArray(IO_BUFFER_BYTES)
                     try {
-                        var attempts = 0
-                        while (!seg.done && !job.cancelFlag.get() && workerError.get() == null) {
-                            val reqStart = seg.start + seg.downloaded
-                            if (reqStart > seg.end) {
-                                seg.done = true
-                                break
-                            }
-                            try {
-                                val conn = openConnectionFollowingRedirects(sourceUrl, "GET", reqStart, seg.end)
-                                try {
-                                    val code = conn.responseCode
-                                    // Strict Range safety: if reqStart > 0L, server MUST honor 206 Partial Content
-                                    // so offset-0 bytes are never accidentally written to reqStart.
-                                    if (reqStart > 0L) {
-                                        if (code != HttpURLConnection.HTTP_PARTIAL) {
-                                            throw IllegalStateException("Server ignored Range header (HTTP $code) on segment ${seg.index}")
-                                        }
-                                    } else if (code != HttpURLConnection.HTTP_PARTIAL && code != HttpURLConnection.HTTP_OK) {
-                                        throw IllegalStateException("HTTP $code for segment ${seg.index}")
-                                    }
-
-                                    val buf = ByteArray(IO_BUFFER_BYTES)
-                                    var writePos = reqStart
-                                    conn.inputStream.use { input ->
-                                        while (!job.cancelFlag.get() && workerError.get() == null) {
-                                            val read = input.read(buf)
-                                            if (read == -1) break
-                                            val remainingForSeg = (seg.end - writePos + 1L).toInt().coerceAtLeast(0)
-                                            val toWrite = read.coerceAtMost(remainingForSeg)
-                                            if (toWrite <= 0) break
-
-                                            val bb = ByteBuffer.wrap(buf, 0, toWrite)
-                                            while (bb.hasRemaining()) {
-                                                writePos += channel.write(bb, writePos)
-                                            }
-                                            seg.downloaded += toWrite
-                                            val totalDone = totalBytesDownloaded.addAndGet(toWrite.toLong())
-                                            val gained = sessionBytes.addAndGet(toWrite.toLong())
-
-                                            val now = System.currentTimeMillis()
-                                            val prevFlush = lastFlushMs.get()
-                                            if (now - prevFlush >= 450L && lastFlushMs.compareAndSet(prevFlush, now)) {
-                                                val elapsedSec = ((now - startedAtMs) / 1000.0).coerceAtLeast(0.25)
-                                                val speed = (gained / elapsedSec).toLong().coerceAtLeast(0L)
-                                                val remBytes = (entry.totalBytes - totalDone).coerceAtLeast(0L)
-                                                val eta = if (speed > 0L) remBytes / speed else 0L
-                                                writeEntry(
-                                                    context,
-                                                    entry.copy(
-                                                        bytesDownloaded = totalDone,
-                                                        speedBytesPerSec = speed,
-                                                        etaSeconds = eta,
-                                                        status = "downloading",
-                                                        updatedAt = now
-                                                    )
-                                                )
-                                            }
-                                        }
-                                    }
-                                    if (seg.downloaded >= seg.length) {
-                                        seg.done = true
-                                    } else if (!job.cancelFlag.get()) {
-                                        attempts += 1
-                                        if (attempts > 4) throw IllegalStateException("Segment ${seg.index} truncated early")
-                                    }
-                                } finally {
-                                    conn.disconnect()
-                                }
-                            } catch (e: Exception) {
-                                if (job.cancelFlag.get()) break
-                                attempts += 1
-                                if (attempts > 4) {
-                                    workerError.compareAndSet(null, e)
+                        while (!job.cancelFlag.get() && workerError.get() == null) {
+                            val seg = workQueue.poll() ?: break
+                            var attempts = 0
+                            var activeUrl = sourceUrl
+                            while (!seg.done && !job.cancelFlag.get() && workerError.get() == null) {
+                                val reqStart = seg.start + seg.downloaded
+                                if (reqStart > seg.end) {
+                                    seg.done = true
                                     break
                                 }
-                                Thread.sleep((400L * attempts).coerceAtMost(2000L))
+                                val attemptStartMs = System.currentTimeMillis()
+                                var attemptBytes = 0L
+                                try {
+                                    val conn = openConnectionFollowingRedirects(activeUrl, "GET", reqStart, seg.end)
+                                    try {
+                                        val code = conn.responseCode
+                                        // Strict Range safety: if reqStart > 0L, server MUST honor 206 Partial Content
+                                        // so offset-0 bytes are never accidentally written to reqStart.
+                                        if (reqStart > 0L) {
+                                            if (code != HttpURLConnection.HTTP_PARTIAL) {
+                                                throw IllegalStateException("Server ignored Range header (HTTP $code) on chunk ${seg.index}")
+                                            }
+                                        } else if (code != HttpURLConnection.HTTP_PARTIAL && code != HttpURLConnection.HTTP_OK) {
+                                            throw IllegalStateException("HTTP $code for chunk ${seg.index}")
+                                        }
+
+                                        var writePos = reqStart
+                                        conn.inputStream.use { input ->
+                                            while (!job.cancelFlag.get() && workerError.get() == null) {
+                                                val read = input.read(buf)
+                                                if (read == -1) break
+                                                val remainingForSeg = (seg.end - writePos + 1L).toInt().coerceAtLeast(0)
+                                                val toWrite = read.coerceAtMost(remainingForSeg)
+                                                if (toWrite <= 0) break
+
+                                                val bb = ByteBuffer.wrap(buf, 0, toWrite)
+                                                while (bb.hasRemaining()) {
+                                                    writePos += channel.write(bb, writePos)
+                                                }
+                                                seg.downloaded += toWrite
+                                                attemptBytes += toWrite
+                                                val totalDone = totalBytesDownloaded.addAndGet(toWrite.toLong())
+                                                val wBytes = windowBytes.addAndGet(toWrite.toLong())
+
+                                                val now = System.currentTimeMillis()
+                                                val wStart = windowStartMs.get()
+                                                val wElapsed = now - wStart
+                                                if (wElapsed >= 2500L && windowStartMs.compareAndSet(wStart, now)) {
+                                                    val rolled = windowBytes.getAndSet(0L)
+                                                    val wSpeed = ((rolled * 1000L) / wElapsed.coerceAtLeast(1L)).coerceAtLeast(0L)
+                                                    currentSpeed.set(wSpeed)
+                                                }
+
+                                                val attemptElapsed = now - attemptStartMs
+                                                if (attemptElapsed >= STALL_CHECK_AFTER_MS) {
+                                                    val chunkRate = (attemptBytes * 1000L) / attemptElapsed.coerceAtLeast(1L)
+                                                    if (chunkRate < MIN_STALL_BYTES_PER_SEC) {
+                                                        throw IllegalStateException("Stalled slow chunk socket ($chunkRate B/s)")
+                                                    }
+                                                }
+
+                                                val prevFlush = lastFlushMs.get()
+                                                if (now - prevFlush >= STATE_FLUSH_INTERVAL_MS && lastFlushMs.compareAndSet(prevFlush, now)) {
+                                                    val measuredSpeed = currentSpeed.get().let { s ->
+                                                        if (s > 0L) s else {
+                                                            val eMs = (now - wStart).coerceAtLeast(250L)
+                                                            ((wBytes * 1000L) / eMs).coerceAtLeast(0L)
+                                                        }
+                                                    }
+                                                    val remBytes = (entry.totalBytes - totalDone).coerceAtLeast(0L)
+                                                    val eta = if (measuredSpeed > 0L) remBytes / measuredSpeed else 0L
+                                                    writeEntry(
+                                                        context,
+                                                        entry.copy(
+                                                            bytesDownloaded = totalDone,
+                                                            speedBytesPerSec = measuredSpeed,
+                                                            etaSeconds = eta,
+                                                            status = "downloading",
+                                                            updatedAt = now
+                                                        )
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        if (seg.downloaded >= seg.length) {
+                                            seg.done = true
+                                        } else if (!job.cancelFlag.get()) {
+                                            attempts += 1
+                                            if (attempts >= 2 && activeUrl != entry.url) {
+                                                activeUrl = entry.url
+                                            }
+                                            if (attempts > 5) throw IllegalStateException("Chunk ${seg.index} truncated early")
+                                        }
+                                    } finally {
+                                        conn.disconnect()
+                                    }
+                                } catch (e: Exception) {
+                                    if (job.cancelFlag.get()) break
+                                    attempts += 1
+                                    if (attempts >= 2 && activeUrl != entry.url) {
+                                        activeUrl = entry.url
+                                    }
+                                    if (attempts > 5) {
+                                        workerError.compareAndSet(null, e)
+                                        break
+                                    }
+                                    Thread.sleep((300L * attempts).coerceAtMost(1500L))
+                                }
                             }
                         }
                     } finally {
@@ -702,8 +752,8 @@ object CinemaFastDownloader {
             }
             val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
                 requestMethod = method
-                connectTimeout = 15_000
-                readTimeout = 30_000
+                connectTimeout = CONNECT_TIMEOUT_MS
+                readTimeout = READ_TIMEOUT_MS
                 instanceFollowRedirects = false
                 setRequestProperty("User-Agent", "CINEMA-Android/1.0")
                 setRequestProperty("Accept-Encoding", "identity")
@@ -728,14 +778,17 @@ object CinemaFastDownloader {
     }
 
     private fun buildSegments(totalBytes: Long): List<SegmentState> {
-        val rawWorkers = (totalBytes / MIN_SEGMENT_BYTES).toInt().coerceIn(1, MAX_WORKERS)
-        val segSize = totalBytes / rawWorkers
+        if (totalBytes <= 0L) return emptyList()
+        val minChunkForMax = (totalBytes + MAX_CHUNK_COUNT - 1L) / MAX_CHUNK_COUNT
+        val chunkSize = maxOf(SEGMENT_CHUNK_BYTES, minChunkForMax)
         val list = mutableListOf<SegmentState>()
         var cursor = 0L
-        for (i in 0 until rawWorkers) {
-            val end = if (i == rawWorkers - 1) totalBytes - 1L else (cursor + segSize - 1L)
-            list.add(SegmentState(index = i, start = cursor, end = end, downloaded = 0L, done = false))
+        var index = 0
+        while (cursor < totalBytes) {
+            val end = (cursor + chunkSize - 1L).coerceAtMost(totalBytes - 1L)
+            list.add(SegmentState(index = index, start = cursor, end = end, downloaded = 0L, done = false))
             cursor = end + 1L
+            index += 1
         }
         return list
     }

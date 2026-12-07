@@ -15,10 +15,15 @@ import type {
 } from '../../../services/metadata/src/multi-scraper.ts';
 import {
   getLanguageLabel,
+  isEnglishOrHindiCompatible,
   matchesYearRange,
   MIN_FEATURE_MOVIE_SECONDS,
+  MIN_SERIES_EPISODE_SECONDS,
+  MIN_SERIES_EPISODES,
   normalizeLanguageCode,
   parseAudioLanguagesFromText,
+  STRICT_MOVIE_ONLY_EXCLUSION_RX,
+  STRICT_NON_MOVIE_OR_SERIES_RX,
 } from '../../../services/metadata/src/language-utils.ts';
 import { resolveProgressConflict, type IncomingProgressEvent } from '../../playback/src/sync.ts';
 import type {
@@ -87,6 +92,9 @@ export class CinemaDatabase {
     this.seedFixturesIfEmpty();
     this.ensurePermanentAdmin();
     this.backfillDualAudioAssets();
+    if (!process.env.VITEST && process.env.NODE_ENV !== 'test') {
+      this.pruneInvalidCatalog();
+    }
   }
 
   close(): void {
@@ -528,7 +536,7 @@ export class CinemaDatabase {
 
   private seedFixturesIfEmpty(): void {
     const isTestEnv = Boolean(process.env.VITEST || process.env.NODE_ENV === 'test');
-    const targetSeedVersion = isTestEnv ? 'test-v1' : 'strict-movies-series-hd-v6';
+    const targetSeedVersion = isTestEnv ? 'test-v1' : 'strict-en-hi-movies-series-v7';
     const verRow = this.db
       .prepare('SELECT value FROM catalog_meta WHERE key = ?')
       .get('seed_version') as { value: string } | undefined;
@@ -1211,6 +1219,27 @@ export class CinemaDatabase {
 
   private insertScrapedMovieTx(m: ScrapedMovieCandidate, isFeatured = false): boolean {
     if (m.durationSeconds < MIN_FEATURE_MOVIE_SECONDS) return false;
+    if (
+      STRICT_NON_MOVIE_OR_SERIES_RX.test(`${m.title} ${m.overview}`) ||
+      STRICT_MOVIE_ONLY_EXCLUSION_RX.test(`${m.title} ${m.overview}`)
+    ) {
+      return false;
+    }
+    const candidateAudio = Array.from(
+      new Set([
+        ...(m.audioTracks || []),
+        ...(m.alternateAssets || []).flatMap((a) => a.audioTracks || []),
+      ]),
+    );
+    if (
+      !isEnglishOrHindiCompatible({
+        language: m.language,
+        audioTracks: candidateAudio,
+        subtitles: m.subtitles,
+      })
+    ) {
+      return false;
+    }
     const existingSource = this.db
       .prepare('SELECT id FROM media_sources WHERE external_ref = ? LIMIT 1')
       .get(m.externalRef) as { id: string } | undefined;
@@ -1350,7 +1379,27 @@ export class CinemaDatabase {
   }
 
   private insertScrapedSeriesTx(s: ScrapedSeriesCandidate): boolean {
-    if (s.episodes.length === 0) return false;
+    const validEpisodes = s.episodes.filter((ep) => ep.durationSeconds >= MIN_SERIES_EPISODE_SECONDS);
+    if (validEpisodes.length < MIN_SERIES_EPISODES) return false;
+    if (STRICT_NON_MOVIE_OR_SERIES_RX.test(`${s.title} ${s.overview}`)) return false;
+    const seriesAudio = Array.from(
+      new Set(
+        validEpisodes.flatMap((ep) => [
+          ...(ep.audioTracks || []),
+          ...(ep.alternateAssets || []).flatMap((a) => a.audioTracks || []),
+        ]),
+      ),
+    );
+    const seriesSubs = validEpisodes.flatMap((ep) => ep.subtitles || []);
+    if (
+      !isEnglishOrHindiCompatible({
+        language: s.language,
+        audioTracks: seriesAudio,
+        subtitles: seriesSubs,
+      })
+    ) {
+      return false;
+    }
     const existingSource = this.db
       .prepare('SELECT id FROM media_sources WHERE external_ref LIKE ? LIMIT 1')
       .get(`${s.externalRef}:%`) as { id: string } | undefined;
@@ -1394,7 +1443,7 @@ export class CinemaDatabase {
       return newSeasonId;
     };
 
-    for (const ep of s.episodes) {
+    for (const ep of validEpisodes) {
       const seasonNum = ep.seasonNumber ?? 1;
       const seasonId = getOrCreateSeasonId(seasonNum);
       const epId = crypto.randomUUID();
@@ -1486,6 +1535,148 @@ export class CinemaDatabase {
       this.db.exec('ROLLBACK');
       return false;
     }
+  }
+
+  pruneInvalidCatalog(): { removedMovies: number; removedSeries: number } {
+    let removedMovies = 0;
+    let removedSeries = 0;
+    const movieRows = this.db
+      .prepare('SELECT id, title, overview, runtime_minutes, language FROM movies WHERE is_test_fixture = 0')
+      .all() as Array<{ id: string; title: string; overview: string; runtime_minutes: number | null; language: string }>;
+
+    const badMovieIds: string[] = [];
+    for (const m of movieRows) {
+      const txt = `${m.title} ${m.overview || ''}`;
+      if (
+        (m.runtime_minutes !== null && m.runtime_minutes < 40) ||
+        STRICT_NON_MOVIE_OR_SERIES_RX.test(txt) ||
+        STRICT_MOVIE_ONLY_EXCLUSION_RX.test(txt)
+      ) {
+        badMovieIds.push(m.id);
+        continue;
+      }
+      const assetRows = this.db
+        .prepare(
+          `SELECT ma.audio_tracks_json FROM media_assets ma
+           JOIN media_sources ms ON ms.id = ma.source_id
+           WHERE ms.content_type = 'movie' AND ms.content_id = ?`,
+        )
+        .all(m.id) as Array<{ audio_tracks_json: string | null }>;
+      const audioTracks = assetRows.flatMap((r) => {
+        try {
+          return JSON.parse(String(r.audio_tracks_json || '[]')) as string[];
+        } catch {
+          return [];
+        }
+      });
+      const subLangs = this.getSubtitleLanguageCodes('movie', m.id);
+      if (
+        !isEnglishOrHindiCompatible({
+          language: m.language,
+          audioTracks,
+          subtitleLanguages: subLangs,
+        })
+      ) {
+        badMovieIds.push(m.id);
+      }
+    }
+
+    const seriesRows = this.db
+      .prepare('SELECT id, title, overview, language FROM series WHERE is_test_fixture = 0')
+      .all() as Array<{ id: string; title: string; overview: string; language: string }>;
+
+    const badSeriesIds: string[] = [];
+    for (const s of seriesRows) {
+      const txt = `${s.title} ${s.overview || ''}`;
+      const epRows = this.db
+        .prepare('SELECT id FROM episodes WHERE series_id = ?')
+        .all(s.id) as Array<{ id: string }>;
+      if (epRows.length < MIN_SERIES_EPISODES || STRICT_NON_MOVIE_OR_SERIES_RX.test(txt)) {
+        badSeriesIds.push(s.id);
+        continue;
+      }
+      const audioTracks: string[] = [];
+      const subLangs: string[] = [];
+      for (const ep of epRows) {
+        const assets = this.db
+          .prepare(
+            `SELECT ma.audio_tracks_json FROM media_assets ma
+             JOIN media_sources ms ON ms.id = ma.source_id
+             WHERE ms.content_type = 'episode' AND ms.content_id = ?`,
+          )
+          .all(ep.id) as Array<{ audio_tracks_json: string | null }>;
+        for (const a of assets) {
+          try {
+            audioTracks.push(...(JSON.parse(String(a.audio_tracks_json || '[]')) as string[]));
+          } catch {
+            // ignore
+          }
+        }
+        subLangs.push(...this.getSubtitleLanguageCodes('episode', ep.id));
+      }
+      if (
+        !isEnglishOrHindiCompatible({
+          language: s.language,
+          audioTracks,
+          subtitleLanguages: subLangs,
+        })
+      ) {
+        badSeriesIds.push(s.id);
+      }
+    }
+
+    if (badMovieIds.length === 0 && badSeriesIds.length === 0) {
+      return { removedMovies: 0, removedSeries: 0 };
+    }
+
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const mId of badMovieIds) {
+        this.db.prepare("DELETE FROM subtitles WHERE content_type = 'movie' AND content_id = ?").run(mId);
+        const sources = this.db
+          .prepare("SELECT id FROM media_sources WHERE content_type = 'movie' AND content_id = ?")
+          .all(mId) as Array<{ id: string }>;
+        for (const src of sources) {
+          this.db.prepare('DELETE FROM media_assets WHERE source_id = ?').run(src.id);
+          this.db.prepare('DELETE FROM content_rights WHERE source_id = ?').run(src.id);
+        }
+        this.db.prepare("DELETE FROM media_sources WHERE content_type = 'movie' AND content_id = ?").run(mId);
+        this.db.prepare("DELETE FROM content_genres WHERE content_type = 'movie' AND content_id = ?").run(mId);
+        this.db.prepare("DELETE FROM content_categories WHERE content_type = 'movie' AND content_id = ?").run(mId);
+        this.db.prepare("DELETE FROM watchlists WHERE content_type = 'movie' AND content_id = ?").run(mId);
+        this.db.prepare('DELETE FROM movies WHERE id = ?').run(mId);
+        removedMovies += 1;
+      }
+
+      for (const sId of badSeriesIds) {
+        const eps = this.db.prepare('SELECT id FROM episodes WHERE series_id = ?').all(sId) as Array<{ id: string }>;
+        for (const ep of eps) {
+          this.db.prepare("DELETE FROM subtitles WHERE content_type = 'episode' AND content_id = ?").run(ep.id);
+          const sources = this.db
+            .prepare("SELECT id FROM media_sources WHERE content_type = 'episode' AND content_id = ?")
+            .all(ep.id) as Array<{ id: string }>;
+          for (const src of sources) {
+            this.db.prepare('DELETE FROM media_assets WHERE source_id = ?').run(src.id);
+            this.db.prepare('DELETE FROM content_rights WHERE source_id = ?').run(src.id);
+          }
+          this.db.prepare("DELETE FROM media_sources WHERE content_type = 'episode' AND content_id = ?").run(ep.id);
+        }
+        this.db.prepare('DELETE FROM episodes WHERE series_id = ?').run(sId);
+        this.db.prepare('DELETE FROM seasons WHERE series_id = ?').run(sId);
+        this.db.prepare("DELETE FROM content_genres WHERE content_type = 'series' AND content_id = ?").run(sId);
+        this.db.prepare("DELETE FROM content_categories WHERE content_type = 'series' AND content_id = ?").run(sId);
+        this.db.prepare("DELETE FROM watchlists WHERE content_type = 'series' AND content_id = ?").run(sId);
+        this.db.prepare('DELETE FROM series WHERE id = ?').run(sId);
+        removedSeries += 1;
+      }
+
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+
+    return { removedMovies, removedSeries };
   }
 
   getEpisodeById(id: string): EpisodeItem | null {

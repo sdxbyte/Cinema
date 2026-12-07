@@ -9,6 +9,7 @@ import {
 import {
   type ExtractedSubtitleTrack,
   extractArchiveSubtitleTracks,
+  extractLanguageHintFromOverview,
   extractYearFromText,
   getArchiveYearBounds,
   isEnglishOrHindiCompatible,
@@ -18,6 +19,7 @@ import {
   MIN_SERIES_EPISODES,
   normalizeLanguageCode,
   parseAudioLanguagesFromText,
+  STRICT_MOVIE_ONLY_EXCLUSION_RX,
   STRICT_NON_MOVIE_OR_SERIES_RX,
 } from './language-utils.ts';
 import { resolveHdArtwork, upgradeArtworkUrl } from './hd-artwork.ts';
@@ -195,21 +197,43 @@ async function resolveArchiveIdentifierMovie(
     if (
       title.length < 2 ||
       /^\d{4}$/.test(title) ||
-      /\bcomplete\s+series\b|\bfull\s+series\b|\bep(?:isode)?\s*\d+\b/i.test(title) ||
+      STRICT_MOVIE_ONLY_EXCLUSION_RX.test(`${title} ${overview}`) ||
       STRICT_NON_MOVIE_OR_SERIES_RX.test(`${title} ${overview}`)
     ) {
       return null;
     }
 
-    const filesResp = await scraplingFetch(
-      `https://archive.org/metadata/${encodeURIComponent(identifier)}/files`,
-      { accept: 'application/json', timeoutMs: 4500, retries: 1 },
-    );
+    const [filesResp, metaResp] = await Promise.all([
+      scraplingFetch(
+        `https://archive.org/metadata/${encodeURIComponent(identifier)}/files`,
+        { accept: 'application/json', timeoutMs: 4500, retries: 1 },
+      ),
+      !meta.language
+        ? scraplingFetch(
+            `https://archive.org/metadata/${encodeURIComponent(identifier)}/metadata`,
+            { accept: 'application/json', timeoutMs: 3500, retries: 0 },
+          ).catch(() => null)
+        : Promise.resolve(null),
+    ]);
     if (!filesResp.ok) return null;
     const filesJson = (await filesResp.json()) as {
       result?: Array<{ name: string; format?: string; size?: string; length?: string }>;
     };
     const files = filesJson.result || [];
+    let archiveMetaLang = '';
+    if (metaResp && metaResp.ok) {
+      try {
+        const mj = (await metaResp.json()) as {
+          result?: { language?: string | string[]; mediatype?: string; title?: string };
+        };
+        const rawMetaLang = Array.isArray(mj.result?.language) ? mj.result?.language[0] : mj.result?.language;
+        if (rawMetaLang) {
+          archiveMetaLang = normalizeLanguageCode(String(rawMetaLang), '');
+        }
+      } catch {
+        // Ignore metadata JSON parse errors
+      }
+    }
 
     // Strict feature-film check: pick largest playable MP4 (or MKV fallback) >= 40 minutes (>= 2400s) and >= 15 MB
     const mp4Candidates = files
@@ -247,13 +271,14 @@ async function resolveArchiveIdentifierMovie(
     if (!isSafeHttpUrl(streamUrl)) return null;
     const primaryFormat: MediaFormat = primaryFile.name.toLowerCase().endsWith('.mkv') ? 'mkv' : 'mp4';
 
-    const normLang = normalizeLanguageCode(meta.language, 'en');
+    const overviewLang = extractLanguageHintFromOverview(overview);
+    const normLang = normalizeLanguageCode(meta.language || archiveMetaLang || overviewLang || 'en', 'en');
     const matchedVariants = matchArchiveVideoVariants(
       files,
       identifier,
       normLang,
       primaryFile.name,
-      `${meta.language || ''} ${title}`,
+      `${meta.language || archiveMetaLang || overviewLang || ''} ${title}`,
     );
     const detectedAudioTracks = Array.from(
       new Set([
@@ -928,17 +953,20 @@ async function scrapeAgentReachExa(
   const resolved = await Promise.all(
     Array.from(candidateMap.entries())
       .slice(0, limit + 3)
-      .map(([id, meta]) =>
-        resolveArchiveIdentifierMovie(id, {
+      .map(([id, meta]) => {
+        const overviewLang = extractLanguageHintFromOverview(meta.overview);
+        const explicitFilterLang =
+          language && language !== 'all' ? normalizeLanguageCode(language, '') : undefined;
+        return resolveArchiveIdentifierMovie(id, {
           externalRef: `ar-exa:${id}`,
           sourceSite: 'Agent-Reach Exa',
           title: meta.title,
           year: extractYearFromText(meta.title, meta.overview),
           overview: meta.overview,
-          language: language && language !== 'all' ? normalizeLanguageCode(language, 'en') : 'en',
+          language: overviewLang || explicitFilterLang || undefined,
           attributionText: 'Agent-Reach Exa / Internet Archive',
-        }),
-      ),
+        });
+      }),
   );
 
   return resolved.filter((m): m is ScrapedMovieCandidate => m !== null).slice(0, limit);
@@ -996,55 +1024,77 @@ async function scrapeAgentReachJina(query?: string, limit = 6, page = 1): Promis
 async function scrapeAgentReachPython(query?: string, page = 1): Promise<ScrapedMovieCandidate[]> {
   const pyItems = await runPythonAgentReachBridge(query, page);
   return pyItems
-    .filter((item) => !STRICT_NON_MOVIE_OR_SERIES_RX.test(`${item.title} ${item.overview}`))
-    .map((item) => ({
-      externalRef: item.externalRef,
-      sourceSite: 'Agent-Reach Exa' as const,
-      title: item.title,
-      overview: item.overview,
-      releaseYear: null,
-      runtimeMinutes: 80,
-      language: 'en',
-      posterUrl: item.posterUrl,
-      backdropUrl: item.posterUrl,
-      rating: 7.4,
-      genres: inferGenres(item.title, 'Drama'),
-      streamUrl: item.streamUrl,
-      format: item.format,
-      qualityLabel: '720p',
-      fileSizeBytes: item.fileSizeBytes,
-      durationSeconds: 4800,
-      subtitleUrl: null,
-      subtitles: [],
-      attributionText: 'Agent-Reach Python Channel',
-    }));
+    .filter(
+      (item) =>
+        !STRICT_NON_MOVIE_OR_SERIES_RX.test(`${item.title} ${item.overview}`) &&
+        !STRICT_MOVIE_ONLY_EXCLUSION_RX.test(`${item.title} ${item.overview}`),
+    )
+    .map((item) => {
+      const detectedLang =
+        extractLanguageHintFromOverview(item.overview) ||
+        parseAudioLanguagesFromText([item.title, item.overview, item.streamUrl], 'en')[0] ||
+        'en';
+      return {
+        externalRef: item.externalRef,
+        sourceSite: 'Agent-Reach Exa' as const,
+        title: item.title,
+        overview: item.overview,
+        releaseYear: extractYearFromText(item.title, item.overview),
+        runtimeMinutes: 80,
+        language: detectedLang,
+        posterUrl: item.posterUrl,
+        backdropUrl: item.posterUrl,
+        rating: 7.4,
+        genres: inferGenres(item.title, 'Drama'),
+        streamUrl: item.streamUrl,
+        format: item.format,
+        qualityLabel: '720p',
+        fileSizeBytes: item.fileSizeBytes,
+        durationSeconds: 4800,
+        audioTracks: [detectedLang],
+        subtitleUrl: null,
+        subtitles: [],
+        attributionText: 'Agent-Reach Python Channel',
+      };
+    });
 }
 
 async function scrapeWithPythonScrapling(query?: string, page = 1): Promise<ScrapedMovieCandidate[]> {
   const pyItems = await runPythonScraplingBridge(query, page);
   return pyItems
-    .filter((item) => !STRICT_NON_MOVIE_OR_SERIES_RX.test(`${item.title} ${item.overview}`))
-    .map((item) => ({
-      externalRef: item.externalRef,
-      sourceSite: 'Scrapling Spider' as const,
-      title: item.title,
-      overview: item.overview,
-      releaseYear: null,
-      runtimeMinutes: 80,
-      language: 'en',
-      posterUrl: item.posterUrl,
-      backdropUrl: item.posterUrl,
-      rating: 7.3,
-      genres: inferGenres(item.title, 'Drama'),
-      streamUrl: item.streamUrl,
-      format: item.format,
-      qualityLabel: '720p',
-      fileSizeBytes: item.fileSizeBytes,
-      durationSeconds: 4800,
-      subtitleUrl: null,
-      subtitles: [],
-      attributionText: 'Scrapling Open Media Spider',
-    }));
+    .filter(
+      (item) =>
+        !STRICT_NON_MOVIE_OR_SERIES_RX.test(`${item.title} ${item.overview}`) &&
+        !STRICT_MOVIE_ONLY_EXCLUSION_RX.test(`${item.title} ${item.overview}`),
+    )
+    .map((item) => {
+      const detectedLang =
+        extractLanguageHintFromOverview(item.overview) ||
+        parseAudioLanguagesFromText([item.title, item.overview, item.streamUrl], 'en')[0] ||
+        'en';
+      return {
+        externalRef: item.externalRef,
+        sourceSite: 'Scrapling Spider' as const,
+        title: item.title,
+        overview: item.overview,
+        releaseYear: extractYearFromText(item.title, item.overview),
+        runtimeMinutes: 80,
+        language: detectedLang,
+        posterUrl: item.posterUrl,
+        backdropUrl: item.posterUrl,
+        rating: 7.3,
+        genres: inferGenres(item.title, 'Drama'),
+        streamUrl: item.streamUrl,
+        format: item.format,
+        qualityLabel: '720p',
+        fileSizeBytes: item.fileSizeBytes,
+        durationSeconds: 4800,
+        audioTracks: [detectedLang],
+        subtitleUrl: null,
+        subtitles: [],
+        attributionText: 'Scrapling Open Media Spider',
+      };
+    });
 }
 
 // Cinemata (https://cinemata.org) — Listed on FMHY Film Archives (Asia-Pacific & world cinema with HD MP4/HLS streams)
@@ -1360,17 +1410,17 @@ export async function scrapeMultiSiteCatalog(
     }
   });
 
-  const allowForeignUntranslated = Boolean(
-    language && language !== 'all' && normalizeLanguageCode(language, '') !== 'en' && normalizeLanguageCode(language, '') !== 'hi',
-  );
-
   const uniqueMovies = new Map<string, ScrapedMovieCandidate>();
   const seenTitleLang = new Set<string>();
   for (const m of rawMovies) {
     if (m.durationSeconds < MIN_FEATURE_MOVIE_SECONDS) continue;
-    if (STRICT_NON_MOVIE_OR_SERIES_RX.test(`${m.title} ${m.overview}`)) continue;
     if (
-      !allowForeignUntranslated &&
+      STRICT_NON_MOVIE_OR_SERIES_RX.test(`${m.title} ${m.overview}`) ||
+      STRICT_MOVIE_ONLY_EXCLUSION_RX.test(`${m.title} ${m.overview}`)
+    ) {
+      continue;
+    }
+    if (
       !isEnglishOrHindiCompatible({
         language: m.language,
         audioTracks: m.audioTracks,
@@ -1410,7 +1460,6 @@ export async function scrapeMultiSiteCatalog(
         const seriesAudio = Array.from(new Set(s.episodes.flatMap((e) => e.audioTracks || [])));
         const seriesSubs = s.episodes.flatMap((e) => e.subtitles || []);
         if (
-          !allowForeignUntranslated &&
           !isEnglishOrHindiCompatible({
             language: s.language,
             audioTracks: seriesAudio,

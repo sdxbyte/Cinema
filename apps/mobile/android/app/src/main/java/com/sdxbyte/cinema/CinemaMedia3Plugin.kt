@@ -66,6 +66,7 @@ class CinemaMedia3Plugin : Plugin() {
             putExtra(CinemaPlayerActivity.EXTRA_AVAILABLE_STREAMS_JSON, availableStreamsJson)
             putExtra(CinemaPlayerActivity.EXTRA_PREFERRED_SUB_LANG, call.getString("preferredSubtitleLanguage") ?: "en")
             putExtra(CinemaPlayerActivity.EXTRA_PREFERRED_SUB_SIZE, call.getString("preferredSubtitleSize") ?: "medium")
+            putExtra(CinemaPlayerActivity.EXTRA_PREFERRED_QUALITY, call.getString("preferredQuality") ?: "auto")
             putExtra(CinemaPlayerActivity.EXTRA_START_SECONDS, call.getDouble("startPositionSeconds") ?: 0.0)
             putExtra(CinemaPlayerActivity.EXTRA_SUBTITLES_JSON, subsJson)
             putExtra(CinemaPlayerActivity.EXTRA_EPISODES_JSON, episodesJson)
@@ -99,6 +100,10 @@ class CinemaMedia3Plugin : Plugin() {
             val selectedSubSize = data?.getStringExtra(CinemaPlayerActivity.RESULT_SELECTED_SUB_SIZE)
             if (!selectedSubSize.isNullOrBlank()) {
                 put("selectedSubtitleSize", selectedSubSize)
+            }
+            val selectedQuality = data?.getStringExtra(CinemaPlayerActivity.RESULT_SELECTED_QUALITY)
+            if (!selectedQuality.isNullOrBlank()) {
+                put("selectedQualityPreference", selectedQuality)
             }
         }
         call.resolve(ret)

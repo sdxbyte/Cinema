@@ -32,9 +32,13 @@ import type {
   WatchProgressRecord,
 } from '../../packages/shared/src/types.ts';
 import {
+  extractPixelHeight,
+  formatPixelTierLabel,
   getLanguageLabel,
   languageCodesMatch,
   normalizeLanguageCode,
+  parseQualityPreferenceToHeight,
+  selectBestStreamForAudioAndPixels,
   srtToVtt,
 } from '../../services/metadata/src/language-utils.ts';
 import { cinemaApi } from '../lib/api.ts';
@@ -130,6 +134,7 @@ interface VideoPlayerModalProps {
   onSubtitleLanguageChange?: (languageCode: string) => void;
   onSubtitleSizeChange?: (size: 'small' | 'medium' | 'large') => void;
   onAudioLanguageChange?: (languageCode: string) => void;
+  onQualityPreferenceChange?: (quality: string) => void;
 }
 
 const SPEEDS = [
@@ -194,6 +199,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   onSubtitleLanguageChange,
   onSubtitleSizeChange,
   onAudioLanguageChange,
+  onQualityPreferenceChange,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -238,6 +244,10 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     const keyed = assignSubtitleTrackKeys(session.subtitles);
     const prefMatch = keyed.find((s) => languageCodesMatch(s.languageCode, prefLang));
     if (prefMatch) return prefMatch.trackKey;
+    const enMatch = keyed.find((s) => languageCodesMatch(s.languageCode, 'en'));
+    if (enMatch) return enMatch.trackKey;
+    const hiMatch = keyed.find((s) => languageCodesMatch(s.languageCode, 'hi'));
+    if (hiMatch) return hiMatch.trackKey;
     return keyed.find((s) => s.isDefault)?.trackKey || keyed[0]?.trackKey || 'off';
   }, [session.subtitles]);
 
@@ -307,22 +317,26 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   );
   const [nativeAudioTracks, setNativeAudioTracks] = useState<AudioTrackOption[]>([]);
   const [hlsAudioTracks, setHlsAudioTracks] = useState<AudioTrackOption[]>([]);
-  const [hlsLevels, setHlsLevels] = useState<Array<{ index: number; label: string }>>([]);
+  const [hlsLevels, setHlsLevels] = useState<Array<{ index: number; label: string; height?: number }>>([]);
   const [selectedHlsLevel, setSelectedHlsLevel] = useState<number>(-1);
+  const [selectedPixelHeight, setSelectedPixelHeight] = useState<number>(() =>
+    parseQualityPreferenceToHeight(preferences.preferredQuality),
+  );
 
   useEffect(() => {
     setExtraDiscoveredStreams(session.availableStreams || []);
     setNativeAudioTracks([]);
     setHlsAudioTracks([]);
+    setSelectedPixelHeight(parseQualityPreferenceToHeight(preferences.preferredQuality));
     previousWorkingStreamRef.current = null;
     manualAudioChoiceRef.current = false;
-  }, [session.contentId, session.availableStreams]);
+  }, [session.contentId, session.availableStreams, preferences.preferredQuality]);
 
   const baseAudioOptions = useMemo<AudioTrackOption[]>(() => {
     const streamOptions: AudioTrackOption[] = [];
-    const seenStreamKeys = new Set<string>();
     const variants = extraDiscoveredStreams;
     const nonMkvCoveredLangs = new Set<string>();
+    const primaryNorm = normalizeLanguageCode(session.audioLanguage, 'en');
 
     for (const variant of variants) {
       if (variant.format !== 'mkv' || variant.isRemux) {
@@ -337,9 +351,11 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
       }
     }
 
+    // Group stream variants cleanly by audio language (Netflix-style: Audio list never duplicates per pixel tier)
+    const buckets = new Map<string, { code: string; variants: PlayerStreamVariant[]; hasRemux: boolean; remuxTrackIdx?: number }>();
+
     variants.forEach((variant, vIdx) => {
       if (!variant.streamUrl) return;
-      const cleanUrl = stripRemuxStartParam(variant.streamUrl);
       const langs =
         variant.audioTracks && variant.audioTracks.length > 0
           ? variant.audioTracks
@@ -355,40 +371,81 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
           return;
         }
 
-        const dedupeKey = variant.isRemux
-          ? `remux:${cleanUrl}:${variant.audioStreamIndex ?? langIdx}:${code}`
-          : `${cleanUrl}:${code}`;
-        if (seenStreamKeys.has(dedupeKey)) return;
-        seenStreamKeys.add(dedupeKey);
+        const bucketKey = variant.isRemux
+          ? `remux:${code}:${variant.audioStreamIndex ?? langIdx}`
+          : code === 'und'
+            ? `und:${vIdx}`
+            : `lang:${code}`;
 
-        const langDisplay = code === 'und' ? `Audio Track ${streamOptions.length + 1}` : getLanguageLabel(code);
-        const niceLabel = variant.isRemux
-          ? variant.qualityLabel.split(' · ')[0] || langDisplay
-          : variant.format === 'mkv'
-            ? `${langDisplay} (${variant.qualityLabel || 'HD'} MKV)`
-            : `${langDisplay}${streamOptions.length === 0 ? ' [Original]' : variant.qualityLabel ? ` (${variant.qualityLabel})` : ''}`;
-
-        streamOptions.push({
-          id: `stream:${variant.assetId}:${variant.audioStreamIndex ?? `${vIdx}_${langIdx}`}:${code}`,
-          index: streamOptions.length,
-          code,
-          label: niceLabel,
-          kind: 'stream',
-          streamUrl: variant.streamUrl,
-          format: variant.format,
-          qualityLabel: variant.qualityLabel,
-        });
+        const existing = buckets.get(bucketKey);
+        if (existing) {
+          existing.variants.push(variant);
+        } else {
+          buckets.set(bucketKey, {
+            code,
+            variants: [variant],
+            hasRemux: Boolean(variant.isRemux),
+            remuxTrackIdx: variant.audioStreamIndex,
+          });
+        }
       });
     });
+
+    for (const bucket of buckets.values()) {
+      const bestForPixels =
+        selectBestStreamForAudioAndPixels(
+          bucket.variants,
+          bucket.code === 'und' ? undefined : bucket.code,
+          selectedPixelHeight,
+        ) || bucket.variants[0];
+      if (!bestForPixels) continue;
+
+      const langDisplay =
+        bucket.code === 'und' ? `Audio Track ${streamOptions.length + 1}` : getLanguageLabel(bucket.code);
+      const isOrig = bucket.code !== 'und' && languageCodesMatch(bucket.code, primaryNorm);
+      const niceLabel =
+        bucket.code === 'und'
+          ? langDisplay
+          : bestForPixels.format === 'mkv' && !bestForPixels.isRemux
+            ? `${langDisplay} (MKV)`
+            : isOrig
+              ? `${langDisplay} [Original]`
+              : `${langDisplay} (Dubbed)`;
+
+      streamOptions.push({
+        id: `stream:${bestForPixels.assetId}:${bucket.remuxTrackIdx ?? streamOptions.length}:${bucket.code}`,
+        index: streamOptions.length,
+        code: bucket.code,
+        label: niceLabel,
+        kind: 'stream',
+        streamUrl: bestForPixels.streamUrl,
+        format: bestForPixels.format,
+        qualityLabel: bestForPixels.qualityLabel,
+      });
+    }
+
+    const sortFocusLangOptions = (list: AudioTrackOption[]) => {
+      const rank = (c: string) => {
+        const n = normalizeLanguageCode(c, '');
+        if (n === 'en') return 0;
+        if (n === 'hi') return 1;
+        return 2;
+      };
+      return [...list].sort((a, b) => rank(a.code) - rank(b.code));
+    };
 
     if (hlsAudioTracks.length > 0) {
       const merged = [...hlsAudioTracks];
       for (const opt of streamOptions) {
-        if (opt.streamUrl && stripRemuxStartParam(opt.streamUrl) !== stripRemuxStartParam(activeStreamUrl)) {
+        if (
+          opt.streamUrl &&
+          stripRemuxStartParam(opt.streamUrl) !== stripRemuxStartParam(activeStreamUrl) &&
+          !merged.some((m) => m.code !== 'und' && languageCodesMatch(m.code, opt.code))
+        ) {
           merged.push({ ...opt, index: merged.length });
         }
       }
-      return merged;
+      return sortFocusLangOptions(merged);
     }
 
     if (nativeAudioTracks.length > 1) {
@@ -397,33 +454,39 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
         if (
           opt.streamUrl &&
           stripRemuxStartParam(opt.streamUrl) !== stripRemuxStartParam(activeStreamUrl) &&
-          !merged.some((n) => n.code === opt.code)
+          !merged.some((n) => n.code !== 'und' && languageCodesMatch(n.code, opt.code))
         ) {
           merged.push({ ...opt, index: merged.length });
         }
       }
-      return merged;
+      return sortFocusLangOptions(merged);
     }
 
     if (streamOptions.length > 0) {
-      return streamOptions;
+      return sortFocusLangOptions(streamOptions);
     }
 
     if (nativeAudioTracks.length === 1) {
       return nativeAudioTracks;
     }
 
-    const primaryCode = normalizeLanguageCode(session.audioLanguage, 'en');
     return [
       {
-        id: `meta:${primaryCode}`,
+        id: `meta:${primaryNorm}`,
         index: 0,
-        code: primaryCode,
-        label: `${getLanguageLabel(primaryCode)} [Original]`,
+        code: primaryNorm,
+        label: `${getLanguageLabel(primaryNorm)} [Original]`,
         kind: 'metadata',
       },
     ];
-  }, [activeStreamUrl, extraDiscoveredStreams, hlsAudioTracks, nativeAudioTracks, session.audioLanguage]);
+  }, [
+    activeStreamUrl,
+    extraDiscoveredStreams,
+    hlsAudioTracks,
+    nativeAudioTracks,
+    selectedPixelHeight,
+    session.audioLanguage,
+  ]);
 
   const [audioTracks, setAudioTracks] = useState<AudioTrackOption[]>(baseAudioOptions);
   const resolveMatchingAudioId = useCallback(
@@ -663,9 +726,23 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
         hls.on(Hls.Events.MANIFEST_PARSED, () => {
           const levels = hls.levels.map((lvl, idx) => ({
             index: idx,
-            label: lvl.height ? `${lvl.height}p` : `Level ${idx + 1}`,
+            height: lvl.height || undefined,
+            label: lvl.height ? formatPixelTierLabel(lvl.height) : `Level ${idx + 1}`,
           }));
           setHlsLevels(levels);
+          const prefH = parseQualityPreferenceToHeight(preferences.preferredQuality);
+          if (prefH > 0 && levels.some((l) => l.height)) {
+            const matchedIdx = levels.reduce((bestIdx, cur, idx) => {
+              if (!cur.height) return bestIdx;
+              const bestH = bestIdx >= 0 ? levels[bestIdx].height || 0 : 0;
+              if (bestIdx < 0) return idx;
+              return Math.abs(cur.height - prefH) < Math.abs(bestH - prefH) ? idx : bestIdx;
+            }, -1);
+            if (matchedIdx >= 0) {
+              hls.currentLevel = matchedIdx;
+              setSelectedHlsLevel(matchedIdx);
+            }
+          }
           applyHlsAudioTracks();
           applyHlsSubtitleTracks();
           if (resumeAtRef.current > 0) {
@@ -757,6 +834,13 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
             merged.push(extra);
           }
         }
+        const subRank = (code: string) => {
+          const n = normalizeLanguageCode(code, '');
+          if (n === 'en') return 0;
+          if (n === 'hi') return 1;
+          return 2;
+        };
+        merged.sort((a, b) => subRank(a.languageCode) - subRank(b.languageCode));
         return assignSubtitleTrackKeys(merged);
       });
     });
@@ -991,38 +1075,54 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
             nativeVid.audioTracks[i].enabled = i === track.index;
           }
         }
-      } else if (
-        track.kind === 'stream' &&
-        track.streamUrl &&
-        stripRemuxStartParam(track.streamUrl) !== stripRemuxStartParam(activeStreamUrl)
-      ) {
-        previousWorkingStreamRef.current = {
-          streamUrl: activeStreamUrl,
-          format: activeFormat,
-          qualityLabel: activeQualityLabel,
-        };
-        if (isRemuxStreamUrl(track.streamUrl)) {
-          const nextUrl = withRemuxStartSeconds(track.streamUrl, currentTime > 2 ? currentTime : 0);
-          const startOffset = parseRemuxStartSeconds(nextUrl);
-          remuxBaseOffsetRef.current = startOffset;
-          setRemuxBaseOffset(startOffset);
-          resumeAtRef.current = 0;
-          setActiveStreamUrl(nextUrl);
-        } else {
-          remuxBaseOffsetRef.current = 0;
-          setRemuxBaseOffset(0);
-          resumeAtRef.current = currentTime;
-          setActiveStreamUrl(track.streamUrl);
+      } else if (track.kind === 'stream' && track.streamUrl) {
+        // Preserve chosen Pixel tier when switching Audio language
+        const matchingPixelVariant =
+          track.code !== 'und'
+            ? selectBestStreamForAudioAndPixels(extraDiscoveredStreams, track.code, selectedPixelHeight)
+            : null;
+        const targetUrl = matchingPixelVariant?.streamUrl || track.streamUrl;
+        const targetFormat = matchingPixelVariant?.format || track.format;
+        const targetQuality = matchingPixelVariant?.qualityLabel || track.qualityLabel;
+
+        if (stripRemuxStartParam(targetUrl) !== stripRemuxStartParam(activeStreamUrl)) {
+          previousWorkingStreamRef.current = {
+            streamUrl: activeStreamUrl,
+            format: activeFormat,
+            qualityLabel: activeQualityLabel,
+          };
+          if (isRemuxStreamUrl(targetUrl)) {
+            const nextUrl = withRemuxStartSeconds(targetUrl, currentTime > 2 ? currentTime : 0);
+            const startOffset = parseRemuxStartSeconds(nextUrl);
+            remuxBaseOffsetRef.current = startOffset;
+            setRemuxBaseOffset(startOffset);
+            resumeAtRef.current = 0;
+            setActiveStreamUrl(nextUrl);
+          } else {
+            remuxBaseOffsetRef.current = 0;
+            setRemuxBaseOffset(0);
+            resumeAtRef.current = currentTime;
+            setActiveStreamUrl(targetUrl);
+          }
+          if (targetFormat) setActiveFormat(targetFormat);
+          if (targetQuality) setActiveQualityLabel(targetQuality);
         }
-        if (track.format) setActiveFormat(track.format);
-        if (track.qualityLabel) setActiveQualityLabel(track.qualityLabel);
       }
       if (track.code && track.code !== 'und') {
         onAudioLanguageChange?.(track.code);
       }
       showToast({ type: 'info', label: `Audio: ${track.label}` });
     },
-    [activeFormat, activeQualityLabel, activeStreamUrl, currentTime, onAudioLanguageChange, showToast],
+    [
+      activeFormat,
+      activeQualityLabel,
+      activeStreamUrl,
+      currentTime,
+      extraDiscoveredStreams,
+      onAudioLanguageChange,
+      selectedPixelHeight,
+      showToast,
+    ],
   );
 
   const handleLoadLocalSubtitleFile = useCallback(
@@ -1406,7 +1506,61 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
         : 'text-white [text-shadow:0_2px_8px_rgba(0,0,0,0.95),0_0_3px_rgba(0,0,0,1)]';
 
   const activeAudioObj = audioTracks.find((a) => a.id === selectedAudioId) || audioTracks[0];
-  const mp4Variants = extraDiscoveredStreams.filter((v) => v.format !== 'mkv');
+  const currentAudioCode =
+    activeAudioObj?.code && activeAudioObj.code !== 'und'
+      ? activeAudioObj.code
+      : normalizeLanguageCode(session.audioLanguage, 'en');
+
+  const availablePixelHeights = useMemo(() => {
+    const matchingAudioNonMkv = extraDiscoveredStreams.filter(
+      (v) => v.format !== 'mkv' && v.audioTracks.some((c) => languageCodesMatch(c, currentAudioCode)),
+    );
+    const matchingAudioAny = extraDiscoveredStreams.filter((v) =>
+      v.audioTracks.some((c) => languageCodesMatch(c, currentAudioCode)),
+    );
+    const fallbackNonMkv = extraDiscoveredStreams.filter((v) => v.format !== 'mkv');
+    const pool =
+      matchingAudioNonMkv.length > 0
+        ? matchingAudioNonMkv
+        : matchingAudioAny.length > 0
+          ? matchingAudioAny
+          : fallbackNonMkv.length > 0
+            ? fallbackNonMkv
+            : extraDiscoveredStreams;
+
+    const heights = new Set<number>();
+    for (const v of pool) {
+      const h = extractPixelHeight(v.qualityLabel, v.streamUrl);
+      if (h > 0) heights.add(h);
+    }
+    return Array.from(heights).sort((a, b) => b - a);
+  }, [extraDiscoveredStreams, currentAudioCode]);
+
+  const activePixelHeight = useMemo(
+    () => extractPixelHeight(activeQualityLabel, activeStreamUrl),
+    [activeQualityLabel, activeStreamUrl],
+  );
+
+  const cleanPixelBadge = useMemo(() => {
+    if (selectedHlsLevel >= 0 && hlsLevels[selectedHlsLevel]) {
+      return hlsLevels[selectedHlsLevel].label;
+    }
+    if (hlsLevels.length > 1) return 'Auto';
+    if (selectedPixelHeight > 0) return formatPixelTierLabel(selectedPixelHeight);
+    if (activePixelHeight > 0) return formatPixelTierLabel(activePixelHeight);
+    return activeQualityLabel || '720p HD';
+  }, [selectedHlsLevel, hlsLevels, selectedPixelHeight, activePixelHeight, activeQualityLabel]);
+
+  const cleanPixelCompact = useMemo(() => {
+    if (selectedHlsLevel >= 0 && hlsLevels[selectedHlsLevel]) {
+      const h = hlsLevels[selectedHlsLevel].height;
+      return h ? (h >= 2160 ? '4K' : `${h}p`) : hlsLevels[selectedHlsLevel].label;
+    }
+    if (hlsLevels.length > 1) return 'Auto';
+    if (selectedPixelHeight > 0) return selectedPixelHeight >= 2160 ? '4K' : `${selectedPixelHeight}p`;
+    if (activePixelHeight > 0) return activePixelHeight >= 2160 ? '4K' : `${activePixelHeight}p`;
+    return activeQualityLabel || 'HD';
+  }, [selectedHlsLevel, hlsLevels, selectedPixelHeight, activePixelHeight, activeQualityLabel]);
 
   return (
     <div
@@ -1796,7 +1950,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                 {session.subtitleText ? ` — ${session.subtitleText}` : ''}
               </h2>
               <p className="text-[11px] sm:text-xs text-[#b3b3b3] truncate">
-                {session.isOfflinePlayback ? 'Downloaded Offline' : activeQualityLabel || activeFormat.toUpperCase()}
+                {session.isOfflinePlayback ? 'Downloaded Offline' : cleanPixelBadge}
                 {activeAudioObj ? ` · ${activeAudioObj.label}` : ''}
                 {activeSubtitle !== 'off' && activeSubTrack ? ` · ${activeSubTrack.label} Subtitles` : ''}
               </p>
@@ -2195,7 +2349,9 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                 type="button"
                 onClick={() => {
                   setSelectedHlsLevel(-1);
+                  setSelectedPixelHeight(-1);
                   if (hlsRef.current) hlsRef.current.currentLevel = -1;
+                  onQualityPreferenceChange?.('auto');
                   setActivePopover('none');
                 }}
                 className={`flex w-full items-center justify-between rounded px-3 py-2 text-xs ${
@@ -2203,7 +2359,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                 }`}
               >
                 <span>Auto (Recommended)</span>
-                {selectedHlsLevel === -1 && <Check className="h-4 w-4" />}
+                {selectedHlsLevel === -1 && <Check className="h-4 w-4 text-[#e50914]" />}
               </button>
               {hlsLevels.map((lvl) => (
                 <button
@@ -2211,7 +2367,12 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                   type="button"
                   onClick={() => {
                     setSelectedHlsLevel(lvl.index);
+                    if (lvl.height) {
+                      setSelectedPixelHeight(lvl.height);
+                      onQualityPreferenceChange?.(`${lvl.height}p`);
+                    }
                     if (hlsRef.current) hlsRef.current.currentLevel = lvl.index;
+                    showToast({ type: 'info', label: `Quality: ${lvl.label}` });
                     setActivePopover('none');
                   }}
                   className={`flex w-full items-center justify-between rounded px-3 py-2 text-xs ${
@@ -2221,40 +2382,79 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                   }`}
                 >
                   <span>{lvl.label}</span>
-                  {selectedHlsLevel === lvl.index && <Check className="h-4 w-4" />}
+                  {selectedHlsLevel === lvl.index && <Check className="h-4 w-4 text-[#e50914]" />}
                 </button>
               ))}
             </div>
-          ) : mp4Variants.length > 1 ? (
+          ) : availablePixelHeights.length > 1 ? (
             <div className="space-y-1">
-              {mp4Variants.map((variant) => {
-                const selected = stripRemuxStartParam(variant.streamUrl) === stripRemuxStartParam(activeStreamUrl);
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedPixelHeight(-1);
+                  onQualityPreferenceChange?.('auto');
+                  const best = selectBestStreamForAudioAndPixels(extraDiscoveredStreams, currentAudioCode, -1);
+                  if (best && stripRemuxStartParam(best.streamUrl) !== stripRemuxStartParam(activeStreamUrl)) {
+                    switchStreamVariant({
+                      streamUrl: best.streamUrl,
+                      format: best.format,
+                      qualityLabel: formatPixelTierLabel(
+                        extractPixelHeight(best.qualityLabel, best.streamUrl) || 720,
+                      ),
+                    });
+                  } else {
+                    showToast({ type: 'info', label: 'Quality: Auto (Best Available)' });
+                  }
+                  setActivePopover('none');
+                }}
+                className={`flex w-full items-center justify-between rounded px-3 py-2 text-xs ${
+                  selectedPixelHeight === -1 ? 'bg-white/15 text-white font-semibold' : 'text-zinc-300 hover:bg-white/10'
+                }`}
+              >
+                <span>Auto (Best Available)</span>
+                {selectedPixelHeight === -1 && <Check className="h-4 w-4 text-[#e50914] shrink-0 ml-2" />}
+              </button>
+              {availablePixelHeights.map((height) => {
+                const selected = selectedPixelHeight === height;
+                const tierLabel = formatPixelTierLabel(height);
                 return (
                   <button
-                    key={`${variant.assetId}:${variant.streamUrl}`}
+                    key={height}
                     type="button"
                     onClick={() => {
-                      switchStreamVariant({
-                        streamUrl: variant.streamUrl,
-                        format: variant.format,
-                        qualityLabel: variant.qualityLabel,
-                      });
+                      setSelectedPixelHeight(height);
+                      onQualityPreferenceChange?.(`${height}p`);
+                      const best = selectBestStreamForAudioAndPixels(
+                        extraDiscoveredStreams,
+                        currentAudioCode,
+                        height,
+                      );
+                      if (best && stripRemuxStartParam(best.streamUrl) !== stripRemuxStartParam(activeStreamUrl)) {
+                        switchStreamVariant({
+                          streamUrl: best.streamUrl,
+                          format: best.format,
+                          qualityLabel: tierLabel,
+                        });
+                      } else {
+                        setActiveQualityLabel(tierLabel);
+                        showToast({ type: 'info', label: `Quality: ${tierLabel}` });
+                      }
                       setActivePopover('none');
                     }}
                     className={`flex w-full items-center justify-between rounded px-3 py-2 text-xs ${
                       selected ? 'bg-white/15 text-white font-semibold' : 'text-zinc-300 hover:bg-white/10'
                     }`}
                   >
-                    <span className="truncate">{variant.qualityLabel} ({variant.format.toUpperCase()})</span>
-                    {selected && <Check className="h-4 w-4 shrink-0 ml-2" />}
+                    <span className="truncate">{tierLabel}</span>
+                    {selected && <Check className="h-4 w-4 text-[#e50914] shrink-0 ml-2" />}
                   </button>
                 );
               })}
             </div>
           ) : (
             <div className="flex items-center justify-between rounded bg-white/10 px-3 py-2 text-xs">
-              <span>{activeQualityLabel || '720p HD'} ({activeFormat.toUpperCase()})</span>
-              <Check className="h-4 w-4 text-white" />
+              <span>{formatPixelTierLabel(availablePixelHeights[0] || activePixelHeight || 720)}</span>
+              <Check className="h-4 w-4 text-[#e50914]" />
             </div>
           )}
         </div>
@@ -2647,11 +2847,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
               >
                 <SlidersHorizontal className="h-4 w-4 shrink-0" />
                 <span className="hidden md:inline">
-                  {selectedHlsLevel >= 0
-                    ? hlsLevels[selectedHlsLevel]?.label || 'Auto'
-                    : hlsLevels.length > 1
-                      ? 'Auto'
-                      : activeQualityLabel || 'HD'}
+                  {cleanPixelCompact}
                 </span>
               </button>
 

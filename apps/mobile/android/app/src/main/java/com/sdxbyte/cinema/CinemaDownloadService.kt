@@ -140,6 +140,8 @@ object CinemaDownloadStore {
     fun getCacheDataSourceFactory(context: Context): CacheDataSource.Factory {
         val httpFactory = DefaultHttpDataSource.Factory()
             .setUserAgent("CINEMA/1.0")
+            .setConnectTimeoutMs(10_000)
+            .setReadTimeoutMs(12_000)
             .setAllowCrossProtocolRedirects(true)
         // Wrap HTTP factory in DefaultDataSource so both local file:// downloads and remote HTTPS URLs play cleanly
         val upstream = DefaultDataSource.Factory(context.applicationContext, httpFactory)
@@ -156,15 +158,17 @@ object CinemaDownloadStore {
                 val dbProvider = StandaloneDatabaseProvider(context)
                 val upstream = DefaultHttpDataSource.Factory()
                     .setUserAgent("CINEMA/1.0")
+                    .setConnectTimeoutMs(10_000)
+                    .setReadTimeoutMs(12_000)
                     .setAllowCrossProtocolRedirects(true)
                 val manager = DownloadManager(
                     context,
                     dbProvider,
                     getDownloadCache(context),
                     upstream,
-                    Executors.newFixedThreadPool(3)
+                    Executors.newFixedThreadPool(10)
                 )
-                manager.maxParallelDownloads = 2
+                manager.maxParallelDownloads = 4
                 downloadManager = manager
                 manager
             }
@@ -235,8 +239,18 @@ object CinemaDownloadStore {
                 val manifest = JSONArray()
                 val seenLangs = mutableSetOf<String>()
 
-                for (i in 0 until subtitles.length()) {
-                    val obj = subtitles.optJSONObject(i) ?: continue
+                val prioritized = (0 until subtitles.length())
+                    .mapNotNull { idx -> subtitles.optJSONObject(idx)?.let { idx to it } }
+                    .sortedBy { (_, obj) ->
+                        val rawLang = obj.optString("languageCode", "en").ifBlank { "en" }.trim().lowercase()
+                        when {
+                            rawLang == "en" || rawLang == "eng" || rawLang.startsWith("en-") -> 0
+                            rawLang == "hi" || rawLang == "hin" || rawLang.startsWith("hi-") -> 1
+                            else -> 2
+                        }
+                    }
+
+                for ((i, obj) in prioritized) {
                     val rawUrl = obj.optString("url").trim()
                     if (!isSafeDownloadUrl(rawUrl)) continue
 
@@ -249,7 +263,7 @@ object CinemaDownloadStore {
                         "deu", "ger" -> "de"
                         else -> rawLang.substringBefore("-").substringBefore("_")
                     }
-                    if (!seenLangs.add(lang)) continue
+                    if (seenLangs.contains(lang)) continue
                     val label = obj.optString("label", lang).ifBlank { lang }
 
                     val conn = (URL(rawUrl).openConnection() as HttpURLConnection).apply {
@@ -276,6 +290,7 @@ object CinemaDownloadStore {
                         val vttText = srtToVtt(rawText)
                         val outFile = File(assetSubsDir, "${i}_${safeId(lang)}.vtt")
                         outFile.writeText(vttText, Charsets.UTF_8)
+                        seenLangs.add(lang)
                         manifest.put(JSONObject().apply {
                             put("languageCode", lang)
                             put("label", label)

@@ -6,6 +6,7 @@ import android.graphics.Color
 import android.os.Bundle
 import android.view.View
 import android.webkit.JavascriptInterface
+import android.webkit.WebSettings
 import androidx.activity.OnBackPressedCallback
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -86,8 +87,11 @@ class MainActivity : BridgeActivity() {
         bridge?.webView?.apply {
             setBackgroundColor(Color.parseColor("#141414"))
             overScrollMode = View.OVER_SCROLL_NEVER
+            setLayerType(View.LAYER_TYPE_HARDWARE, null)
             settings.domStorageEnabled = true
             settings.databaseEnabled = true
+            settings.cacheMode = WebSettings.LOAD_DEFAULT
+            settings.mediaPlaybackRequiresUserGesture = false
             addJavascriptInterface(CinemaBackBridge(), "CinemaBackBridge")
             addJavascriptInterface(CinemaStateBridge(applicationContext), "CinemaStateBridge")
         }

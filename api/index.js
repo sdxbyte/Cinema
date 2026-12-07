@@ -330,6 +330,10 @@ var MULTI_LANG_KEYWORDS = [
   [/\b(?:arabic|ara)\b/i, "ar"],
   [/\b(?:turkish|tur)\b/i, "tr"]
 ];
+var SUBTITLE_CONTEXT_RX = /\b(?:(?:english|eng|hindi|hin|spanish|spa|french|fre|fra|german|ger|deu|japanese|jpn|korean|kor|tamil|tam|telugu|tel)\s+(?:sub(?:title)?s?|captions?|cc)|sub(?:title)?s?\s*[:=-]?\s*(?:english|eng|hindi|hin|spanish|spa|french|fre|fra|german|ger|deu|japanese|jpn|korean|kor|tamil|tam|telugu|tel))\b/gi;
+function stripSubtitleContextFromAudioText(text) {
+  return text.replace(SUBTITLE_CONTEXT_RX, " ");
+}
 function parseAudioLanguagesFromText(inputs, fallbackLang = "en") {
   const list = Array.isArray(inputs) ? inputs : [inputs];
   const found = [];
@@ -341,16 +345,18 @@ function parseAudioLanguagesFromText(inputs, fallbackLang = "en") {
     if (Array.isArray(item)) {
       for (const entry of item) {
         if (entry) {
-          const parsed = normalizeLanguageCode(String(entry), "");
+          const sanitized = stripSubtitleContextFromAudioText(String(entry));
+          const parsed = normalizeLanguageCode(sanitized, "");
           if (parsed) add(parsed);
           for (const [rx, code] of MULTI_LANG_KEYWORDS) {
-            if (rx.test(String(entry))) add(code);
+            if (rx.test(sanitized)) add(code);
           }
         }
       }
       continue;
     }
-    const raw = String(item).trim();
+    const raw = stripSubtitleContextFromAudioText(String(item).trim());
+    if (!raw.trim()) continue;
     if (LANGUAGE_ALIASES[raw.toLowerCase()]) {
       add(LANGUAGE_ALIASES[raw.toLowerCase()]);
     }
@@ -360,7 +366,7 @@ function parseAudioLanguagesFromText(inputs, fallbackLang = "en") {
         if (LANGUAGE_ALIASES[seg.toLowerCase()]) add(LANGUAGE_ALIASES[seg.toLowerCase()]);
       }
     }
-    const spaced = raw.replace(/[_.+-]+/g, " ");
+    const spaced = raw.replace(/[_.+-]+/g, " ").replace(/\b(\d{3,4}[pi]|4k)([A-Za-z])/gi, "$1 $2").replace(/(\d)([A-Za-z])/g, "$1 $2").replace(/\b(?:hindi|hin)dub(?:bed)?\b/gi, "hindi").replace(/\b(?:english|eng)dub(?:bed)?\b/gi, "english");
     for (const [rx, code] of MULTI_LANG_KEYWORDS) {
       if (rx.test(spaced)) add(code);
     }
@@ -377,8 +383,16 @@ function getLanguageLabel(code) {
 function detectSubtitleLanguage(filename, fallbackLang = "en") {
   const cleanName = filename.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/\.(vtt|srt)$/i, "");
   const tokens = cleanName.split(/[^a-z]+/).filter(Boolean);
+  const rawLeaf = (cleanName.split("/").pop() || cleanName).trim();
+  const hasAsrNumericIdPrefix = /^[a-z]{2,3}[_-]?\d{3,}/i.test(rawLeaf);
   for (let i = tokens.length - 1; i >= 0; i -= 1) {
     const tok = tokens[i];
+    if (tok === "hi" && i > 0 && (tokens[i - 1] === "en" || tokens[i - 1] === "eng" || tokens[i - 1] === "english")) {
+      return { languageCode: "en", label: getLanguageLabel("en") };
+    }
+    if (i === 0 && tok.length <= 3 && tokens.length > 1 && hasAsrNumericIdPrefix) {
+      continue;
+    }
     if (LANGUAGE_ALIASES[tok]) {
       const code = LANGUAGE_ALIASES[tok];
       return { languageCode: code, label: getLanguageLabel(code) };
@@ -386,6 +400,13 @@ function detectSubtitleLanguage(filename, fallbackLang = "en") {
   }
   const normFallback = normalizeLanguageCode(fallbackLang, "en");
   return { languageCode: normFallback, label: getLanguageLabel(normFallback) };
+}
+function extractLanguageHintFromOverview(text) {
+  if (!text) return null;
+  const match = /\bLanguage\s*:\s*([A-Za-z-]{2,24})/i.exec(text);
+  if (!match?.[1]) return null;
+  const norm = normalizeLanguageCode(match[1], "");
+  return norm || null;
 }
 function normalizeSubtitleBase(name) {
   return name.replace(/\.(mp4|webm|mkv|vtt|srt)$/i, "").replace(/[._\-\[\]()]+(?:en|eng|english|es|spa|spanish|fr|fre|fra|french|de|ger|deu|german|hi|hin|hindi|it|ita|italian|ja|jpn|japanese|ko|kor|korean|zh|chi|zho|chinese|pt|por|portuguese|ru|rus|russian|ar|ara|arabic|sv|swe|swedish|cc|sdh|sub|subs)$/i, "").replace(/[^a-z0-9]+/gi, "").toLowerCase();
@@ -444,7 +465,12 @@ function extractArchiveSubtitleTracks(files, identifier, fallbackLang = "en", vi
     }
     return false;
   }) : subFiles;
-  const targetFiles = filtered.length > 0 ? filtered : videoFileName ? [] : subFiles;
+  const videoFileCount = files.filter((f) => {
+    const lower = f.name.toLowerCase();
+    return (lower.endsWith(".mp4") || lower.endsWith(".mkv") || lower.endsWith(".webm")) && !lower.includes(".ia.mp4");
+  }).length;
+  const isStrictEpisodicSubIsolation = Boolean(epMatch) || videoFileCount > 2;
+  const targetFiles = filtered.length > 0 ? filtered : videoFileName && isStrictEpisodicSubIsolation ? [] : subFiles;
   if (targetFiles.length === 0) return [];
   const byLang = /* @__PURE__ */ new Map();
   const sorted = [...targetFiles].sort((a, b) => {
@@ -494,7 +520,7 @@ function extractVideoEpisodeSignature(fileName) {
 function normalizeVideoMatchBase(name) {
   const leaf = name.split("/").pop() || name;
   return leaf.replace(/\.(mp4|webm|mkv)$/i, "").replace(
-    /\b(?:1080p|720p|480p|360p|2160p|4k|bluray|blu-ray|bdrip|web-dl|webdl|webrip|hdrip|dvdrip|x264|x265|h264|h265|hevc|aac|ac3|eac3|dts|dual[\s._-]*audio|multi[\s._-]*audio|dubbed|dub|hindi|english|spanish|french|german|japanese|korean|tamil|telugu|eng|hin|spa|fre|fra|ger|deu|jpn|kor)\b/gi,
+    /\b(?:1080p|720p|480p|360p|2160p|4k|bluray|blu-ray|bdrip|web-dl|webdl|webrip|web|hdrip|dvdrip|x264|x265|h264|h265|hevc|aac|ac3|eac3|dts|dual[\s._-]*audio|multi[\s._-]*audio|dubbed|dub|audio|soundtrack|track|lang|language|subbed|subtitles?|esub|hc|hindi|english|spanish|french|german|japanese|korean|tamil|telugu|eng|hin|spa|fre|fra|ger|deu|jpn|kor)\b/gi,
     " "
   ).replace(/[^a-z0-9]+/gi, "").toLowerCase();
 }
@@ -553,13 +579,11 @@ function matchArchiveVideoVariants(files, identifier, fallbackLang = "en", prima
     const format = lower.endsWith(".mkv") ? "mkv" : "mp4";
     const url = `https://archive.org/download/${encodeURIComponent(identifier)}/${f.name.split("/").map(encodeURIComponent).join("/")}`;
     const fileExplicitLangs = parseAudioLanguagesFromText([f.name], "");
-    const hasMultiIndicator = /dual[\s._-]*audio|multi[\s._-]*audio|multi[\s._-]*lang/i.test(
-      `${f.name} ${itemMetaText || ""}`
-    );
-    const audioTracks = format === "mkv" || hasMultiIndicator || fileExplicitLangs.length === 0 ? parseAudioLanguagesFromText([f.name, itemMetaText, fallbackLang], fallbackLang) : fileExplicitLangs;
+    const fileHasMultiIndicator = /dual[\s._-]*audio|multi[\s._-]*audio|multi[\s._-]*lang/i.test(f.name);
+    const audioTracks = format === "mkv" || fileHasMultiIndicator || fileExplicitLangs.length === 0 ? parseAudioLanguagesFromText([f.name, itemMetaText, fallbackLang], fallbackLang) : fileExplicitLangs;
     const heightNum = Number(f.height || 0);
     const resLabel = heightNum >= 2160 || /2160p|4k/i.test(f.name) ? "4K" : heightNum >= 1080 || /1080p/i.test(f.name) ? "1080p" : heightNum >= 720 || /720p/i.test(f.name) ? "720p" : heightNum >= 480 || /480p/i.test(f.name) ? "480p" : "720p";
-    const langHint = fileExplicitLangs.length === 1 ? getLanguageLabel(fileExplicitLangs[0]) : format === "mkv" && audioTracks.length > 1 ? "Multi-Audio MKV" : "";
+    const langHint = fileExplicitLangs.length >= 2 ? fileExplicitLangs.slice(0, 3).map(getLanguageLabel).join(" + ") : fileExplicitLangs.length === 1 ? getLanguageLabel(fileExplicitLangs[0]) : format === "mkv" && audioTracks.length > 1 ? "Multi-Audio MKV" : "";
     const qualityLabel = langHint ? `${langHint} \xB7 ${resLabel}` : format === "mkv" ? `${resLabel} MKV` : resLabel;
     return {
       url,
@@ -572,6 +596,13 @@ function matchArchiveVideoVariants(files, identifier, fallbackLang = "en", prima
     };
   }).sort((a, b) => {
     if (a.format !== b.format) return a.format === "mp4" ? -1 : 1;
+    const focusRank = (tracks) => {
+      if (tracks.some((t) => t === "en")) return 0;
+      if (tracks.some((t) => t === "hi")) return 1;
+      return 2;
+    };
+    const rankDiff = focusRank(a.audioTracks) - focusRank(b.audioTracks);
+    if (rankDiff !== 0) return rankDiff;
     return b.fileSizeBytes - a.fileSizeBytes;
   });
   const mkvFile = variants.find((v) => v.format === "mkv");
@@ -656,7 +687,8 @@ function matchesYearRange(year, yearRange) {
       return true;
   }
 }
-var STRICT_NON_MOVIE_OR_SERIES_RX = /blank black|videoplay|iptv|whatsapp|hotgraph|doramas|paginas|peli-sagas|peliculas animadas|series animadas|en emision|animes ecchi|harlem shake|vaginal|frosted flakes|noticiario|regis and kelly|cnn live|wrc :|tele elx|pbs newshour|eyewitness news|kqed_|wjla_|wrc_|azt_|cnnw_|foxnews|msnbc|c-span|democracy now|telesur|\bkctv\b|copa america|copa américa|argentina vs brasil|\bnewscast\b|\bnewshour\b|political ad|bernie 2016|priorities usa|yiddish book center|\bnasa\b|white house|press briefing|making of|behind the scenes|\btrailer\b|\bteaser\b|with trailers|promo clip|travel guide|fireplace|music video|music mix|falling snow|ambience|gameplay|let'?s play|boomershooter|retrospective|mega-?cut|roleplay|creepypasta|\bwebinar\b|\bpodcast\b|\bsermon\b|\bpastor\b|baptist church|sunday am|\blecture\b|unboxing|\bradio\b|test pattern|color bars|home movie|dvd iso|pal dvd|ntsc dvd|filmography|films of stanley kubrick|tv pack|blender today|graalvm|postgresql|openstreetmap|science café|extra history|vtuber|初配信|acsolar|corporate feature|desktop environments|eras tour|the voice spain|unus annus|real sex|night shift nurses|yakin byoutou|space virgins|child bride|sex madness|nudist|\bnsfw\b|\badult\b|girl camp|\*uncensored\*|starring movies|based movies|all animated movies|vhs and dvd capture|official soundtrack|film and analysis|\bduology\b|\btrilogy\b|double dare|hdhub4u|filmy-?4wap|ssmovieprovider|predvd|\bhdtc\b|webrip|web-dl|lyrical video|thesimpletons|uploaded\.?\s*by\.?|audio bible|venom mob|beyond the mat|police force|element ninjas|drunken master|a better tomorrow|hard boiled.*the killer|early john woo|tv show that brainwashed|david attenborough/i;
+var STRICT_NON_MOVIE_OR_SERIES_RX = /blank black|videoplay|iptv|whatsapp|hotgraph|doramas|paginas|peli-sagas|peliculas animadas|series animadas|en emision|animes ecchi|harlem shake|vaginal|frosted flakes|noticiario|regis and kelly|cnn live|wrc :|tele elx|pbs newshour|eyewitness news|kqed_|wjla_|wrc_|azt_|cnnw_|foxnews|msnbc|c-span|democracy now|telesur|\bkctv\b|copa america|copa américa|argentina vs brasil|\bnewscast\b|\bnewshour\b|political ad|bernie 2016|priorities usa|yiddish book center|\bnasa\b|white house|press briefing|making of|behind the scenes|\btrailer\b|\bteaser\b|with trailers|promo clip|travel guide|fireplace|music video|music mix|falling snow|ambience|gameplay|let'?s play|boomershooter|retrospective|mega-?cut|roleplay|creepypasta|\bwebinar\b|\bpodcast\b|\bsermon\b|\bpastor\b|baptist church|sunday am|\blecture\b|unboxing|\bradio\b|test pattern|color bars|home movie|dvd iso|pal dvd|ntsc dvd|iso files|complete collection iso|mixed anime|bollywoodmovies|filmography|films of stanley kubrick|tv pack|blender today|graalvm|postgresql|openstreetmap|science café|extra history|vtuber|初配信|acsolar|corporate feature|desktop environments|eras tour|the voice spain|unus annus|real sex|night shift nurses|yakin byoutou|space virgins|child bride|sex madness|nudist|\bnsfw\b|\badult\b|girl camp|\*uncensored\*|starring movies|based movies|all animated movies|vhs and dvd capture|official soundtrack|film and analysis|\bduology\b|\btrilogy\b|double dare|hdhub4u|filmy-?4wap|ssmovieprovider|predvd|\bhdtc\b|lyrical video|thesimpletons|uploaded\.?\s*by\.?|audio bible|venom mob|beyond the mat|police force|element ninjas|drunken master|a better tomorrow|hard boiled.*the killer|early john woo|tv show that brainwashed|david attenborough|\bshort film\b|\bdocumentary short\b/i;
+var STRICT_MOVIE_ONLY_EXCLUSION_RX = /\b(?:complete\s+series|full\s+series|tv\s+series|television\s+series|web\s+television\s+series|web\s*series|k-?drama|drama\s+series|miniseries|mini-series|full\s+serial|\d+\s+episodes|ep(?:isode)?\s*\d+|season\s*\d+)\b/i;
 var MIN_FEATURE_MOVIE_SECONDS = 2400;
 var MIN_SERIES_EPISODE_SECONDS = 240;
 var MIN_SERIES_EPISODES = 3;
@@ -1019,52 +1051,6 @@ var SCRAPED_SEED = {
       "attributionText": "Internet Archive (Public Domain Feature Film)"
     },
     {
-      "externalRef": "ia-movie:the-count-of-monte-cristo-2024-french",
-      "sourceSite": "Internet Archive",
-      "title": "The Count of Monte Cristo (2024)",
-      "overview": "Edmond Dant\xE8s becomes the target of a sinister plot and is arrested on his wedding day for a crime he did not commit. After 14 years in the island prison of Ch\xE2teau d\u2019If, he manages a daring escape. Now rich beyond his dreams, he assumes the identity of the Count of Monte-Cristo and exacts his revenge on the three men who betrayed him.",
-      "releaseYear": 2024,
-      "runtimeMinutes": 178,
-      "language": "fr",
-      "posterUrl": "https://archive.org/download/the-count-of-monte-cristo-2024-french/the-count-of-monte-cristo-2024-french.jpg",
-      "backdropUrl": "https://archive.org/download/the-count-of-monte-cristo-2024-french/the-count-of-monte-cristo-2024-french.thumbs/The%20Count%20of%20Monte-Cristo%20(2024)%20GBR%20Entertainment%20in%20Video%20Bluray_004680.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://ia801804.us.archive.org/18/items/the-count-of-monte-cristo-2024-french/The%20Count%20of%20Monte-Cristo%20(2024)%20GBR%20Entertainment%20in%20Video%20Bluray.mp4",
-      "format": "mp4",
-      "qualityLabel": "1080p",
-      "fileSizeBytes": 1068336960,
-      "durationSeconds": 10670,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "Internet Archive (Public Domain Feature Film)"
-    },
-    {
-      "externalRef": "ia-movie:mom-is-that-you-2023-1080p-blu-ray",
-      "sourceSite": "Internet Archive",
-      "title": "Mom Is That You?! (2023)",
-      "overview": "Akio Kizaki who spends his days as head of the Human Resources Department of a large company is nervous about his wife's divorce and concerned about the relationship with his daughter, who is now a university student. To relax, he decides to visit my parent's house in the center of Tokyo. (Source: FilmAffinity)",
-      "releaseYear": 2023,
-      "runtimeMinutes": 111,
-      "language": "ja",
-      "posterUrl": "https://m.media-amazon.com/images/M/MV5BZTUwMjE3NGQtZDZhOC00ZDNiLTllZWUtNGQxMDJiZmYzYThkXkEyXkFqcGc@._V1_SX1000.jpg",
-      "backdropUrl": "https://archive.org/download/mom-is-that-you-2023-1080p-blu-ray/mom-is-that-you-2023-1080p-blu-ray.thumbs/Mom%20Is%20That%20You%20(2023)%20%5B1080p%5D%20%5BBluRay%5D_002824.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://dn721901.ca.archive.org/0/items/mom-is-that-you-2023-1080p-blu-ray/Mom%20Is%20That%20You%20(2023)%20%5B1080p%5D%20%5BBluRay%5D.mp4",
-      "format": "mp4",
-      "qualityLabel": "1080p",
-      "fileSizeBytes": 2196657714,
-      "durationSeconds": 6653,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "Internet Archive (Public Domain Feature Film)"
-    },
-    {
       "externalRef": "ar-exa:mami-wata-2023",
       "sourceSite": "Agent-Reach Exa",
       "title": "Mami Wata (2023) : C.J. 'Fiery' Obasi",
@@ -1086,214 +1072,6 @@ var SCRAPED_SEED = {
       "subtitleUrl": null,
       "subtitles": [],
       "attributionText": "Agent-Reach Exa / Internet Archive"
-    },
-    {
-      "externalRef": "ar-exa:four-daughters-tunisia",
-      "sourceSite": "Agent-Reach Exa",
-      "title": "Four Daughters (2023) : Kaouther Ben Hania",
-      "overview": "Highlights: Four Daughters (2023) : Kaouther Ben Hania : Free Download, Borrow, and Streaming : Internet Archive ## Video Item Preview # Four Daughters (2023) by : Kaouther Ben Hania Publication date : 2023 Topics : film Language : French Item Size : 18.7G Between light and darkness stands Olfa, a Tunisian woman and the mother of four daughters. One day, her two older daughters disappear. To fill in their absence, the filmmaker Kaouther Ben Hania invites professional actresses and invents a uniq",
-      "releaseYear": 2023,
-      "runtimeMinutes": 108,
-      "language": "en",
-      "posterUrl": "https://archive.org/download/four-daughters-tunisia/four-daughters-tunisia.jpg",
-      "backdropUrl": "https://archive.org/download/four-daughters-tunisia/four-daughters-tunisia.thumbs/Four%20Daughters%20(2023)%20USA%20Kino%20Lorber%20Bluray_004500.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://ia600403.us.archive.org/22/items/four-daughters-tunisia/Four%20Daughters%20(2023)%20USA%20Kino%20Lorber%20Bluray.mp4",
-      "format": "mp4",
-      "qualityLabel": "1080p",
-      "fileSizeBytes": 638944340,
-      "durationSeconds": 6452,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "Agent-Reach Exa / Internet Archive"
-    },
-    {
-      "externalRef": "ia-movie:dont-call-it-mystery-the-movie-2023-1080p-blu-ray",
-      "sourceSite": "Internet Archive",
-      "title": "Dont Call It Mystery: The Movie (2023)",
-      "overview": `Kuno Totono is a college student with naturally curly hair. He is extremely smart and loves curry, but doesn't have any friends or a girlfriend. Kuno Totono loves to talk and he can often solve difficult problems simply by talking it through. One day, Kuno Totono visits the city of Hiroshima. There, he gets involved with a mystery involving the succession of the Kariatsumari family\u2019s property. (Source: AsianWiki) ~~ Adapted from the manga "Mystery to Iunakare" (\u30DF\u30B9\u30C6\u30EA\u3068\u8A00\u3046\u52FF\u308C) by Tamura Yumi (\u7530\u6751\u7531\u7F8E).`,
-      "releaseYear": 2023,
-      "runtimeMinutes": 129,
-      "language": "ja",
-      "posterUrl": "https://m.media-amazon.com/images/M/MV5BNmE0NmYyY2MtYjBkZC00ZDc1LWE5ZGYtYmUxYjM0ZDkxMjhhXkEyXkFqcGc@._V1_SX1000.jpg",
-      "backdropUrl": "https://archive.org/download/dont-call-it-mystery-the-movie-2023-1080p-blu-ray/dont-call-it-mystery-the-movie-2023-1080p-blu-ray.thumbs/Dont%20Call%20It%20Mystery%20The%20Movie%20(2023)%20%5B1080p%5D%20%5BBluRay%5D_001075.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://dn721906.ca.archive.org/0/items/dont-call-it-mystery-the-movie-2023-1080p-blu-ray/Dont%20Call%20It%20Mystery%20The%20Movie%20(2023)%20%5B1080p%5D%20%5BBluRay%5D.mp4",
-      "format": "mp4",
-      "qualityLabel": "1080p",
-      "fileSizeBytes": 2554576366,
-      "durationSeconds": 7736,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "Internet Archive (Public Domain Feature Film)"
-    },
-    {
-      "externalRef": "ia-movie:yudo-the-way-of-the-bath-2022-1080p-blu-ray",
-      "sourceSite": "Internet Archive",
-      "title": "Yudo (2023)",
-      "overview": "Shiro Miura , an architect, suddenly returns to Marukin Onsen, the public bath house left behind by his late father. The reason for his return is to tell his younger brother Goro, who manages the store, that he will fold the old public bath and rebuild it into an apartment. Goro reacts coldly to Shiro, who runs away from his parents' house and lives freely in the city. On the other hand, Yokoyama a postal worker who is nearing retirement age, is fascinated by Yudo, which is said to give him deep thoughts about bathing. (Source: Filmarks)",
-      "releaseYear": 2023,
-      "runtimeMinutes": 126,
-      "language": "ja",
-      "posterUrl": "https://archive.org/download/yudo-the-way-of-the-bath-2022-1080p-blu-ray/yudo-the-way-of-the-bath-2022-1080p-blu-ray.thumbs/Yudo%20The%20Way%20of%20The%20Bath%20(2022)%20%5B1080p%5D%20%5BBluRay%5D_000414.jpg",
-      "backdropUrl": "https://archive.org/download/yudo-the-way-of-the-bath-2022-1080p-blu-ray/yudo-the-way-of-the-bath-2022-1080p-blu-ray.thumbs/Yudo%20The%20Way%20of%20The%20Bath%20(2022)%20%5B1080p%5D%20%5BBluRay%5D_000414.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://dn800304.us.archive.org/0/items/yudo-the-way-of-the-bath-2022-1080p-blu-ray/Yudo%20The%20Way%20of%20The%20Bath%20(2022)%20%5B1080p%5D%20%5BBluRay%5D.mp4",
-      "format": "mp4",
-      "qualityLabel": "1080p",
-      "fileSizeBytes": 2499934908,
-      "durationSeconds": 7572,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "Internet Archive (Public Domain Feature Film)"
-    },
-    {
-      "externalRef": "ar-exa:korea-khitan-war",
-      "sourceSite": "Agent-Reach Exa",
-      "title": "Korea\u2013Khitan War (World) : KBS",
-      "overview": "Highlights: ## Video Item Preview # Korea\u2013Khitan War (World) by : KBS Publication date : 2023-11-11 Topics : Korea-Khitan War, KBS, K-Drama Item Size : 10.4G Korea\u2013Khitan War (Korean: \uACE0\uB824 \uAC70\uB780 \uC804\uC7C1) is a 2023\u20132024 South Korean television series based on the 2018 South Korean novel Goryeo\u2013Khitan War: Sweet Rain in the Winter by Gil Seung-soo Produced to commemorate the 50th anniversary of KBS, the series stars Kim Dong-jun, Choi Soo-jong, and Ji Seung-hyun. It aired on KBS2 from November 11, 2023 to M",
-      "releaseYear": 2023,
-      "runtimeMinutes": 67,
-      "language": "en",
-      "posterUrl": "https://archive.org/download/korea-khitan-war/korea-khitan-war.thumbs/Korea%20Khitan%20War%205_002644.jpg",
-      "backdropUrl": "https://archive.org/download/korea-khitan-war/korea-khitan-war.thumbs/Korea%20Khitan%20War%205_002644.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://dn710105.ca.archive.org/0/items/korea-khitan-war/Korea%20Khitan%20War%205.mp4",
-      "format": "mp4",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 432421495,
-      "durationSeconds": 4018,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "Agent-Reach Exa / Internet Archive"
-    },
-    {
-      "externalRef": "ia-movie:fairytale-2022",
-      "sourceSite": "Internet Archive",
-      "title": "Fairytale (2022)",
-      "overview": "A civil and artistic statement about those who determined the fate of the planet: Stalin, Churchill, Mussolini, Hitler, according to a Russian newspaper.",
-      "releaseYear": 2022,
-      "runtimeMinutes": 79,
-      "language": "ru",
-      "posterUrl": "https://archive.org/download/fairytale-2022/fairytale-2022.jpg",
-      "backdropUrl": "https://archive.org/download/fairytale-2022/fairytale-2022.thumbs/Fairytale%20(2022)%20JPN%20Kinokuniya%20Bluray_002820.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Sci-Fi"
-      ],
-      "streamUrl": "https://ia902806.us.archive.org/30/items/fairytale-2022/Fairytale%20(2022)%20JPN%20Kinokuniya%20Bluray.mp4",
-      "format": "mp4",
-      "qualityLabel": "1080p",
-      "fileSizeBytes": 468946185,
-      "durationSeconds": 4714,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "Internet Archive (Public Domain Feature Film)"
-    },
-    {
-      "externalRef": "ia-movie:img-1325",
-      "sourceSite": "Internet Archive",
-      "title": "The Edge Of Human",
-      "overview": "A Blade Runner short film from Macau. Jeter investigates a bunch of fugitive androids who kidnapped a moonbus from mars. There he befriended a female android named Marie, with her friendship he starts to hesitate his investigation.",
-      "releaseYear": 2022,
-      "runtimeMinutes": 48,
-      "language": "zh",
-      "posterUrl": "https://m.media-amazon.com/images/M/MV5BZGIwYTZhOTAtMzg2Yy00MjYxLWFhMmQtNzc4ZDk0ZjAwOGYxXkEyXkFqcGc@._V1_SX1000.jpg",
-      "backdropUrl": "https://archive.org/download/img-1325/img-1325.thumbs/IMG_1325_001434.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Sci-Fi"
-      ],
-      "streamUrl": "https://dn721604.ca.archive.org/0/items/img-1325/IMG_1325.mp4",
-      "format": "mp4",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 289306063,
-      "durationSeconds": 2892,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "Internet Archive (Public Domain Feature Film)"
-    },
-    {
-      "externalRef": "ia-movie:pacifiction-2022",
-      "sourceSite": "Internet Archive",
-      "title": "Pacifiction (2022)",
-      "overview": "Island of Tahiti. French government official De Roller is a calculating man with impeccable manners, capable of dealing with both high society and the locals he frequents in shady joints.",
-      "releaseYear": 2022,
-      "runtimeMinutes": 165,
-      "language": "fr",
-      "posterUrl": "https://archive.org/download/pacifiction-2022/pacifiction-2022.jpg",
-      "backdropUrl": "https://archive.org/download/pacifiction-2022/pacifiction-2022.thumbs/Pacifiction%20(2022)%20FRA%20Blaqout%20Bluray_006660.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://ia802802.us.archive.org/1/items/pacifiction-2022/Pacifiction%20(2022)%20FRA%20Blaqout%20Bluray.mp4",
-      "format": "mp4",
-      "qualityLabel": "1080p",
-      "fileSizeBytes": 1010419888,
-      "durationSeconds": 9902,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "Internet Archive (Public Domain Feature Film)"
-    },
-    {
-      "externalRef": "ar-exa:labyu-with-an-accent-2022-watch-full-pinoy-movies-online",
-      "sourceSite": "Agent-Reach Exa",
-      "title": "Labyu With An Accent (2022)",
-      "overview": "Highlights: Labyu With An Accent (2022) : Free Download, Borrow, and Streaming : Internet Archive Publication date : 2022-12-25 Usage : Attribution-NonCommercial 4.0 International Topics : Labyu with an Accent, Coco Martin, Jodi Sta Maria, Pinoy movies, Tagalog movies, Filipino movies, romantic comedy Language : Philippine Item Size : 1.1G Labyu with an Accent (2022) Gabo and Trisha come from different backgrounds: Trisha has spent 20 years living in the United States, while Gabo has been workin",
-      "releaseYear": 2022,
-      "runtimeMinutes": 120,
-      "language": "en",
-      "posterUrl": "https://m.media-amazon.com/images/M/MV5BMTliMTdlZjgtYWM0Zi00M2U0LWIxM2QtZDE0NDFhN2U0YzIzXkEyXkFqcGc@._V1_SX1000.jpg",
-      "backdropUrl": "https://archive.org/download/labyu-with-an-accent-2022-watch-full-pinoy-movies-online/labyu-with-an-accent-2022-watch-full-pinoy-movies-online.thumbs/Labyu%20with%20an%20Accent%20(2022)%20-%20Watch%20Full%20Pinoy%20Movies%20Online_001376.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Comedy"
-      ],
-      "streamUrl": "https://dn721803.ca.archive.org/0/items/labyu-with-an-accent-2022-watch-full-pinoy-movies-online/Labyu%20with%20an%20Accent%20(2022)%20-%20Watch%20Full%20Pinoy%20Movies%20Online.mp4",
-      "format": "mp4",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 1172325213,
-      "durationSeconds": 7171,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "Agent-Reach Exa / Internet Archive"
-    },
-    {
-      "externalRef": "ia-movie:xxx-holic-2022-1080p-webrip",
-      "sourceSite": "Internet Archive",
-      "title": "xxxHOLiC (2022)",
-      "overview": "High school student Watanuki Kimihiro has the ability to see spirits and monsters but is actually plagued with them. Coming home one day, he\u2019s once again assailled by evil apparitions but his feet lead him to a strange shop. There he encounters Ichihara Yuko, the mysterious owner who offers to grant Watanuki\u2019s wish to be rid of the spirits. But the price must be of equal value, so Watanuki has to temporarily work for her in her shop that grant wishes. Thus begins his adventures in an world full of supernatural experiences.",
-      "releaseYear": 2022,
-      "runtimeMinutes": 110,
-      "language": "ja",
-      "posterUrl": "https://m.media-amazon.com/images/M/MV5BZGE4YThlNDAtYzUzZC00Y2UwLWFmZmMtODQ4ZDBjNTA1ZjgyXkEyXkFqcGc@._V1_SX1000.jpg",
-      "backdropUrl": "https://archive.org/download/xxx-holic-2022-1080p-webrip/xxx-holic-2022-1080p-webrip.thumbs/XxxHolic%20(2022)%20%5B1080p%5D%20%5BWEBRip%5D_002574.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Thriller",
-        "Drama"
-      ],
-      "streamUrl": "https://dn710201.ca.archive.org/0/items/xxx-holic-2022-1080p-webrip/XxxHolic%20(2022)%20%5B1080p%5D%20%5BWEBRip%5D.mp4",
-      "format": "mp4",
-      "qualityLabel": "1080p",
-      "fileSizeBytes": 2174380109,
-      "durationSeconds": 6588,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "Internet Archive (Public Domain Feature Film)"
     },
     {
       "externalRef": "ar-exa:glass.-onion.-a.-knives.-out.-mystery.-2022.-webrip.x-264-ion-10",
@@ -1388,29 +1166,6 @@ var SCRAPED_SEED = {
       "attributionText": "Agent-Reach Exa / Internet Archive"
     },
     {
-      "externalRef": "ia-movie:hiraite-2021-1080p-blu-ray",
-      "sourceSite": "Internet Archive",
-      "title": "Unlock Your Heart (2021)",
-      "overview": 'Ai is a 3rd grade high school student. She is popular among students and she is also a honor student. She has a crush on her classmate Tatoe, who seems unnoticeable in the classroom. Since the 1st grade of high school, Ai has been attracted to him, with his mysterious aspect and smartness. One day, Ai happens to see Tatoe reading a letter. The sender of the letter is Miyuki, who suffers from diabetes. Ai knows that Tatoe and Miyuki are in a secret romantic relationship. Hiding her crush on Tatoe, Ai approaches Miyuki. (Source: AsianWiki) ~~ Adapted from the novel "Hiraite" (\u3072\u3089\u3044\u3066) by Wataya Ris',
-      "releaseYear": 2021,
-      "runtimeMinutes": 122,
-      "language": "ja",
-      "posterUrl": "https://m.media-amazon.com/images/M/MV5BMjRhZDAyZTUtMDMzNi00OTIyLWI4MjMtYjM4ZDU0ZjgyMzVmXkEyXkFqcGc@._V1_SX1000.jpg",
-      "backdropUrl": "https://archive.org/download/hiraite-2021-1080p-blu-ray/hiraite-2021-1080p-blu-ray.thumbs/Hiraite%20(2021)%20%5B1080p%5D%20%5BBluRay%5D_001917.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://dn721807.ca.archive.org/0/items/hiraite-2021-1080p-blu-ray/Hiraite%20(2021)%20%5B1080p%5D%20%5BBluRay%5D.mp4",
-      "format": "mp4",
-      "qualityLabel": "1080p",
-      "fileSizeBytes": 2408064592,
-      "durationSeconds": 7297,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "Internet Archive (Public Domain Feature Film)"
-    },
-    {
       "externalRef": "ar-exa:Busan-Midnight-Movie",
       "sourceSite": "Agent-Reach Exa",
       "title": "Busan Midnight Movie : Donald Deeley",
@@ -1455,52 +1210,6 @@ var SCRAPED_SEED = {
       "subtitleUrl": null,
       "subtitles": [],
       "attributionText": "Agent-Reach Exa / Internet Archive"
-    },
-    {
-      "externalRef": "ia-movie:wotakoi-love-is-hard-for-otaku-2020-1080p-blu-ray",
-      "sourceSite": "Internet Archive",
-      "title": "Wotakoi Love Is Hard For Otaku (2020)",
-      "overview": "Momose Narumi is a 26-year-old OL. She begins work at a new company. There, Narumi meets her old childhood friend Nifuji Hirotaka. Hirotaka is handsome and good at his job, but he is an otaku (obsessed with specific pop culture content). Narumi herself enjoys reading boys' love manga, but she hides that from others. She is only able to reveal her interest with Hirotaka. After work, Narumi and Hirotaka talk about their otaku interests. Hirotaka asks her if they can date, telling her it will be nice to be an otaku couple. They begin their relationship as boyfriend and girlfriend, but they face m",
-      "releaseYear": 2020,
-      "runtimeMinutes": 114,
-      "language": "ja",
-      "posterUrl": "https://m.media-amazon.com/images/M/MV5BMWRhZDRiOTYtOTE3My00Zjk1LWE4YjUtNWQ4NzNhNDhjMzZkXkEyXkFqcGc@._V1_SX1000.jpg",
-      "backdropUrl": "https://archive.org/download/wotakoi-love-is-hard-for-otaku-2020-1080p-blu-ray/wotakoi-love-is-hard-for-otaku-2020-1080p-blu-ray.thumbs/Wotakoi%20Love%20Is%20Hard%20For%20Otaku%20(2020)%20%5B1080p%5D%20%5BBluRay%5D_002575.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://dn710204.ca.archive.org/0/items/wotakoi-love-is-hard-for-otaku-2020-1080p-blu-ray/Wotakoi%20Love%20Is%20Hard%20For%20Otaku%20(2020)%20%5B1080p%5D%20%5BBluRay%5D.mp4",
-      "format": "mp4",
-      "qualityLabel": "1080p",
-      "fileSizeBytes": 2255283855,
-      "durationSeconds": 6839,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "Internet Archive (Public Domain Feature Film)"
-    },
-    {
-      "externalRef": "ia-movie:betaal-2020-full-movie-part-1",
-      "sourceSite": "Internet Archive",
-      "title": "Betaal 2020 Full Movie Part 1",
-      "overview": "Betaal is an Indian zombie horror web television series based in a remote village that serves as the battleground between East India Company Army officer Lt. Col John Lynedoch, his battalion of zombie redcoats from the Indian Rebellion of 1857, and the fictional CIPD force. The series is written and directed by Patrick Graham and co-directed by Nikhil Mahajan. Produced by Red Chillies Entertainment, the web series stars Vineet Kumar Singh, Aahana Kumra and Manjiri Pupala in significant roles. Betaal is released on Netflix, making it the second collaboration between the production house and Net",
-      "releaseYear": 2020,
-      "runtimeMinutes": 96,
-      "language": "en",
-      "posterUrl": "https://archive.org/download/betaal-2020-full-movie-part-1/betaal-2020-full-movie-part-1.thumbs/Betaal%20Tamil%20HDRip%20-%20Season%201%20Part%201_000480.jpg",
-      "backdropUrl": "https://archive.org/download/betaal-2020-full-movie-part-1/betaal-2020-full-movie-part-1.thumbs/Betaal%20Tamil%20HDRip%20-%20Season%201%20Part%201_000480.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Thriller"
-      ],
-      "streamUrl": "https://dn720400.ca.archive.org/0/items/betaal-2020-full-movie-part-1/Betaal%20Tamil%20HDRip%20-%20Season%201%20Part%201.mp4",
-      "format": "mp4",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 427462890,
-      "durationSeconds": 5765,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "Internet Archive (Public Domain Feature Film)"
     },
     {
       "externalRef": "ar-exa:prometheus_202011",
@@ -1572,29 +1281,6 @@ var SCRAPED_SEED = {
       "attributionText": "Agent-Reach Exa / Internet Archive"
     },
     {
-      "externalRef": "ar-exa:jojo-2019-full-movie-bangla-dhallyshare",
-      "sourceSite": "Agent-Reach Exa",
-      "title": "Jojo (2019) Full Movie Bangla (dhallyshare)",
-      "overview": "Highlights: Jojo ( 2019) Full Movie Bangla (dhallyshare) : bangla : Free Download, Borrow, and Streaming : Internet Archive Skip to main content ... # Jojo ( 2019) Full Movie Bangla (dhallyshare) by bangla Topics Jojo ( 2019) Item Size 2.8G Jojo ( 2019) Full Movie Bangla (dhallyshare) Addeddate 2022-03-04 04:41:09 Identifier jojo-2019-full-movie-bangla-dhallyshare Scanner Internet Archive HTML5 Uploader 1.6.4 ## Add Review Reviews 63 Views # DOWNLOAD OPTIONS 1 file H.264 IA 1 file ITEM TILE 1 fi",
-      "releaseYear": 2019,
-      "runtimeMinutes": 81,
-      "language": "en",
-      "posterUrl": "https://archive.org/download/jojo-2019-full-movie-bangla-dhallyshare/jojo-2019-full-movie-bangla-dhallyshare.thumbs/Jojo%20(2019)%20full%20movie%20bangla%20(dhallyshare)_001436.jpg",
-      "backdropUrl": "https://archive.org/download/jojo-2019-full-movie-bangla-dhallyshare/jojo-2019-full-movie-bangla-dhallyshare.thumbs/Jojo%20(2019)%20full%20movie%20bangla%20(dhallyshare)_001436.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://dn720403.ca.archive.org/0/items/jojo-2019-full-movie-bangla-dhallyshare/Jojo%20(2019)%20full%20movie%20bangla%20(dhallyshare).mp4",
-      "format": "mp4",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 1503258795,
-      "durationSeconds": 4847,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "Agent-Reach Exa / Internet Archive"
-    },
-    {
       "externalRef": "ar-exa:avistaz.to-metamorphosis-2019-1080p-fhdrip-aac-x-264-non-drm",
       "sourceSite": "Agent-Reach Exa",
       "title": "[avistaz.to] Metamorphosis (2019) 1080p FHDRip AAC X 264 Non DRM",
@@ -1613,76 +1299,6 @@ var SCRAPED_SEED = {
       "qualityLabel": "1080p",
       "fileSizeBytes": 4612629717,
       "durationSeconds": 6773,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "Agent-Reach Exa / Internet Archive"
-    },
-    {
-      "externalRef": "ia-movie:kaguya-sama-love-is-war-2019-720p-blu-ray",
-      "sourceSite": "Internet Archive",
-      "title": "Kaguya-sama: Love Is War (2019)",
-      "overview": "A prestigious private high school has students who rank academically at the top of the nation. The school's student council president is Miyuki Shirogane, and their student council vice-president is Kaguya Shinomiya. They are attracted to each other but do not confess their feelings for each other due to their stubborn pride. About half a year has passed since they have kept their feelings private. Now, Miyuki Shirogane and Kaguya Shinomiya think the person who confesses first will be the loser. They both think of ways to make the other person confess first. (Source: AsianWiki) ~~ Adapted from",
-      "releaseYear": 2019,
-      "runtimeMinutes": 112,
-      "language": "ja",
-      "posterUrl": "https://m.media-amazon.com/images/M/MV5BZjg2MjlkMjctMzkwNi00MzRlLWFjNmItNTA3N2UzNGViMzJkXkEyXkFqcGc@._V1_SX1000.jpg",
-      "backdropUrl": "https://archive.org/download/kaguya-sama-love-is-war-2019-720p-blu-ray/kaguya-sama-love-is-war-2019-720p-blu-ray.thumbs/Kaguya-sama%20Love%20Is%20War%20(2019)%20%5B720p%5D%20%5BBluRay%5D_005942.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://dn710201.ca.archive.org/0/items/kaguya-sama-love-is-war-2019-720p-blu-ray/Kaguya-sama%20Love%20Is%20War%20(2019)%20%5B720p%5D%20%5BBluRay%5D.mp4",
-      "format": "mp4",
-      "qualityLabel": "1080p",
-      "fileSizeBytes": 732339700,
-      "durationSeconds": 6734,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "Internet Archive (Public Domain Feature Film)"
-    },
-    {
-      "externalRef": "ar-exa:bollywoodmovies",
-      "sourceSite": "Agent-Reach Exa",
-      "title": "Andhadhun (2018)",
-      "overview": "Highlights: # Andhadhun ( 2018) Topics bollywood, bollywoodmovies, hindi Language Hindi Item Size 35.5G Bollywood Movies Addeddate 2022-11-19 06:06:42 Identifier bollywoodmovies Scanner Internet Archive HTML5 Uploader 1.7.0 ## Add Review Reviews 44,490 Views 12 Favorites # DOWNLOAD OPTIONS 14 files H.264 BACK 770.0M Andhadhun (2018).mp4 793.1M Badrinath Ki Dulhania (2017).mp4 588.1M Delhi Belly (2011).mp4 910.8M Drishyam (2015).mp4 928.5M Gangs of Wasseypur - 01 ( 2012 ).mp4 720.1M Guest in Lond",
-      "releaseYear": 2018,
-      "runtimeMinutes": 138,
-      "language": "en",
-      "posterUrl": "https://m.media-amazon.com/images/M/MV5BZjc5OWIzOTgtMmM2ZS00ZjZhLTkyZWItMTFjYTc0NWQ4NzhkXkEyXkFqcGc@._V1_SX1000.jpg",
-      "backdropUrl": "https://archive.org/download/bollywoodmovies/bollywoodmovies.thumbs/Go%20Goa%20Gone%20(2013)_005329.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://dn720201.ca.archive.org/0/items/bollywoodmovies/Sonu%20Ke%20Titu%20Ki%20Sweety%20(2018).mp4",
-      "format": "mp4",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 2149261123,
-      "durationSeconds": 8268,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "Agent-Reach Exa / Internet Archive (Public Domain)"
-    },
-    {
-      "externalRef": "ar-exa:kase-san-and-morning-glories-full-movie-360",
-      "sourceSite": "Agent-Reach Exa",
-      "title": "Kase-san and Morning Glories [FULL MOVIE] [English Subs] [360p] : Takuya Sat\u014D",
-      "overview": "Highlights: Kase-san and Morning Glories [FULL MOVIE] [English Subs] [360p] : Takuya Sat\u014D : Free Download, Borrow, and Streaming : Internet Archive ## Video Item Preview # Kase-san and Morning Glories [FULL MOVIE] [English Subs] [360p] by : Takuya Sat\u014D Publication date : 2018-06-09 Topics : kase-san and morning glories, anime, japanese, full movie, yuri, kase-san Language : Japanese Item Size : 264.9M Two, very different, high school girls begin a romance in their last year of high school and st",
-      "releaseYear": 2018,
-      "runtimeMinutes": 58,
-      "language": "en",
-      "posterUrl": "https://m.media-amazon.com/images/M/MV5BYzAxYjE4OGUtOGQ1Ni00N2Y0LTk5ODAtMWIxZTc0MzQ4NmE4XkEyXkFqcGc@._V1_SX1000.jpg",
-      "backdropUrl": "https://archive.org/download/kase-san-and-morning-glories-full-movie-360/kase-san-and-morning-glories-full-movie-360.thumbs/%5BAnonyneko%5D%20Asagao%20to%20Kase-san%20-%20OVA%20%5BBDRip%201080p%20HEVC%20FLAC%5D.360_000954.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Animation",
-        "Drama"
-      ],
-      "streamUrl": "https://dn721704.ca.archive.org/0/items/kase-san-and-morning-glories-full-movie-360/%5BAnonyneko%5D%20Asagao%20to%20Kase-san%20-%20OVA%20%5BBDRip%201080p%20HEVC%20FLAC%5D.360.mp4",
-      "format": "mp4",
-      "qualityLabel": "1080p",
-      "fileSizeBytes": 137837811,
-      "durationSeconds": 3486,
       "subtitleUrl": null,
       "subtitles": [],
       "attributionText": "Agent-Reach Exa / Internet Archive"
@@ -1780,29 +1396,6 @@ var SCRAPED_SEED = {
       "attributionText": "Internet Archive (Public Domain Feature Film)"
     },
     {
-      "externalRef": "ia-movie:peach-girl-2017-1080p-blu-ray",
-      "sourceSite": "Internet Archive",
-      "title": "Peach Girl (2017)",
-      "overview": 'Adachi Momo is a female high school student. She appears to be a wild girl due to her tan skin and dyed hair, but she is actually a naive and sweet student. Since her days in middle school, Momo has secretly held feelings for classmate Toji. Meanwhile, the most popular male student, Okayasu Kairi, becomes interested in her. Her friend Sae is jealous of her and tries to block Toji from Momo. Momo is conflicted with Toji and Kairi, but she has to make a decision. ~~ Adapted from the manga "Peach Girl" (\u30D4\u30FC\u30C1\u30AC\u30FC\u30EB) by Ueda Miwa (\u4E0A\u7530\u7F8E\u548C).',
-      "releaseYear": 2017,
-      "runtimeMinutes": 116,
-      "language": "ja",
-      "posterUrl": "https://m.media-amazon.com/images/M/MV5BM2UyZjQ0MGMtZWM0Ni00N2VlLThmYTktOTE4N2Q0Zjk1ZWZmXkEyXkFqcGc@._V1_SX1000.jpg",
-      "backdropUrl": "https://archive.org/download/peach-girl-2017-1080p-blu-ray/peach-girl-2017-1080p-blu-ray.thumbs/Peach%20Girl%20(2017)%20%5B1080p%5D%20%5BBluRay%5D_005995.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://dn721904.ca.archive.org/0/items/peach-girl-2017-1080p-blu-ray/Peach%20Girl%20(2017)%20%5B1080p%5D%20%5BBluRay%5D.mp4",
-      "format": "mp4",
-      "qualityLabel": "1080p",
-      "fileSizeBytes": 2384746894,
-      "durationSeconds": 6986,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "Internet Archive (Public Domain Feature Film)"
-    },
-    {
       "externalRef": "ar-exa:teenage-kicks-2016-movie",
       "sourceSite": "Agent-Reach Exa",
       "title": "Teenage Kicks (Full Movie) : Craig Boreham",
@@ -1847,52 +1440,6 @@ var SCRAPED_SEED = {
       "subtitleUrl": null,
       "subtitles": [],
       "attributionText": "Agent-Reach Exa / Internet Archive"
-    },
-    {
-      "externalRef": "ia-movie:if-cats-disappeared-from-the-world-2016-1080p-blu-ray",
-      "sourceSite": "Internet Archive",
-      "title": "If Cats Disappeared From The World (2016)",
-      "overview": "A 30-year-old postman learns that he doesn't have much time left to live due to a terminal illness. He is plagued by a constant headache, visits a doctor and is told that he has a brain tumour. A devil then appears in front of him and offers to extend his life if he picks something in the world that will disappear from his life. The man thinks about his relationships with ex-friends, ex-lovers, relatives and colleagues who will be sincerely sad when he dies. As the phone disappears; so does the memory of his girlfriend, with the movie; his friend, the watch; his father... In this fantasy human",
-      "releaseYear": 2016,
-      "runtimeMinutes": 102,
-      "language": "ja",
-      "posterUrl": "https://m.media-amazon.com/images/M/MV5BODhlZGQwODMtNTNjZC00OGFiLThmNWMtYjU4YjA1Yjk0ODBhXkEyXkFqcGc@._V1_SX1000.jpg",
-      "backdropUrl": "https://archive.org/download/if-cats-disappeared-from-the-world-2016-1080p-blu-ray/if-cats-disappeared-from-the-world-2016-1080p-blu-ray.thumbs/If%20Cats%20Disappeared%20from%20The%20World%20(2016)%20%5B1080p%5D%20%5BBluRay%5D_003654.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://dn710001.ca.archive.org/0/items/if-cats-disappeared-from-the-world-2016-1080p-blu-ray/If%20Cats%20Disappeared%20from%20The%20World%20(2016)%20%5B1080p%5D%20%5BBluRay%5D.mp4",
-      "format": "mp4",
-      "qualityLabel": "1080p",
-      "fileSizeBytes": 1711938754,
-      "durationSeconds": 6141,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "Internet Archive (Public Domain Feature Film)"
-    },
-    {
-      "externalRef": "ia-movie:drowning-love-2016-1080p-blu-ray",
-      "sourceSite": "Internet Archive",
-      "title": "Drowning Love (2016)",
-      "overview": "Natsume Mochizuki was a magazine model in Tokyo but moves to the rural town of Ukigumocho. Mochizuki, feeling depressed about living in the boring countryside, meets Koichiro Hasegawa, a member of a locally prominent family of Shinto priests, and gets caught in an intense attraction\u2026 It\u2019s an epic love story that intensely and beautifully depicts the feelings of omnipotence and frustration that comes with being a teenager.",
-      "releaseYear": 2016,
-      "runtimeMinutes": 112,
-      "language": "ja",
-      "posterUrl": "https://m.media-amazon.com/images/M/MV5BNGU2ZjUwZmItNmY2NC00OTA5LThlOGMtMmMzNjQ3MzE2YzA2XkEyXkFqcGc@._V1_SX1000.jpg",
-      "backdropUrl": "https://archive.org/download/drowning-love-2016-1080p-blu-ray/drowning-love-2016-1080p-blu-ray.thumbs/Drowning%20Love%20(2016)%20%5B1080p%5D%20%5BBluRay%5D_000602.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://dn721906.ca.archive.org/0/items/drowning-love-2016-1080p-blu-ray/Drowning%20Love%20(2016)%20%5B1080p%5D%20%5BBluRay%5D.mp4",
-      "format": "mp4",
-      "qualityLabel": "1080p",
-      "fileSizeBytes": 2211724514,
-      "durationSeconds": 6701,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "Internet Archive (Public Domain Feature Film)"
     },
     {
       "externalRef": "ar-exa:the-peanuts-movie-2015_202202",
@@ -1943,36 +1490,6 @@ var SCRAPED_SEED = {
           "label": "English",
           "format": "srt",
           "url": "https://archive.org/download/haider-2014_202202/Haider.2014.720p.BluRay.x264.Hindi.AAC%20-%20Ozlem-English.srt"
-        }
-      ],
-      "attributionText": "Internet Archive (Public Domain Feature Film)"
-    },
-    {
-      "externalRef": "ia-movie:wakanda2014",
-      "sourceSite": "Internet Archive",
-      "title": "Wakanda (2014)",
-      "overview": "WAKANDA (France - 2014 - 77 min) Ecriture & R\xE9alisation / Rackam Armand & L\xE9ny Bernay Avec Christelle Bonnet (Ben) / Anton Olmiccia (Tony Montagne) / St\xE9phanie Ramon (Charlie) / Tiphaine Larrosa (Satana) / Benjamin Charroy / Emilie Raymond (Natasha) / J\xE9r\xF4me Sanson (Gus) et G\xE9rald Armand (Buffalo Bill) 2nde Assistante de R\xE9alisation / H\xE9l\xE8ne Mathieux 3\xE8me Assistante de R\xE9alisation / Daria Altera Sc\xE9nario Original & Mise en Sc\xE8ne / Rackam Armand Production / Dumbhill / 2012 / With No Future Everything Is Possible Chef Op\xE9rateur / L\xE9ny Bernay Cam\xE9ras Secondaires & Photo de plateau / Loric Testem",
-      "releaseYear": 2014,
-      "runtimeMinutes": 77,
-      "language": "fr",
-      "posterUrl": "https://archive.org/download/wakanda2014/Disparate%20-%20Affiche%20du%20film%20Wakanda%20(2014)%20-%20web.jpg",
-      "backdropUrl": "https://archive.org/download/wakanda2014/wakanda2014.thumbs/Wakanda%20(2014)%20-%20Rackam%20Armand%20%26%20Le%CC%81ny%20Bernay_003355.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Sci-Fi"
-      ],
-      "streamUrl": "https://dn711104.ca.archive.org/0/items/wakanda2014/Wakanda%20(2014)%20-%20Rackam%20Armand%20%26%20Le%CC%81ny%20Bernay.mp4",
-      "format": "mp4",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 3010740783,
-      "durationSeconds": 4629,
-      "subtitleUrl": "https://archive.org/download/wakanda2014/Wakanda%20(2014)%20-%20Rackam%20Armand%20%26%20Le%CC%81ny%20Bernay.srt",
-      "subtitles": [
-        {
-          "languageCode": "fr",
-          "label": "French",
-          "format": "srt",
-          "url": "https://archive.org/download/wakanda2014/Wakanda%20(2014)%20-%20Rackam%20Armand%20%26%20Le%CC%81ny%20Bernay.srt"
         }
       ],
       "attributionText": "Internet Archive (Public Domain Feature Film)"
@@ -2093,30 +1610,6 @@ var SCRAPED_SEED = {
       "attributionText": "Internet Archive (Public Domain Feature Film)"
     },
     {
-      "externalRef": "ia-movie:another_202112",
-      "sourceSite": "Internet Archive",
-      "title": "Another [2012]",
-      "overview": "Another ( Japanese : \u30A2\u30CA\u30B6\u30FC , Hepburn : Anaz\u0101 ) is a 2012 Japanese school mystery horror film directed by Takeshi Furusawa , starring Kento Yamazaki , Ai Hashimoto , Yoshihiko Hakamada and Ai Kato and based on the novel of the same name by Yukito Ayatsuji . [2] It was released in Japan by Toho on 4 August 2012. [3]",
-      "releaseYear": 2012,
-      "runtimeMinutes": 109,
-      "language": "ja",
-      "posterUrl": "https://m.media-amazon.com/images/M/MV5BZGM2MjM0OTEtYTUwYy00NjBjLWI4NGQtZjM4NGYzMTE1ZmI4XkEyXkFqcGc@._V1_SX1000.jpg",
-      "backdropUrl": "https://archive.org/download/another_202112/another_202112.thumbs/Another_001915.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Thriller",
-        "Drama"
-      ],
-      "streamUrl": "https://dn720307.ca.archive.org/0/items/another_202112/Another.mp4",
-      "format": "mp4",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 1013442263,
-      "durationSeconds": 6557,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "Internet Archive (Public Domain Feature Film)"
-    },
-    {
       "externalRef": "ia-movie:gangs-of-wasseypur-one",
       "sourceSite": "Internet Archive",
       "title": "Gangs of Wasseypur - Part 1 (2012)",
@@ -2158,29 +1651,6 @@ var SCRAPED_SEED = {
       "qualityLabel": "1080p",
       "fileSizeBytes": 970049044,
       "durationSeconds": 9569,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "Internet Archive (Public Domain Feature Film)"
-    },
-    {
-      "externalRef": "ia-movie:ulises-largometraje-abel-amador-2012",
-      "sourceSite": "Internet Archive",
-      "title": "Ulises",
-      "overview": "Ulises es un joven que se encarga de enterrar cuerpos en una fosa lombr\xEDcola, quiere juntar suficiente dinero para llevarse a su madre enferma de vacaciones a Alaska, Ulises ama a su madre. Ulises recapitula su vida, pero su subconsciente se mezcla de manera frecuente con su consciente, haciendo dif\xEDcil la distinci\xF3n de realidad con imaginaci\xF3n.",
-      "releaseYear": 2012,
-      "runtimeMinutes": 97,
-      "language": "es",
-      "posterUrl": "https://m.media-amazon.com/images/M/MV5BZTMyMGRkN2YtNmQwMS00YTVhLThlMWYtODU2NDVmZGVkZTM0XkEyXkFqcGc@._V1_SX1000.jpg",
-      "backdropUrl": "https://archive.org/download/ulises-largometraje-abel-amador-2012/ulises-largometraje-abel-amador-2012.thumbs/Ulises_Largometraje_Abel_Amador_2012_001494.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://dn720400.ca.archive.org/0/items/ulises-largometraje-abel-amador-2012/Ulises_Largometraje_Abel_Amador_2012.mp4",
-      "format": "mp4",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 3888170753,
-      "durationSeconds": 5848,
       "subtitleUrl": null,
       "subtitles": [],
       "attributionText": "Internet Archive (Public Domain Feature Film)"
@@ -2441,36 +1911,6 @@ var SCRAPED_SEED = {
         }
       ],
       "attributionText": "Public Domain Free IMDb / Internet Archive"
-    },
-    {
-      "externalRef": "ia-movie:1091-mujeres-salvajes-1984-tvrip-lat-mx-v.mkv",
-      "sourceSite": "Internet Archive",
-      "title": "Mujeres Salvajes (1984)",
-      "overview": "ADULTS ONLY! WARNING: THEMES OF SEXUAL VIOLENCE Plot: Six women murderers escape from prison to dug out a gold treasure buried in the woods, but six male campers are sitting on it. Birds get shot, women and men get shot, and the prize goes to the surviving few.",
-      "releaseYear": 1984,
-      "runtimeMinutes": 82,
-      "language": "es",
-      "posterUrl": "https://archive.org/download/1091-mujeres-salvajes-1984-tvrip-lat-mx-v.mkv/1091-Mujeres_Salvajes_(1984)_TVRip_Lat_mx_v.mkv.png",
-      "backdropUrl": "https://archive.org/download/1091-mujeres-salvajes-1984-tvrip-lat-mx-v.mkv/1091-mujeres-salvajes-1984-tvrip-lat-mx-v.mkv.thumbs/1091-Mujeres_Salvajes_(1984)_TVRip_Lat_mx_v.mkv_001554.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://dn720400.ca.archive.org/0/items/1091-mujeres-salvajes-1984-tvrip-lat-mx-v.mkv/1091-Mujeres_Salvajes_(1984)_TVRip_Lat_mx_v.mkv.mp4",
-      "format": "mp4",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 417719094,
-      "durationSeconds": 4894,
-      "subtitleUrl": "https://archive.org/download/1091-mujeres-salvajes-1984-tvrip-lat-mx-v.mkv/1091-Mujeres_Salvajes_(1984)_TVRip_Lat_mx_v.mkv.autogenerated.vtt",
-      "subtitles": [
-        {
-          "languageCode": "es",
-          "label": "Spanish",
-          "format": "vtt",
-          "url": "https://archive.org/download/1091-mujeres-salvajes-1984-tvrip-lat-mx-v.mkv/1091-Mujeres_Salvajes_(1984)_TVRip_Lat_mx_v.mkv.autogenerated.vtt"
-        }
-      ],
-      "attributionText": "Internet Archive (Public Domain Feature Film)"
     },
     {
       "externalRef": "ar-exa:once-upon-a-time-in-america_202108",
@@ -2759,36 +2199,6 @@ var SCRAPED_SEED = {
       "attributionText": "Internet Archive (Public Domain Feature Film)"
     },
     {
-      "externalRef": "wikiflix:Q1516994",
-      "sourceSite": "WikiFlix",
-      "title": "Deep Red",
-      "overview": "WikiFlix (Wikidata Q1516994) curated feature film.",
-      "releaseYear": 1975,
-      "runtimeMinutes": 101,
-      "language": "it",
-      "posterUrl": "https://m.media-amazon.com/images/M/MV5BMGY1YTc1NjQtN2RiOS00ODBkLThiM2ItNzcwNTgyNGM2Mzg2XkEyXkFqcGc@._V1_SX1000.jpg",
-      "backdropUrl": "https://commons.wikimedia.org/wiki/Special:FilePath/Profondo%20rosso%20(1975)%20Hemmings%20e%20Nicolodi%20(2).png?width=1280",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://dn711109.ca.archive.org/0/items/DeepRed1975/DeepRed.mp4",
-      "format": "mp4",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 616549360,
-      "durationSeconds": 6031,
-      "subtitleUrl": "https://archive.org/download/DeepRed1975/DeepRed.asr.srt",
-      "subtitles": [
-        {
-          "languageCode": "it",
-          "label": "Italian",
-          "format": "srt",
-          "url": "https://archive.org/download/DeepRed1975/DeepRed.asr.srt"
-        }
-      ],
-      "attributionText": "WikiFlix / Internet Archive (Public Domain)"
-    },
-    {
       "externalRef": "ia-movie:ItSeemedLikeaGoodIdeaattheTimeMPEG2",
       "sourceSite": "Internet Archive",
       "title": "It Seemed Like a Good Idea at the Time",
@@ -2907,36 +2317,6 @@ var SCRAPED_SEED = {
         }
       ],
       "attributionText": "Internet Archive (Public Domain Feature Film)"
-    },
-    {
-      "externalRef": "wikiflix:Q1766000",
-      "sourceSite": "WikiFlix",
-      "title": "Los Monstruos del Terror",
-      "overview": "WikiFlix (Wikidata Q1766000) curated feature film.",
-      "releaseYear": 1970,
-      "runtimeMinutes": 83,
-      "language": "es",
-      "posterUrl": "https://m.media-amazon.com/images/M/MV5BZDZlYzExYzEtMmU2Ny00MjM3LWI1MTUtMTVmNzBkYjk0NTA0XkEyXkFqcGc@._V1_SX1000.jpg",
-      "backdropUrl": "https://m.media-amazon.com/images/M/MV5BZDZlYzExYzEtMmU2Ny00MjM3LWI1MTUtMTVmNzBkYjk0NTA0XkEyXkFqcGc@._V1_SX1000.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://dn711001.ca.archive.org/0/items/AssignmentTerrorakaDraculaVs.Frankenstein-PaulNaschy/AssignmentTerror-desktop.mp4",
-      "format": "mp4",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 519343322,
-      "durationSeconds": 4987,
-      "subtitleUrl": "https://archive.org/download/AssignmentTerrorakaDraculaVs.Frankenstein-PaulNaschy/AssignmentTerror-desktop.asr.srt",
-      "subtitles": [
-        {
-          "languageCode": "es",
-          "label": "Spanish",
-          "format": "srt",
-          "url": "https://archive.org/download/AssignmentTerrorakaDraculaVs.Frankenstein-PaulNaschy/AssignmentTerror-desktop.asr.srt"
-        }
-      ],
-      "attributionText": "WikiFlix / Internet Archive (Public Domain)"
     },
     {
       "externalRef": "ia-movie:Night.Of.The.Living.Dead_1080p",
@@ -3150,67 +2530,6 @@ var SCRAPED_SEED = {
       "attributionText": "Agent-Reach Exa / Internet Archive (Public Domain)"
     },
     {
-      "externalRef": "ia-movie:15-un-poing-final",
-      "sourceSite": "Internet Archive",
-      "title": "Les Cinq Derni\xE8res Minutes - Un poing final (1960)",
-      "overview": "Un poing final (premi\xE8re diffusion : 26 avril 1960) Avec Raymond Souplex (l'inspecteur principal Antoine Bourrel) et Jean Daurand (l'inspecteur Dupuy) Les Cinq Derni\xE8res Minutes est une s\xE9rie t\xE9l\xE9vis\xE9e fran\xE7aise cr\xE9\xE9e par Claude Loursais en 149 \xE9pisodes r\xE9partis sur trois g\xE9n\xE9rations. La premi\xE8re s\xE9rie comprend 56 \xE9pisodes, dont 51 en noir et blanc, diffus\xE9s du 1er janvier 1958 au 7 novembre 1973 sur RTF T\xE9l\xE9vision puis la Premi\xE8re cha\xEEne de l'ORTF. Apr\xE8s une p\xE9riode transitoire comprenant 4 \xE9pisodes de 90 minutes, diffus\xE9s du 19 juillet 1974 au 16 janvier 1975 sur la Premi\xE8re cha\xEEne de l'ORTF",
-      "releaseYear": 1960,
-      "runtimeMinutes": 80,
-      "language": "fr",
-      "posterUrl": "https://archive.org/download/15-un-poing-final/15-un-poing-final.thumbs/15_Un_poing_final_004794.jpg",
-      "backdropUrl": "https://archive.org/download/15-un-poing-final/15-un-poing-final.thumbs/15_Un_poing_final_004794.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://dn720405.ca.archive.org/0/items/15-un-poing-final/15_Un_poing_final.mp4",
-      "format": "mp4",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 462308641,
-      "durationSeconds": 4818,
-      "subtitleUrl": "https://archive.org/download/15-un-poing-final/15_Un_poing_final.autogenerated.vtt",
-      "subtitles": [
-        {
-          "languageCode": "fr",
-          "label": "French",
-          "format": "vtt",
-          "url": "https://archive.org/download/15-un-poing-final/15_Un_poing_final.autogenerated.vtt"
-        }
-      ],
-      "attributionText": "Internet Archive (Public Domain Feature Film)"
-    },
-    {
-      "externalRef": "ia-movie:14-au-fil-de-l-histoire",
-      "sourceSite": "Internet Archive",
-      "title": "Les Cinq Derni\xE8res Minutes - Au fil de l'histoire (1960)",
-      "overview": "Au fil de l'histoire (premi\xE8re diffusion : 1er mars 1960) Avec Raymond Souplex (l'inspecteur principal Antoine Bourrel) et Jean Daurand (l'inspecteur Dupuy) Les Cinq Derni\xE8res Minutes est une s\xE9rie t\xE9l\xE9vis\xE9e fran\xE7aise cr\xE9\xE9e par Claude Loursais en 149 \xE9pisodes r\xE9partis sur trois g\xE9n\xE9rations. La premi\xE8re s\xE9rie comprend 56 \xE9pisodes, dont 51 en noir et blanc, diffus\xE9s du 1er janvier 1958 au 7 novembre 1973 sur RTF T\xE9l\xE9vision puis la Premi\xE8re cha\xEEne de l'ORTF. Apr\xE8s une p\xE9riode transitoire comprenant 4 \xE9pisodes de 90 minutes, diffus\xE9s du 19 juillet 1974 au 16 janvier 1975 sur la Premi\xE8re cha\xEEne de",
-      "releaseYear": 1960,
-      "runtimeMinutes": 77,
-      "language": "fr",
-      "posterUrl": "https://archive.org/download/14-au-fil-de-l-histoire/14-au-fil-de-l-histoire.thumbs/14_Au_fil_de_l_histoire_004558.jpg",
-      "backdropUrl": "https://archive.org/download/14-au-fil-de-l-histoire/14-au-fil-de-l-histoire.thumbs/14_Au_fil_de_l_histoire_004558.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Sci-Fi",
-        "Drama"
-      ],
-      "streamUrl": "https://dn720409.ca.archive.org/0/items/14-au-fil-de-l-histoire/14_Au_fil_de_l_histoire.mp4",
-      "format": "mp4",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 448954477,
-      "durationSeconds": 4606,
-      "subtitleUrl": "https://archive.org/download/14-au-fil-de-l-histoire/14_Au_fil_de_l_histoire.autogenerated.vtt",
-      "subtitles": [
-        {
-          "languageCode": "de",
-          "label": "German",
-          "format": "vtt",
-          "url": "https://archive.org/download/14-au-fil-de-l-histoire/14_Au_fil_de_l_histoire.autogenerated.vtt"
-        }
-      ],
-      "attributionText": "Internet Archive (Public Domain Feature Film)"
-    },
-    {
       "externalRef": "ia-movie:Horror_Hotel",
       "sourceSite": "Internet Archive",
       "title": "City of the Dead/Horror Hotel",
@@ -3331,67 +2650,6 @@ var SCRAPED_SEED = {
       "attributionText": "Internet Archive (Public Domain Feature Film)"
     },
     {
-      "externalRef": "wikiflix:Q1931267",
-      "sourceSite": "WikiFlix",
-      "title": "Santa Claus",
-      "overview": "WikiFlix (Wikidata Q1931267) curated feature film.",
-      "releaseYear": 1959,
-      "runtimeMinutes": 95,
-      "language": "es",
-      "posterUrl": "https://m.media-amazon.com/images/M/MV5BY2UzZTU3OGEtYTYzZC00YTRlLWJiZTgtMTE5YzJiNjYwZjBkXkEyXkFqcGc@._V1_SX1000.jpg",
-      "backdropUrl": "https://commons.wikimedia.org/wiki/Special:FilePath/Jos%C3%A9%20El%C3%ADas%20Moreno%20in%20Santa%20Claus%20(1959).png?width=1280",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://dn710800.ca.archive.org/0/items/SantaClausversusTheDevil/SantaClaus_1.mp4",
-      "format": "mp4",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 734589570,
-      "durationSeconds": 5689,
-      "subtitleUrl": "https://archive.org/download/SantaClausversusTheDevil/SantaClaus_1.asr.srt",
-      "subtitles": [
-        {
-          "languageCode": "es",
-          "label": "Spanish",
-          "format": "srt",
-          "url": "https://archive.org/download/SantaClausversusTheDevil/SantaClaus_1.asr.srt"
-        }
-      ],
-      "attributionText": "WikiFlix / Internet Archive (Public Domain)"
-    },
-    {
-      "externalRef": "ia-movie:10-on-a-tue-le-mort.-1959",
-      "sourceSite": "Internet Archive",
-      "title": "Les Cinq Derni\xE8res Minutes - On a tu\xE9 le mort (1959)",
-      "overview": "On a tu\xE9 le mort (premi\xE8re diffusion : 10 mars 1959) Avec Raymond Souplex (l'inspecteur principal Antoine Bourrel) et Jean Daurand (l'inspecteur Dupuy) Les Cinq Derni\xE8res Minutes est une s\xE9rie t\xE9l\xE9vis\xE9e fran\xE7aise cr\xE9\xE9e par Claude Loursais en 149 \xE9pisodes r\xE9partis sur trois g\xE9n\xE9rations. La premi\xE8re s\xE9rie comprend 56 \xE9pisodes, dont 51 en noir et blanc, diffus\xE9s du 1er janvier 1958 au 7 novembre 1973 sur RTF T\xE9l\xE9vision puis la Premi\xE8re cha\xEEne de l'ORTF. Apr\xE8s une p\xE9riode transitoire comprenant 4 \xE9pisodes de 90 minutes, diffus\xE9s du 19 juillet 1974 au 16 janvier 1975 sur la Premi\xE8re cha\xEEne de l'ORT",
-      "releaseYear": 1959,
-      "runtimeMinutes": 79,
-      "language": "fr",
-      "posterUrl": "https://archive.org/download/10-on-a-tue-le-mort.-1959/10-on-a-tue-le-mort.-1959.thumbs/10_On_a_tue_le_mort._1959_004678.jpg",
-      "backdropUrl": "https://archive.org/download/10-on-a-tue-le-mort.-1959/10-on-a-tue-le-mort.-1959.thumbs/10_On_a_tue_le_mort._1959_004678.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Sci-Fi",
-        "Drama"
-      ],
-      "streamUrl": "https://dn720204.ca.archive.org/0/items/10-on-a-tue-le-mort.-1959/10_On_a_tue_le_mort._1959.mp4",
-      "format": "mp4",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 455532787,
-      "durationSeconds": 4730,
-      "subtitleUrl": "https://archive.org/download/10-on-a-tue-le-mort.-1959/10_On_a_tue_le_mort._1959.autogenerated.vtt",
-      "subtitles": [
-        {
-          "languageCode": "fr",
-          "label": "French",
-          "format": "vtt",
-          "url": "https://archive.org/download/10-on-a-tue-le-mort.-1959/10_On_a_tue_le_mort._1959.autogenerated.vtt"
-        }
-      ],
-      "attributionText": "Internet Archive (Public Domain Feature Film)"
-    },
-    {
       "externalRef": "ia-movie:teenagers_from_outerspace",
       "sourceSite": "Internet Archive",
       "title": "Teenagers from Outer Space",
@@ -3420,36 +2678,6 @@ var SCRAPED_SEED = {
         }
       ],
       "attributionText": "Internet Archive (Public Domain Feature Film)"
-    },
-    {
-      "externalRef": "wikiflix:Q130612",
-      "sourceSite": "WikiFlix",
-      "title": "Agi Murad, il diavolo bianco",
-      "overview": "WikiFlix (Wikidata Q130612) curated feature film.",
-      "releaseYear": 1959,
-      "runtimeMinutes": 85,
-      "language": "it",
-      "posterUrl": "https://commons.wikimedia.org/wiki/Special:FilePath/Agi%20Murad%20poster%20Italy.jpg?width=1280",
-      "backdropUrl": "https://commons.wikimedia.org/wiki/Special:FilePath/Agi%20Murad%20poster%20Italy.jpg?width=1280",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://dn710603.ca.archive.org/0/items/TheWhiteWarrior1961/TheWhiteWarrior1961.mp4",
-      "format": "mp4",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 1248422040,
-      "durationSeconds": 5125,
-      "subtitleUrl": "https://archive.org/download/TheWhiteWarrior1961/TheWhiteWarrior1961.asr.srt",
-      "subtitles": [
-        {
-          "languageCode": "it",
-          "label": "Italian",
-          "format": "srt",
-          "url": "https://archive.org/download/TheWhiteWarrior1961/TheWhiteWarrior1961.asr.srt"
-        }
-      ],
-      "attributionText": "WikiFlix / Internet Archive (Public Domain)"
     },
     {
       "externalRef": "ia-movie:rock_rock_rock",
@@ -3667,36 +2895,6 @@ var SCRAPED_SEED = {
         }
       ],
       "attributionText": "Internet Archive (Public Domain Feature Film)"
-    },
-    {
-      "externalRef": "wikiflix:Q978770",
-      "sourceSite": "WikiFlix",
-      "title": "The Stranger",
-      "overview": "WikiFlix (Wikidata Q978770) curated feature film.",
-      "releaseYear": 1946,
-      "runtimeMinutes": 91,
-      "language": "es",
-      "posterUrl": "https://m.media-amazon.com/images/M/MV5BOGViZjhjNWQtZjY2MS00OTExLThlNDUtYTIwZTgwODdhMDdhXkEyXkFqcGc@._V1_SX1000.jpg",
-      "backdropUrl": "https://commons.wikimedia.org/wiki/Special:FilePath/The%20Stranger%201946%20(2).jpg?width=1280",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://dn710605.ca.archive.org/0/items/the_stranger_film/the_stranger.mp4",
-      "format": "mp4",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 987668253,
-      "durationSeconds": 5473,
-      "subtitleUrl": "https://archive.org/download/the_stranger_film/the_stranger.asr.srt",
-      "subtitles": [
-        {
-          "languageCode": "es",
-          "label": "Spanish",
-          "format": "srt",
-          "url": "https://archive.org/download/the_stranger_film/the_stranger.asr.srt"
-        }
-      ],
-      "attributionText": "WikiFlix / Internet Archive (Public Domain)"
     },
     {
       "externalRef": "ia-movie:ScarletStreet",
@@ -4030,52 +3228,6 @@ var SCRAPED_SEED = {
       "attributionText": "Internet Archive (Public Domain Feature Film)"
     },
     {
-      "externalRef": "ia-movie:TriumphOfTheWillHQ",
-      "sourceSite": "Internet Archive",
-      "title": "Triumph Of The Will HQ",
-      "overview": "1935 directed by Leni Riefenstahl starring Adolph Hitler with star appearances by Herman Goering, Josef Goebbels, Max Amann, Martin Bormann, Walter Buch, Heinrich Himmler and thousands of adoring Germans. The Fuhrer decends from the clouds to bless the German people with several days of speeches and fanfare to celebrate the takeover of the Nazi death-cult. This copy has been sharpened a bit and the audio boosted in places. Sieg Heil, everybody! (English subtitles are burned in),",
-      "releaseYear": 1935,
-      "runtimeMinutes": 105,
-      "language": "de",
-      "posterUrl": "https://m.media-amazon.com/images/M/MV5BMjE1MzE2Mzg1NV5BMl5BanBnXkFtZTgwOTUzOTA2MjE@._V1_SX1000.jpg",
-      "backdropUrl": "https://m.media-amazon.com/images/M/MV5BMjE1MzE2Mzg1NV5BMl5BanBnXkFtZTgwOTUzOTA2MjE@._V1_SX1000.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://dn801209.us.archive.org/0/items/TriumphOfTheWillHQ/Triumph%20of%20the%20Will%20HQ.mp4",
-      "format": "mp4",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 651970727,
-      "durationSeconds": 6272,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "Internet Archive (Public Domain Feature Film)"
-    },
-    {
-      "externalRef": "ia-movie:2018LaBelleHistoireDamour",
-      "sourceSite": "Internet Archive",
-      "title": "2018 La Belle Histoire D'amour",
-      "overview": '"Seit den 1960er Jahren hat Lutz Mommartz (*1934) den deutschen Experimentalfilm mitgepr\xE4gt. Mommartz begann als Autodidakt, wurde mit seinen Filmen erfolgreich in der Kunst- und Filmszene und erhielt 1978 eine Professur f\xFCr Film an der Kunstakademie M\xFCnster (bis 1999). In seinen Filmen und kinematografischen Installationen untersucht er die Mission des Kinos, die Anonymit\xE4t des Betrachters, den Realit\xE4tsanspruch des Films und den Zweck des Drehbuchs. 1980 drehte Mommartz den Langfilm \u201ETango durch Deutschland\u201C. Die Hauptrolle hatte der legend\xE4re Eddie Constantine, der als alternder Kinostar im',
-      "releaseYear": 1934,
-      "runtimeMinutes": 59,
-      "language": "de",
-      "posterUrl": "https://archive.org/download/2018LaBelleHistoireDamour/2018_la_belleHistoire_damour_en_sm-768-576.png",
-      "backdropUrl": "https://archive.org/download/2018LaBelleHistoireDamour/2018_la_belleHistoire_damour_en_sm-768-576.png",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://dn711001.ca.archive.org/0/items/2018LaBelleHistoireDamour/2018_La_belle_histoire_damour_DE_1280-1080.mp4",
-      "format": "mp4",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 4535942341,
-      "durationSeconds": 3550,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "Internet Archive (Public Domain Feature Film)"
-    },
-    {
       "externalRef": "ia-movie:WhiteZombieHQ",
       "sourceSite": "Internet Archive",
       "title": "White Zombie HQ",
@@ -4124,29 +3276,6 @@ var SCRAPED_SEED = {
       "qualityLabel": "720p",
       "fileSizeBytes": 1020930550,
       "durationSeconds": 10259,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "Internet Archive (Public Domain Feature Film)"
-    },
-    {
-      "externalRef": "ia-movie:bro-daddy-2022",
-      "sourceSite": "Internet Archive",
-      "title": "South Indian Bangla Dubbed",
-      "overview": "Bro Daddy \u09AC\u09CD\u09B0\u09CB \u09A1\u09CD\u09AF\u09BE\u09A1\u09BF ( 2022)",
-      "releaseYear": 2022,
-      "runtimeMinutes": 187,
-      "language": "en",
-      "posterUrl": "https://archive.org/download/bro-daddy-2022/2022/01%20-%20South%20Indian_Dubbed%20-%202022/1945%20-%20%E0%A7%A7%E0%A7%AF%E0%A7%AA%E0%A7%AB%20%20(2022).png",
-      "backdropUrl": "https://archive.org/download/bro-daddy-2022/bro-daddy-2022.thumbs/2022/03%20-%20South%20Indian_Dubbed%20-%202022/Pen%20Vilai%20Verum%20999%20Rubai%20Mattume%20-%20%E0%A6%AA%E0%A7%87%E0%A6%A8%20%E0%A6%AD%E0%A6%BF%E0%A6%B2%E0%A6%BE%E0%A6%87%20%E0%A6%AD%E0%A7%87%E0%A6%B0%E0%A7%81%E0%A6%AE%20%E0%A7%AF%E0%A7%AF%E0%A7%AF%20%E0%A6%B0%E0%A7%81%E0%A6%AC%E0%A6%BE%E0%A6%87%20%E0%A6%AE%E0%A6%BE%E0%A6%A4%E0%A7%8D%E0%A6%A4%E0%A7%81%E0%A6%AE%E0%A7%87%20%20(2022)_zFlix%20CO_006386.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://dn720409.ca.archive.org/0/items/bro-daddy-2022/2022/04%20-%20South%20Indian_Dubbed%20-%202022/RRR%20(Rise%20Roar%20Revolt)%20-%20%E0%A6%86%E0%A6%B0%20%E0%A6%86%E0%A6%B0%20%E0%A6%86%E0%A6%B0%20(%E0%A6%B0%E0%A6%BE%E0%A6%87%E0%A6%B8%20%E0%A6%B0%E0%A7%8B%E0%A6%B0%20%E0%A6%B0%E0%A7%87%E0%A6%AD%E0%A7%8B%E0%A6%B2%E0%A7%8D%E0%A6%9F)%20%20(2022).mp4",
-      "format": "mp4",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 1114713563,
-      "durationSeconds": 11206,
       "subtitleUrl": null,
       "subtitles": [],
       "attributionText": "Internet Archive (Public Domain Feature Film)"
@@ -4406,29 +3535,6 @@ var SCRAPED_SEED = {
       "attributionText": "Cinemata Open Cinema Archive (FMHY)"
     },
     {
-      "externalRef": "cinemata:1SnQDfMHa",
-      "sourceSite": "Cinemata",
-      "title": "Ang Kaaway (The Enemy)",
-      "overview": "Long Synopsis Ang Kaaway is a 55-minute compilation documentary that examines US imperialism as the root cause of poverty and oppression in Philippine society. Traversing key historical periods \u2014 from American colonial occupation, through World War II, the Cold War, Vietnam, and the post-Marcos neocolonial order, the film builds a sweeping political argument that culminates in the contemporary moment of the early 2000s: the US re-entry into Philippine soil under the guise of the War on Terror, the forced linkage of the Abu Sayyaf to al-Qaeda, and the Balikatan Exercises under the Macapagal-Arr",
-      "releaseYear": 2026,
-      "runtimeMinutes": 56,
-      "language": "en",
-      "posterUrl": "https://cinemata.org/media/original/thumbnails/user/kapemuna/AK47.jpg?v=1794731654756",
-      "backdropUrl": "https://cinemata.org/media/original/thumbnails/user/kapemuna/AK47.jpg?v=1794731654756",
-      "rating": 7.6,
-      "genres": [
-        "Documentary"
-      ],
-      "streamUrl": "https://cinemata.org/media/encoded/7/kapemuna/163efb33628e47fe900e0dd61887d56a.163efb33628e47fe900e0dd61887d56a.AngKaaway2026.mov.mp4?v=1794731654756",
-      "format": "mp4",
-      "qualityLabel": "1080p",
-      "fileSizeBytes": 2222481271,
-      "durationSeconds": 3337,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "Cinemata Open Cinema Archive (FMHY)"
-    },
-    {
       "externalRef": "ar-exa:PA6827346",
       "sourceSite": "Agent-Reach Exa",
       "title": "Libre Film Fest: The Gospel According To Matthew : David Bruce",
@@ -4450,8 +3556,8 @@ var SCRAPED_SEED = {
       "subtitleUrl": "https://archive.org/download/PA6827346/PA_682_7346.asr.srt",
       "subtitles": [
         {
-          "languageCode": "pa",
-          "label": "Punjabi",
+          "languageCode": "en",
+          "label": "English",
           "format": "srt",
           "url": "https://archive.org/download/PA6827346/PA_682_7346.asr.srt"
         }
@@ -5183,121 +4289,6 @@ var SCRAPED_SEED = {
       "attributionText": "Internet Archive (Public Domain Feature Film)"
     },
     {
-      "externalRef": "wikiflix:Q852841",
-      "sourceSite": "WikiFlix",
-      "title": "Viridiana",
-      "overview": "WikiFlix (Wikidata Q852841) curated feature film.",
-      "releaseYear": 1961,
-      "runtimeMinutes": 91,
-      "language": "es",
-      "posterUrl": "https://commons.wikimedia.org/wiki/Special:FilePath/Silvia%20Pinal%20publicity%20photo%20for%20Viridiana%20(1961)%20(cropped).jpg?width=1280",
-      "backdropUrl": "https://archive.org/download/viridiana_202108/viridiana_202108.thumbs/Viridiana_003834.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://dn800308.us.archive.org/0/items/viridiana_202108/Viridiana.mp4",
-      "format": "mp4",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 527336761,
-      "durationSeconds": 5457,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "WikiFlix / Internet Archive (Public Domain)"
-    },
-    {
-      "externalRef": "wikiflix:Q1897342",
-      "sourceSite": "WikiFlix",
-      "title": "Stromboli",
-      "overview": "WikiFlix (Wikidata Q1897342) curated feature film.",
-      "releaseYear": 1950,
-      "runtimeMinutes": 100,
-      "language": "es",
-      "posterUrl": "https://commons.wikimedia.org/wiki/Special:FilePath/Bergman%20stromboli.jpg?width=1280",
-      "backdropUrl": "https://archive.org/download/stromboli-terra-di-dio-1950/stromboli-terra-di-dio-1950.thumbs/Stromboli_1950_001915.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://dn720408.ca.archive.org/0/items/stromboli-terra-di-dio-1950/Stromboli_1950.mp4",
-      "format": "mp4",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 1438005679,
-      "durationSeconds": 6005,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "WikiFlix / Internet Archive (Public Domain)"
-    },
-    {
-      "externalRef": "wikiflix:Q512618",
-      "sourceSite": "WikiFlix",
-      "title": "Salt of the Earth",
-      "overview": "WikiFlix (Wikidata Q512618) curated feature film.",
-      "releaseYear": 1954,
-      "runtimeMinutes": 92,
-      "language": "es",
-      "posterUrl": "https://m.media-amazon.com/images/M/MV5BOGE3MjY0MGQtNGU1MC00YmFjLTk1ZTQtMzkzMmM3MjMxOTFmXkEyXkFqcGc@._V1_SX1000.jpg",
-      "backdropUrl": "https://commons.wikimedia.org/wiki/Special:FilePath/Salt105.JPG?width=1280",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://dn710904.ca.archive.org/0/items/clacinonl_SaltOfTheEarth/salt_of_the_earth.mp4",
-      "format": "mp4",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 576128178,
-      "durationSeconds": 5537,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "WikiFlix / Internet Archive (Public Domain)"
-    },
-    {
-      "externalRef": "wikiflix:Q3915489",
-      "sourceSite": "WikiFlix",
-      "title": "La Otra",
-      "overview": "WikiFlix (Wikidata Q3915489) curated feature film.",
-      "releaseYear": 1946,
-      "runtimeMinutes": 98,
-      "language": "es",
-      "posterUrl": "https://archive.org/download/la-otra-1946-hd/La%20otra%20-%20(1946)%20Po%20101%20imdb.jpg",
-      "backdropUrl": "https://archive.org/download/la-otra-1946-hd/la-otra-1946-hd.thumbs/La%20Otra%20-%20(1946)%20-%20HD_000357.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://dn720406.ca.archive.org/0/items/la-otra-1946-hd/La%20Otra%20-%20(1946)%20-%20HD.mp4",
-      "format": "mp4",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 1015647936,
-      "durationSeconds": 5905,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "WikiFlix / Internet Archive (Public Domain)"
-    },
-    {
-      "externalRef": "wikiflix:Q130087",
-      "sourceSite": "WikiFlix",
-      "title": "Santo vs. Evil Brain",
-      "overview": "WikiFlix (Wikidata Q130087) curated feature film.",
-      "releaseYear": 1961,
-      "runtimeMinutes": 71,
-      "language": "es",
-      "posterUrl": "https://m.media-amazon.com/images/M/MV5BYWE1MmQxMmUtODVlOS00ZDViLWI3ZDgtNTcyYWUxZTg2Yjg4XkEyXkFqcGc@._V1_SX1000.jpg",
-      "backdropUrl": "https://archive.org/download/y-2-mate.is-santo-contra-el-cerebro-del-mal-1958-nzxv-10-xznpw-720p-1642274471939/y-2-mate.is-santo-contra-el-cerebro-del-mal-1958-nzxv-10-xznpw-720p-1642274471939.thumbs/Y2Mate.is%20-%20Santo%20contra%20el%20cerebro%20del%20mal%20(1958)-NZXV10XZNpw-720p-1642274471939_000714.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://dn720401.ca.archive.org/0/items/y-2-mate.is-santo-contra-el-cerebro-del-mal-1958-nzxv-10-xznpw-720p-1642274471939/Y2Mate.is%20-%20Santo%20contra%20el%20cerebro%20del%20mal%20(1958)-NZXV10XZNpw-720p-1642274471939.mp4",
-      "format": "mp4",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 752360712,
-      "durationSeconds": 4274,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "WikiFlix / Internet Archive (Public Domain)"
-    },
-    {
       "externalRef": "gh-pd:StarWreckInThePirkining",
       "sourceSite": "GitHub Public Domain Index",
       "title": "Star Wreck: In the Pirkinning",
@@ -5841,511 +4832,6 @@ var SCRAPED_SEED = {
       "attributionText": "RetroFlix / Internet Archive (FMHY)"
     },
     {
-      "externalRef": "ar-exa:pulse.-2001",
-      "sourceSite": "Agent-Reach Exa",
-      "title": "Pulse (Kairo) [2001] : Kiyoshi Kurosawa",
-      "overview": "Highlights: Pulse (Kairo) [2001] : Kiyoshi Kurosawa : Free Download, Borrow, and Streaming : Internet Archive ## Video Item Preview # Pulse (Kairo) [2001] by : Kiyoshi Kurosawa Publication date : 2001 Usage : Public Domain Mark 1.0 Topics : Horror, J-Horror, Supernatural, English Sub, 2000s Language : Japanese Item Size : 2.0G Pulse (\u56DE\u8DEF, Kairo) is a 2001 Japanese techno-horror film directed by Kiyoshi Kurosawa. The film was screened in the Un Certain Regard section at the 2001 Cannes Film Festiv",
-      "releaseYear": 2001,
-      "runtimeMinutes": 119,
-      "language": "es",
-      "posterUrl": "https://archive.org/download/pulse.-2001/pulse.-2001.thumbs/Pulse.2001.1080p.BluRay.x264.AAC-%5BYTS.MX%5D_000602.jpg",
-      "backdropUrl": "https://archive.org/download/pulse.-2001/pulse.-2001.thumbs/Pulse.2001.1080p.BluRay.x264.AAC-%5BYTS.MX%5D_000602.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Thriller"
-      ],
-      "streamUrl": "https://dn600306.us.archive.org/0/items/pulse.-2001/Pulse.2001.1080p.BluRay.x264.AAC-%5BYTS.MX%5D.mp4",
-      "format": "mp4",
-      "qualityLabel": "1080p",
-      "fileSizeBytes": 2127129807,
-      "durationSeconds": 7138,
-      "subtitleUrl": "https://archive.org/download/pulse.-2001/Pulse.2001.1080p.BluRay.x264.AAC-%5BYTS.MX%5D.srt",
-      "subtitles": [
-        {
-          "languageCode": "es",
-          "label": "Spanish",
-          "format": "srt",
-          "url": "https://archive.org/download/pulse.-2001/Pulse.2001.1080p.BluRay.x264.AAC-%5BYTS.MX%5D.srt"
-        }
-      ],
-      "attributionText": "Agent-Reach Exa / Internet Archive"
-    },
-    {
-      "externalRef": "ar-exa:infection-2004",
-      "sourceSite": "Agent-Reach Exa",
-      "title": "Infection [2004] : Masayuki Ochiai",
-      "overview": "Highlights: Infection [2004] : Masayuki Ochiai : Free Download, Borrow, and Streaming : Internet Archive ## Video Item Preview # Infection [2004] by : Masayuki Ochiai Publication date : 2004 Usage : Public Domain Mark 1.0 Topics : Horror, J-Horror, Supernatural, English Sub, 2000s Language : Japanese Item Size : 268.9M Infection (\u611F\u67D3, Kansen) is a 2004 Japanese horror film directed by Masayuki Ochiai. The film is about a run-down hospital where a doctor's mistake unwittingly creates horrific cons",
-      "releaseYear": 2004,
-      "runtimeMinutes": 98,
-      "language": "es",
-      "posterUrl": "https://archive.org/download/infection-2004/infection-2004.thumbs/Infection%20%E6%84%9F%E6%9F%93%20full%20movie%20Japanese%20Horror%20Film_360p_000234.jpg",
-      "backdropUrl": "https://archive.org/download/infection-2004/infection-2004.thumbs/Infection%20%E6%84%9F%E6%9F%93%20full%20movie%20Japanese%20Horror%20Film_360p_000234.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Thriller"
-      ],
-      "streamUrl": "https://dn720307.ca.archive.org/0/items/infection-2004/Infection%20%E6%84%9F%E6%9F%93%20full%20movie%20Japanese%20Horror%20Film_360p.mp4",
-      "format": "mp4",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 279631141,
-      "durationSeconds": 5901,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "Agent-Reach Exa / Internet Archive"
-    },
-    {
-      "externalRef": "ar-exa:Decay2012-TheLhcZombieFilmfullFilm",
-      "sourceSite": "Agent-Reach Exa",
-      "title": "Decay (2012) - The LHC Zombie Film [full film] : H2ZZ Productions",
-      "overview": "Highlights: ## Video Item Preview # Decay (2012) - The LHC Zombie Film [full film] by : H2ZZ Productions Publication date : 2012 Usage : Attribution-Noncommercial 3.0 Topics : zombie, zombies, cern, LHC, large hadron collider, physics, science, physicist, physicists, indie, movie, film, full, feature, horror, b-movie, bmovie Item Size : 5.6G Decay is a 75 minute zombie movie shot and set at the Large Hadron Collider, CERN, by physics PhD students. DecayFilm.com CC-BY-NC Trapped underground at th",
-      "releaseYear": 2012,
-      "runtimeMinutes": 76,
-      "language": "es",
-      "posterUrl": "https://m.media-amazon.com/images/M/MV5BMTQ5MzQwMzUxNV5BMl5BanBnXkFtZTgwMDIzMTAwOTE@._V1_SX1000.jpg",
-      "backdropUrl": "https://m.media-amazon.com/images/M/MV5BMTQ5MzQwMzUxNV5BMl5BanBnXkFtZTgwMDIzMTAwOTE@._V1_SX1000.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Thriller"
-      ],
-      "streamUrl": "https://dn720700.ca.archive.org/0/items/Decay2012-TheLhcZombieFilmfullFilm/Decay_2012_720p.mp4",
-      "format": "mp4",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 4634399046,
-      "durationSeconds": 4567,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "Agent-Reach Exa / Internet Archive"
-    },
-    {
-      "externalRef": "ar-exa:minority-report_202211",
-      "sourceSite": "Agent-Reach Exa",
-      "title": "Minority Report : Stephen Spielberg 20th century Fox Dreamworks Productions",
-      "overview": 'Highlights: Minority Report : Stephen Spielberg 20th century Fox Dreamworks Productions : Free Download, Borrow, and Streaming : Internet Archive ## Video Item Preview # Minority Report by : Stephen Spielberg 20th century Fox Dreamworks Productions Publication date : 2002-06-19 Topics : Sci-Fi Movie Language : English Item Size : 13.5G | Minority Report | | | --- | --- | | Theatrical release poster | | | Directed by | Steven Spielberg | | Screenplay by | Scott Frank Jon Cohen | | Based on | " Th',
-      "releaseYear": 2002,
-      "runtimeMinutes": 145,
-      "language": "es",
-      "posterUrl": "https://archive.org/download/minority-report_202211/minority-report_202211.thumbs/Minority%20Report%20Disc%201_006954.jpg",
-      "backdropUrl": "https://archive.org/download/minority-report_202211/minority-report_202211.thumbs/Minority%20Report%20Disc%201_006954.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Sci-Fi"
-      ],
-      "streamUrl": "https://dn720409.ca.archive.org/0/items/minority-report_202211/Minority%20Report%20Disc%201.mp4",
-      "format": "mp4",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 889130026,
-      "durationSeconds": 8712,
-      "subtitleUrl": "https://archive.org/download/minority-report_202211/Minority%20Report%20Disc%202.disc18.srt",
-      "subtitles": [
-        {
-          "languageCode": "es",
-          "label": "Spanish",
-          "format": "srt",
-          "url": "https://archive.org/download/minority-report_202211/Minority%20Report%20Disc%202.disc18.srt"
-        }
-      ],
-      "attributionText": "Agent-Reach Exa / Internet Archive"
-    },
-    {
-      "externalRef": "ar-exa:BloodSpell_Feature_Film",
-      "sourceSite": "Agent-Reach Exa",
-      "title": "BloodSpell: Feature Length : Strange Company",
-      "overview": 'Highlights: ## Video Item Preview # BloodSpell: Feature Length by : Hugh Hancock Publication date : 2007 Usage : Attribution-Noncommercial 3.0 United States Topics : Strange Company, Hancock, Hugh, Bloodspell, Punk, Fantasy, Neverwinter Nights, Bioware Publisher : Strange Company Language : UK English Item Size : 2.9G BloodSpell is the unique animated "punk fantasy" feature film by Machinima pioneers Strange Company, made available in its entirety for viewing online under Creative Commons. In th',
-      "releaseYear": 2007,
-      "runtimeMinutes": 85,
-      "language": "es",
-      "posterUrl": "https://archive.org/download/BloodSpell_Feature_Film/BloodSpell_Feature_Film.thumbs/BloodSpell_Feature_Mov_001860.jpg",
-      "backdropUrl": "https://archive.org/download/BloodSpell_Feature_Film/BloodSpell_Feature_Film.thumbs/BloodSpell_Feature_Mov_001860.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Animation"
-      ],
-      "streamUrl": "https://dn801208.us.archive.org/0/items/BloodSpell_Feature_Film/BloodSpell_Feature_XVid_Stereo_512kb.mp4",
-      "format": "mp4",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 368921147,
-      "durationSeconds": 5084,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "Agent-Reach Exa / Internet Archive"
-    },
-    {
-      "externalRef": "ar-exa:the-wasp-woman-1959",
-      "sourceSite": "Agent-Reach Exa",
-      "title": "The Wasp Woman (1959) full movie Hi-Quality scan",
-      "overview": 'Highlights: # The Wasp Woman (1959) full movie Hi-Quality scan by The Filmgroup Publication date 1959-10-30 Usage Public Domain Mark 1.0 Topics Roger, Corman, Horror, Science, Fiction, movie, film, b-movie, wasp, woman, low, budget Language English Item Size 284.3M A better scan than the ones already here. A classic Roger Corman horror flick. This is a public domain film and can be used without permission by anybody for anything. Also known as "The Bee Girl" and "The Insect Woman" Addeddate 2020',
-      "releaseYear": 1959,
-      "runtimeMinutes": 73,
-      "language": "es",
-      "posterUrl": "https://archive.org/download/the-wasp-woman-1959/the-wasp-woman-1959.thumbs/The%20Wasp%20Woman%20(1959)%20Roger%20Corman%20-%20Horror%2C%20Sci-Fi%20Full%20Length%20Movie-JpPAN6frZmU_000056.jpg",
-      "backdropUrl": "https://archive.org/download/the-wasp-woman-1959/the-wasp-woman-1959.thumbs/The%20Wasp%20Woman%20(1959)%20Roger%20Corman%20-%20Horror%2C%20Sci-Fi%20Full%20Length%20Movie-JpPAN6frZmU_000056.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Thriller"
-      ],
-      "streamUrl": "https://dn721602.ca.archive.org/0/items/the-wasp-woman-1959/The%20Wasp%20Woman%20(1959)%20Roger%20Corman%20-%20Horror%2C%20Sci-Fi%20Full%20Length%20Movie-JpPAN6frZmU.mp4",
-      "format": "mp4",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 295758095,
-      "durationSeconds": 4378,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "Agent-Reach Exa / Internet Archive"
-    },
-    {
-      "externalRef": "ar-exa:Night.Of.The.Living.Dead_1080p",
-      "sourceSite": "Agent-Reach Exa",
-      "title": "Night of the Living Dead : Russell W. Streiner, Karl Hardman",
-      "overview": 'Highlights: ## Video Item Preview # Night of the Living Dead by : George A. Romero Publication date : 1968 Usage : Public Domain Topics : Feature Films, Night of the Living Dead, George Romero, horror, science fiction, zombie, classic, public domain, hd, 1080p, 720p, iPod, iPhone, PS3, PSP, pdmovies Publisher : Image Ten Language : English Rights : Public Domain Item Size : 58.0G This is the full 1080p Blu-Ray rip (m2ts) of "Night of the Living Dead" (IMDB) as well as other versions derived from',
-      "releaseYear": 1968,
-      "runtimeMinutes": 96,
-      "language": "es",
-      "posterUrl": "https://archive.org/download/Night.Of.The.Living.Dead_1080p/NightOfTheLivingDead_DVD5.png",
-      "backdropUrl": "https://archive.org/download/Night.Of.The.Living.Dead_1080p/NightOfTheLivingDead_DVD5.png",
-      "rating": 7.5,
-      "genres": [
-        "Sci-Fi",
-        "Thriller"
-      ],
-      "streamUrl": "https://dn711006.ca.archive.org/0/items/Night.Of.The.Living.Dead_1080p/NightOfTheLivingDead_PS3.mp4",
-      "format": "mp4",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 1862510336,
-      "durationSeconds": 5753,
-      "subtitleUrl": "https://archive.org/download/Night.Of.The.Living.Dead_1080p/NightOfTheLivingDead_DVD5.asr.srt",
-      "subtitles": [
-        {
-          "languageCode": "es",
-          "label": "Spanish",
-          "format": "srt",
-          "url": "https://archive.org/download/Night.Of.The.Living.Dead_1080p/NightOfTheLivingDead_DVD5.asr.srt"
-        }
-      ],
-      "attributionText": "Agent-Reach Exa / Internet Archive"
-    },
-    {
-      "externalRef": "ia-movie:100-yen-love",
-      "sourceSite": "Internet Archive",
-      "title": "100 Yen Love (2014)",
-      "overview": "Slacker Ichiko gets into a fight with her younger sister and begins to live on her own, working the late shift at a 100 yen shop. On her way home, she passes a gym and meets boxer Kano who trains there in silence...",
-      "releaseYear": 2014,
-      "runtimeMinutes": 114,
-      "language": "ja",
-      "posterUrl": "https://archive.org/download/100-yen-love/100-yen-love.jpg",
-      "backdropUrl": "https://archive.org/download/100-yen-love/100-yen-love.thumbs/100%20Yen%20Love%20(2014)%20JPN%20Toei%20Video%20Bluray_001080.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://ia801600.us.archive.org/9/items/100-yen-love/100%20Yen%20Love%20(2014)%20JPN%20Toei%20Video%20Bluray.mp4",
-      "format": "mp4",
-      "qualityLabel": "1080p",
-      "fileSizeBytes": 677961777,
-      "durationSeconds": 6818,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "Internet Archive (Public Domain Feature Film)"
-    },
-    {
-      "externalRef": "ia-movie:taste-of-tea-2004",
-      "sourceSite": "Internet Archive",
-      "title": "Taste of Tea (2004)",
-      "overview": "A spell of time in the life of a family in rural Tochigi prefecture. Yoshiko is not an ordinary housewife, instead working on an animated film project. Uncle Ayano, a successful music producer, is looking to get his head together after living in Tokyo. Meanwhile, Sachiko is concerned with why she seems to be followed by a giant version of herself. As the lazy days pass by, each member of the family is followed in a series of episodic vignettes.",
-      "releaseYear": 2004,
-      "runtimeMinutes": 144,
-      "language": "ja",
-      "posterUrl": "https://archive.org/download/taste-of-tea-2004/taste-of-tea-2004.jpg",
-      "backdropUrl": "https://archive.org/download/taste-of-tea-2004/taste-of-tea-2004.thumbs/The%20Taste%20of%20Tea%20(2004)%20GBR%20Third%20Window%20Films%20Bluray_002280.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Animation"
-      ],
-      "streamUrl": "https://ia801607.us.archive.org/10/items/taste-of-tea-2004/The%20Taste%20of%20Tea%20(2004)%20GBR%20Third%20Window%20Films%20Bluray.mp4",
-      "format": "mp4",
-      "qualityLabel": "1080p",
-      "fileSizeBytes": 872588704,
-      "durationSeconds": 8610,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "Internet Archive (Public Domain Feature Film)"
-    },
-    {
-      "externalRef": "ia-movie:cafe-lumiere-2004-twn",
-      "sourceSite": "Internet Archive",
-      "title": "Caf\xE9 Lumi\xE8re (2004)",
-      "overview": "In a distinctly contemporary Tokyo that looks backwards to the city\u2019s disappearing past, Yoko is a writer investigating the life of a modernist composer of the 1930s. She is pregnant by a man she does not want to marry and has found a kindred spirit in a used bookstore owner who aids her research.",
-      "releaseYear": 2004,
-      "runtimeMinutes": 103,
-      "language": "ja",
-      "posterUrl": "https://archive.org/download/cafe-lumiere-2004-twn/cafe-lumiere-2004-twn.jpg",
-      "backdropUrl": "https://archive.org/download/cafe-lumiere-2004-twn/cafe-lumiere-2004-twn.thumbs/Cafe%20Lumiere%20(2004)%201080p%20Amazon%20WEBRip_005160.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://ia601607.us.archive.org/4/items/cafe-lumiere-2004-twn/Cafe%20Lumiere%20(2004)%201080p%20Amazon%20WEBRip.mp4",
-      "format": "mp4",
-      "qualityLabel": "1080p",
-      "fileSizeBytes": 625736826,
-      "durationSeconds": 6201,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "Internet Archive (Public Domain Feature Film)"
-    },
-    {
-      "externalRef": "ia-movie:casting-blossoms-to-the-sky-2012-obayashi-jpn",
-      "sourceSite": "Internet Archive",
-      "title": "Casting Blossoms to the Sky (2012)",
-      "overview": "In the aftermath of the 2011 T\u014Dhoku earthquake and tsunami, a journalist arrives in Nagaoka, a city decimated during a WWII air raid and by the 2004 Ch\u016Betsu earthquakes, to report on the disaster; there, she learns about the experiences of its inhabitants and stumbles upon a stage play written by an enigmatic student of her ex-boyfriend.",
-      "releaseYear": 2012,
-      "runtimeMinutes": 160,
-      "language": "ja",
-      "posterUrl": "https://archive.org/download/casting-blossoms-to-the-sky-2012-obayashi-jpn/casting-blossoms-to-the-sky-2012-obayashi-jpn.jpg",
-      "backdropUrl": "https://archive.org/download/casting-blossoms-to-the-sky-2012-obayashi-jpn/casting-blossoms-to-the-sky-2012-obayashi-jpn.thumbs/Casting%20Blossoms%20to%20the%20Sky%20(2012)%20GBR%20Third%20Window%20Films%20Bluray_000240.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://ia600801.us.archive.org/11/items/casting-blossoms-to-the-sky-2012-obayashi-jpn/Casting%20Blossoms%20to%20the%20Sky%20(2012)%20GBR%20Third%20Window%20Films%20Bluray.mp4",
-      "format": "mp4",
-      "qualityLabel": "1080p",
-      "fileSizeBytes": 955487597,
-      "durationSeconds": 9576,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "Internet Archive (Public Domain Feature Film)"
-    },
-    {
-      "externalRef": "ia-movie:story-of-yonosuke",
-      "sourceSite": "Internet Archive",
-      "title": "A Story of Yonosuke (2013)",
-      "overview": "The year is 1987 and Japan is just reaching the peak of its economic success. Eighteen-year old Yonosuke Yokomichi arrives in Tokyo from Nagasaki. Ordinary in every way possible, he lives in a suburb far from the excitement of the big city and commutes to a university in the center of Tokyo.",
-      "releaseYear": 2013,
-      "runtimeMinutes": 160,
-      "language": "ja",
-      "posterUrl": "https://archive.org/download/story-of-yonosuke/story-of-yonosuke.jpg",
-      "backdropUrl": "https://archive.org/download/story-of-yonosuke/story-of-yonosuke.thumbs/A%20Story%20of%20Yonosuke%20(2013)%20HKG%20Panorama%20Bluray_004140.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://ia803101.us.archive.org/27/items/story-of-yonosuke/A%20Story%20of%20Yonosuke%20(2013)%20HKG%20Panorama%20Bluray.mp4",
-      "format": "mp4",
-      "qualityLabel": "1080p",
-      "fileSizeBytes": 952761334,
-      "durationSeconds": 9619,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "Internet Archive (Public Domain Feature Film)"
-    },
-    {
-      "externalRef": "ia-movie:tony-takitani-jpn",
-      "sourceSite": "Internet Archive",
-      "title": "Tony Takitani (2004)",
-      "overview": "A reclusive illustrator falls in love with a young woman who addictively shops for clothing.",
-      "releaseYear": 2004,
-      "runtimeMinutes": 76,
-      "language": "ja",
-      "posterUrl": "https://archive.org/download/tony-takitani-jpn/tony-takitani-jpn.jpg",
-      "backdropUrl": "https://archive.org/download/tony-takitani-jpn/tony-takitani-jpn.thumbs/Tony%20Takitani%20(2004)%20TWN%20Deltamac%20Co.%20Ltd.%20Bluray_001620.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://ia801909.us.archive.org/18/items/tony-takitani-jpn/Tony%20Takitani%20(2004)%20TWN%20Deltamac%20Co.%20Ltd.%20Bluray.mp4",
-      "format": "mp4",
-      "qualityLabel": "1080p",
-      "fileSizeBytes": 430810955,
-      "durationSeconds": 4555,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "Internet Archive (Public Domain Feature Film)"
-    },
-    {
-      "externalRef": "ia-movie:seven-weeks-obayashi",
-      "sourceSite": "Internet Archive",
-      "title": "Seven Weeks (2014)",
-      "overview": "Relatives gather from afar in wintery Ashibetsu upon the death of patriarch Mitsuo. A mysterious woman named Nobuko suddenly shows up. Her appearance gradually exposes wartime secrets and Mitsuo's unknown past.",
-      "releaseYear": 2014,
-      "runtimeMinutes": 171,
-      "language": "ja",
-      "posterUrl": "https://archive.org/download/seven-weeks-obayashi/seven-weeks-obayashi.jpg",
-      "backdropUrl": "https://archive.org/download/seven-weeks-obayashi/seven-weeks-obayashi.thumbs/Seven%20Weeks%20(2014)%20GBR%20Third%20Window%20Films%20Bluray_007080.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://ia802803.us.archive.org/0/items/seven-weeks-obayashi/Seven%20Weeks%20(2014)%20GBR%20Third%20Window%20Films%20Bluray.mp4",
-      "format": "mp4",
-      "qualityLabel": "1080p",
-      "fileSizeBytes": 1027741906,
-      "durationSeconds": 10280,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "Internet Archive (Public Domain Feature Film)"
-    },
-    {
-      "externalRef": "ia-movie:the-sun-2005",
-      "sourceSite": "Internet Archive",
-      "title": "The Sun (2005)",
-      "overview": "A re-imagination of Japanese Emperor Hirohito\u2019s final days in power as WWII draws to a close.",
-      "releaseYear": 2005,
-      "runtimeMinutes": 110,
-      "language": "ja",
-      "posterUrl": "https://archive.org/download/the-sun-2005/the-sun-2005.jpg",
-      "backdropUrl": "https://archive.org/download/the-sun-2005/the-sun-2005.thumbs/The%20Sun%20(2005)%20GBR%20Artificial%20Eye%20PAL%20DVD_003900.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://ia803203.us.archive.org/23/items/the-sun-2005/The%20Sun%20(2005)%20GBR%20Artificial%20Eye%20PAL%20DVD.mp4",
-      "format": "mp4",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 651259202,
-      "durationSeconds": 6621,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "Internet Archive (Public Domain Feature Film)"
-    },
-    {
-      "externalRef": "wikiflix:Q854990",
-      "sourceSite": "WikiFlix",
-      "title": "Kagemusha",
-      "overview": "WikiFlix (Wikidata Q854990) curated feature film.",
-      "releaseYear": 1980,
-      "runtimeMinutes": 180,
-      "language": "ja",
-      "posterUrl": "https://archive.org/download/kagemusha_202012/kagemusha_202012.thumbs/Kagemusha_010554.jpg",
-      "backdropUrl": "https://archive.org/download/kagemusha_202012/kagemusha_202012.thumbs/Kagemusha_010554.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://dn720709.ca.archive.org/0/items/kagemusha_202012/Kagemusha.mp4",
-      "format": "mp4",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 1078910634,
-      "durationSeconds": 10814,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "WikiFlix / Internet Archive (Public Domain)"
-    },
-    {
-      "externalRef": "wikiflix:Q1341875",
-      "sourceSite": "WikiFlix",
-      "title": "Drunken Angel",
-      "overview": "WikiFlix (Wikidata Q1341875) curated feature film.",
-      "releaseYear": 1948,
-      "runtimeMinutes": 98,
-      "language": "ja",
-      "posterUrl": "https://commons.wikimedia.org/wiki/Special:FilePath/Yoidore%20tenshi%20poster.jpg?width=1280",
-      "backdropUrl": "https://archive.org/download/drunken-angel/drunken-angel.thumbs/Drunken%20Angel_000959.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://dn720702.ca.archive.org/0/items/drunken-angel/Drunken%20Angel.mp4",
-      "format": "mp4",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 972545236,
-      "durationSeconds": 5877,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "WikiFlix / Internet Archive (Public Domain)"
-    },
-    {
-      "externalRef": "wikiflix:Q575014",
-      "sourceSite": "WikiFlix",
-      "title": "Sanjuro",
-      "overview": "WikiFlix (Wikidata Q575014) curated feature film.",
-      "releaseYear": 1962,
-      "runtimeMinutes": 96,
-      "language": "ja",
-      "posterUrl": "https://commons.wikimedia.org/wiki/Special:FilePath/Kinema-Junpo-1962-January-early-1.jpg?width=1280",
-      "backdropUrl": "https://archive.org/download/sanjuro_202012/sanjuro_202012.thumbs/Sanjuro_003054.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://dn720204.ca.archive.org/0/items/sanjuro_202012/Sanjuro.mp4",
-      "format": "mp4",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 557003451,
-      "durationSeconds": 5736,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "WikiFlix / Internet Archive (Public Domain)"
-    },
-    {
-      "externalRef": "wikiflix:Q2005041",
-      "sourceSite": "WikiFlix",
-      "title": "The Bad Sleep Well",
-      "overview": "WikiFlix (Wikidata Q2005041) curated feature film.",
-      "releaseYear": 1960,
-      "runtimeMinutes": 151,
-      "language": "ja",
-      "posterUrl": "https://m.media-amazon.com/images/M/MV5BOTQ4MzRlYzUtMTY0MC00MTEyLTlkNTItYzZhYjkwYTY1MjE5XkEyXkFqcGc@._V1_SX1000.jpg",
-      "backdropUrl": "https://archive.org/download/the-bad-sleep-well/the-bad-sleep-well.thumbs/The%20Bad%20Sleep%20Well_001979.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://dn710203.ca.archive.org/0/items/the-bad-sleep-well/The%20Bad%20Sleep%20Well.mp4",
-      "format": "mp4",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 1504371861,
-      "durationSeconds": 9038,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "WikiFlix / Internet Archive (Public Domain)"
-    },
-    {
-      "externalRef": "wikiflix:Q2339899",
-      "sourceSite": "WikiFlix",
-      "title": "The Story of the Last Chrysanthemum",
-      "overview": "WikiFlix (Wikidata Q2339899) feature film streamed from Wikimedia Commons.",
-      "releaseYear": 1939,
-      "runtimeMinutes": 144,
-      "language": "ja",
-      "posterUrl": "https://m.media-amazon.com/images/M/MV5BZmFiOGVlODAtZjUyMS00ZTgwLTg3MjEtNjc4ZDkxMWQyNzdiXkEyXkFqcGc@._V1_SX1000.jpg",
-      "backdropUrl": "https://commons.wikimedia.org/wiki/Special:FilePath/Zangiku%20monogatari%201939%203.jpg?width=1280",
-      "rating": 7.7,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://upload.wikimedia.org/wikipedia/commons/6/6b/The_Story_of_the_Last_Chrysanthemum_%281939%29_by_Kenji_Mizoguchi.webm?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
-      "format": "webm",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 3845130335,
-      "durationSeconds": 8631,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "WikiFlix / Wikimedia Commons (Public Domain)"
-    },
-    {
-      "externalRef": "wikiflix:Q965249",
-      "sourceSite": "WikiFlix",
-      "title": "Days of Youth",
-      "overview": "WikiFlix (Wikidata Q965249) feature film streamed from Wikimedia Commons.",
-      "releaseYear": 1929,
-      "runtimeMinutes": 99,
-      "language": "ja",
-      "posterUrl": "https://m.media-amazon.com/images/M/MV5BMzk5NzVmMDEtNWE2Ny00ZmM1LTliOGEtYzcwYTNiNmM5MTlmXkEyXkFqcGc@._V1_SX1000.jpg",
-      "backdropUrl": "https://m.media-amazon.com/images/M/MV5BMzk5NzVmMDEtNWE2Ny00ZmM1LTliOGEtYzcwYTNiNmM5MTlmXkEyXkFqcGc@._V1_SX1000.jpg",
-      "rating": 7.7,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://upload.wikimedia.org/wikipedia/commons/6/65/%E5%AD%A6%E7%94%9F%E3%83%AD%E3%83%9E%E3%83%B3%E3%82%B9_%E8%8B%A5%E3%81%8D%E6%97%A5_%281929%29.webm?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
-      "format": "webm",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 1996421874,
-      "durationSeconds": 5912,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "WikiFlix / Wikimedia Commons (Public Domain)"
-    },
-    {
       "externalRef": "gh-pd:BlackCobra",
       "sourceSite": "GitHub Public Domain Index",
       "title": "The Black Cobra",
@@ -6553,30 +5039,6 @@ var SCRAPED_SEED = {
       "attributionText": "RetroFlix / Internet Archive (FMHY)"
     },
     {
-      "externalRef": "ar-exa:interstela5555",
-      "sourceSite": "Agent-Reach Exa",
-      "title": "Interstela 5555 : Toei Animation",
-      "overview": "Highlights: ## Video Item Preview # Interstela 5555 by : Toei Animation Publication date : 2003-05-28 Topics : daft punk, music, french music, anime, full movie Language : English Item Size : 504.3M Interstella 5555: The 5tory of the 5ecret 5tar 5ystem is a 2003 Japanese-French animated musical science fiction film and the visual realization of Discovery, the second studio album by Daft Punk. Interstella 5555 tells the story of the abduction and rescue of an interstellar pop band.",
-      "releaseYear": 2003,
-      "runtimeMinutes": 66,
-      "language": "ja",
-      "posterUrl": "https://archive.org/download/interstela5555/interstela5555.thumbs/Interstela%205555_001495.jpg",
-      "backdropUrl": "https://archive.org/download/interstela5555/interstela5555.thumbs/Interstela%205555_001495.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Sci-Fi",
-        "Animation"
-      ],
-      "streamUrl": "https://dn710300.ca.archive.org/0/items/interstela5555/Interstela%205555.mp4",
-      "format": "mp4",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 225081172,
-      "durationSeconds": 3935,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "Agent-Reach Exa / Internet Archive"
-    },
-    {
       "externalRef": "ar-jina:DasTestamentDesDr.MabuseFritzLang1933",
       "sourceSite": "Agent-Reach Jina",
       "title": "DasTestamentDesDr.MabuseFritzLang1933",
@@ -6759,121 +5221,6 @@ var SCRAPED_SEED = {
       "attributionText": "Agent-Reach Jina Reader / Public Domain Film Directory"
     },
     {
-      "externalRef": "wikiflix:Q587419",
-      "sourceSite": "WikiFlix",
-      "title": "Notorious",
-      "overview": "WikiFlix (Wikidata Q587419) curated feature film.",
-      "releaseYear": 1946,
-      "runtimeMinutes": 102,
-      "language": "fr",
-      "posterUrl": "https://commons.wikimedia.org/wiki/Special:FilePath/Notorious1946.jpg?width=1280",
-      "backdropUrl": "https://archive.org/download/notorious-1946-restored-movie-720p-hd/notorious-1946-restored-movie-720p-hd.thumbs/notorious-1946-restored%20movie-720p-hd_004974.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://dn720301.ca.archive.org/0/items/notorious-1946-restored-movie-720p-hd/notorious-1946-restored%20movie-720p-hd.mp4",
-      "format": "mp4",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 587049487,
-      "durationSeconds": 6101,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "WikiFlix / Internet Archive (Public Domain)"
-    },
-    {
-      "externalRef": "wikiflix:Q946849",
-      "sourceSite": "WikiFlix",
-      "title": "L\u2019Age d\u2019Or",
-      "overview": "WikiFlix (Wikidata Q946849) curated feature film.",
-      "releaseYear": 1930,
-      "runtimeMinutes": 62,
-      "language": "fr",
-      "posterUrl": "https://commons.wikimedia.org/wiki/Special:FilePath/L'Age%20D'Or%20logo.png?width=1280",
-      "backdropUrl": "https://commons.wikimedia.org/wiki/Special:FilePath/L'Age%20D'Or%20logo.png?width=1280",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://dn710602.ca.archive.org/0/items/LAgeDOr/L'Age%20d'Or.mp4",
-      "format": "mp4",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 409701324,
-      "durationSeconds": 3741,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "WikiFlix / Internet Archive (Public Domain)"
-    },
-    {
-      "externalRef": "wikiflix:Q1543253",
-      "sourceSite": "WikiFlix",
-      "title": "Shanghai Express",
-      "overview": "WikiFlix (Wikidata Q1543253) curated feature film.",
-      "releaseYear": 1932,
-      "runtimeMinutes": 83,
-      "language": "fr",
-      "posterUrl": "https://commons.wikimedia.org/wiki/Special:FilePath/Marlene%20Dietrich%20in%20Shanghai%20Express%20(1932)%20by%20Don%20English%20(cropped).png?width=1280",
-      "backdropUrl": "https://archive.org/download/shanghai-express/shanghai-express.thumbs/Shanghai%20Express_000023.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://dn720302.ca.archive.org/0/items/shanghai-express/Shanghai%20Express.mp4",
-      "format": "mp4",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 475007077,
-      "durationSeconds": 4954,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "WikiFlix / Internet Archive (Public Domain)"
-    },
-    {
-      "externalRef": "wikiflix:Q1192783",
-      "sourceSite": "WikiFlix",
-      "title": "Le clan des siciliens",
-      "overview": "WikiFlix (Wikidata Q1192783) curated feature film.",
-      "releaseYear": 1969,
-      "runtimeMinutes": 116,
-      "language": "fr",
-      "posterUrl": "https://m.media-amazon.com/images/M/MV5BYmI4ZTdjMGQtMTgyMy00OGU3LTgzODItM2RjYTMyN2M3NWNjXkEyXkFqcGc@._V1_SX1000.jpg",
-      "backdropUrl": "https://m.media-amazon.com/images/M/MV5BYmI4ZTdjMGQtMTgyMy00OGU3LTgzODItM2RjYTMyN2M3NWNjXkEyXkFqcGc@._V1_SX1000.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://dn710802.ca.archive.org/0/items/LeClanDesSiciliens1969-OsSicilianos/LeClanDesSiciliens1969-OsSicilianos.mp4",
-      "format": "mp4",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 719868805,
-      "durationSeconds": 6985,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "WikiFlix / Internet Archive (Public Domain)"
-    },
-    {
-      "externalRef": "wikiflix:Q701551",
-      "sourceSite": "WikiFlix",
-      "title": "The Testament of Dr. Mabuse",
-      "overview": "WikiFlix (Wikidata Q701551) curated feature film.",
-      "releaseYear": 1933,
-      "runtimeMinutes": 114,
-      "language": "fr",
-      "posterUrl": "https://m.media-amazon.com/images/M/MV5BMTdjMmZlNWEtM2M4Ni00ZTQwLWE0ZjctMTkxODU4ZDg0MjhkXkEyXkFqcGc@._V1_SX1000.jpg",
-      "backdropUrl": "https://commons.wikimedia.org/wiki/Special:FilePath/Scheurich%2C%20Das%20Testament%20des%20Dr.%20Mabuse%2C%201933.jpg?width=1280",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://dn710907.ca.archive.org/0/items/DasTestamentDesDr.Mabuse1933FritzLang/Das%20Testament%20des%20Dr.%20Mabuse%20(1933%2C%20Fritz%20Lang).mp4",
-      "format": "mp4",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 708676790,
-      "durationSeconds": 6867,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "WikiFlix / Internet Archive (Public Domain)"
-    },
-    {
       "externalRef": "gh-pd:ArchOfTriumph",
       "sourceSite": "GitHub Public Domain Index",
       "title": "Arch of Triumph",
@@ -7035,121 +5382,6 @@ var SCRAPED_SEED = {
       "attributionText": "RetroFlix / Internet Archive (FMHY)"
     },
     {
-      "externalRef": "wikiflix:Q152350",
-      "sourceSite": "WikiFlix",
-      "title": "Battleship Potemkin",
-      "overview": "WikiFlix (Wikidata Q152350) curated feature film.",
-      "releaseYear": 1925,
-      "runtimeMinutes": 73,
-      "language": "ru",
-      "posterUrl": "https://m.media-amazon.com/images/M/MV5BMTEyMTQzMjQ0MTJeQTJeQWpwZ15BbWU4MDcyMjg4OTEx._V1_SX1000.jpg",
-      "backdropUrl": "https://commons.wikimedia.org/wiki/Special:FilePath/Battleship%20Potemkin-Ship%20portrait.jpg?width=1280",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://dn800300.us.archive.org/0/items/BattleshipPotemkin/Battleship_Potemkin_512kb.mp4",
-      "format": "mp4",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 317355846,
-      "durationSeconds": 4381,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "WikiFlix / Internet Archive (Public Domain)"
-    },
-    {
-      "externalRef": "wikiflix:Q1156836",
-      "sourceSite": "WikiFlix",
-      "title": "October: Ten Days That Shook the World",
-      "overview": "WikiFlix (Wikidata Q1156836) curated feature film.",
-      "releaseYear": 1927,
-      "runtimeMinutes": 100,
-      "language": "ru",
-      "posterUrl": "https://commons.wikimedia.org/wiki/Special:FilePath/Movie%20poster%20October%20(1927).jpg?width=1280",
-      "backdropUrl": "https://archive.org/download/october1928/october1928.thumbs/BBC.October.Ten.Days.that.Shook.the.World.720p.HDTV.x264.AAC.MVGroup.Forum_000840.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://dn710706.ca.archive.org/0/items/october1928/BBC.October.Ten.Days.that.Shook.the.World.720p.HDTV.x264.AAC.MVGroup.Forum.mp4",
-      "format": "mp4",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 625555532,
-      "durationSeconds": 6016,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "WikiFlix / Internet Archive (Public Domain)"
-    },
-    {
-      "externalRef": "wikiflix:Q151177",
-      "sourceSite": "WikiFlix",
-      "title": "Strike",
-      "overview": "WikiFlix (Wikidata Q151177) curated feature film.",
-      "releaseYear": 1925,
-      "runtimeMinutes": 94,
-      "language": "ru",
-      "posterUrl": "https://m.media-amazon.com/images/M/MV5BMDA0MmE2M2UtNmIyZS00NjEyLTg4NDItZWMyMDU1MjA2MmJkXkEyXkFqcGc@._V1_SX1000.jpg",
-      "backdropUrl": "https://commons.wikimedia.org/wiki/Special:FilePath/Stachka.jpg?width=1280",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://dn800204.us.archive.org/0/items/Strike_323/Strike_512kb.mp4",
-      "format": "mp4",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 408162020,
-      "durationSeconds": 5665,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "WikiFlix / Internet Archive (Public Domain)"
-    },
-    {
-      "externalRef": "wikiflix:Q1807931",
-      "sourceSite": "WikiFlix",
-      "title": "Storm over Asia",
-      "overview": "WikiFlix (Wikidata Q1807931) curated feature film.",
-      "releaseYear": 1928,
-      "runtimeMinutes": 126,
-      "language": "ru",
-      "posterUrl": "https://m.media-amazon.com/images/M/MV5BMTg0Mjg5ODAwNV5BMl5BanBnXkFtZTgwMzE3ODgwMjE@._V1_SX1000.jpg",
-      "backdropUrl": "https://archive.org/download/StormOverAsiasilentSoviet/Stormasiazz_spectrogram.png",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://dn711005.ca.archive.org/0/items/StormOverAsiasilentSoviet/Stormasia.mp4",
-      "format": "mp4",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 783103924,
-      "durationSeconds": 7533,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "WikiFlix / Internet Archive (Public Domain)"
-    },
-    {
-      "externalRef": "wikiflix:Q1214957",
-      "sourceSite": "WikiFlix",
-      "title": "Mother",
-      "overview": "WikiFlix (Wikidata Q1214957) curated feature film.",
-      "releaseYear": 1926,
-      "runtimeMinutes": 102,
-      "language": "ru",
-      "posterUrl": "https://m.media-amazon.com/images/M/MV5BMzc5ODExODE0MV5BMl5BanBnXkFtZTgwNDkzNDUxMzI@._V1_SX1000.jpg",
-      "backdropUrl": "https://commons.wikimedia.org/wiki/Special:FilePath/%D0%9F%D0%BB%D0%B0%D0%BA%D0%B0%D1%82%20%D0%BA%20%D1%84%D0%B8%D0%BB%D1%8C%D0%BC%D1%83%20%C2%AB%D0%9C%D0%B0%D1%82%D1%8C%C2%BB.jpg?width=1280",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://dn710309.ca.archive.org/0/items/Mother_883/mother.mp4",
-      "format": "mp4",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 1404229572,
-      "durationSeconds": 6138,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "WikiFlix / Internet Archive (Public Domain)"
-    },
-    {
       "externalRef": "gh-pd:LionOfTheDesertumarAlMukhtar1",
       "sourceSite": "GitHub Public Domain Index",
       "title": "Lion of the Desert",
@@ -7263,52 +5495,6 @@ var SCRAPED_SEED = {
       "subtitleUrl": null,
       "subtitles": [],
       "attributionText": "RetroFlix / Internet Archive (FMHY)"
-    },
-    {
-      "externalRef": "ar-exa:2024-08-10-10-54-32",
-      "sourceSite": "Agent-Reach Exa",
-      "title": "2000 The Tangerine Bear Full Movie VHS",
-      "overview": "Highlights: 2000 The Tangerine Bear Full Movie VHS : Free Download, Borrow, and Streaming : Internet Archive ## Video Item Preview # 2000 The Tangerine Bear Full Movie VHS Topics : Cartoon Item Size : 995.5M starring Tom Bosley , Jenna Elfman , Howie Mandel , David Hyde Pierce , Jonathan Taylor Thomas , Marlon Wayans , Trisha Yearwood",
-      "releaseYear": 2e3,
-      "runtimeMinutes": 50,
-      "language": "ko",
-      "posterUrl": "https://archive.org/download/2024-08-10-10-54-32/2024-08-10-10-54-32.thumbs/2024-08-10%2010-54-32_001074.jpg",
-      "backdropUrl": "https://archive.org/download/2024-08-10-10-54-32/2024-08-10-10-54-32.thumbs/2024-08-10%2010-54-32_001074.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Animation"
-      ],
-      "streamUrl": "https://dn710203.ca.archive.org/0/items/2024-08-10-10-54-32/2024-08-10%2010-54-32.mp4",
-      "format": "mp4",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 290505070,
-      "durationSeconds": 2990,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "Agent-Reach Exa / Internet Archive"
-    },
-    {
-      "externalRef": "ar-exa:anthony-cumias-demented-world-the-full-movie-beige-frequency",
-      "sourceSite": "Agent-Reach Exa",
-      "title": "Anthony Cumias Demented World - The Full Movie [Beige Frequency] : Beige Frequency",
-      "overview": "Highlights: Anthony Cumias Demented World - The Full Movie [Beige Frequency] : Beige Frequency : Free Download, Borrow, and Streaming : Internet Archive Skip to main content ... # Anthony Cumias Demented World - The Full Movie [Beige Frequency] by Beige Frequency Publication date 2019 Topics Anthony Cumia, Opie and Anthony, O&A, Beige Frequency Language English Item Size 679.2M Beige Frequency original documentary. Addeddate 2021-10-18 12:48:30 Identifier anthony-cumias-demented-world-the-full-m",
-      "releaseYear": 2019,
-      "runtimeMinutes": 292,
-      "language": "ko",
-      "posterUrl": "https://archive.org/download/anthony-cumias-demented-world-the-full-movie-beige-frequency/anthony-cumias-demented-world-the-full-movie-beige-frequency.thumbs/Anthony%20Cumias%20Demented%20World%20The%20Full%20Movie%20Beige%20Frequency_000067.jpg",
-      "backdropUrl": "https://archive.org/download/anthony-cumias-demented-world-the-full-movie-beige-frequency/anthony-cumias-demented-world-the-full-movie-beige-frequency.thumbs/Anthony%20Cumias%20Demented%20World%20The%20Full%20Movie%20Beige%20Frequency_000067.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://dn720306.ca.archive.org/0/items/anthony-cumias-demented-world-the-full-movie-beige-frequency/Anthony%20Cumias%20Demented%20World%20The%20Full%20Movie%20Beige%20Frequency.mp4",
-      "format": "mp4",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 703369021,
-      "durationSeconds": 17508,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "Agent-Reach Exa / Internet Archive"
     },
     {
       "externalRef": "ia-movie:ThePhantomCreeps",
@@ -7887,105 +6073,6 @@ var SCRAPED_SEED = {
           "label": "English",
           "format": "vtt",
           "url": "https://archive.org/download/crossing-jordan-reunion-2020/CJ%20Season%203%20betterw%2013%20eps/301%20subtitles%20-%20crossing-jordan-S3E1%20Subtitles.vtt"
-        }
-      ],
-      "attributionText": "Agent-Reach Exa / Internet Archive"
-    },
-    {
-      "externalRef": "ar-exa:adv-films-complete-collection-iso-files",
-      "sourceSite": "Agent-Reach Exa",
-      "title": "ADV Films Complete Collection ISO Files : ADV Films",
-      "overview": "Highlights: ## Video Item Preview # ADV Films Complete Collection ISO Files Topics : Anime, ISO, English Dub, Air The Motion Picture, Chance Pop Session, Colorful, Gilgamesh, Happy Lesson, Nanaka, Neo Ranga, Neon Genesis Evangelion, Puni Puni Poemy, Venus Versus Virus Item Size : 246.2G I'm attempting to upload every anime ISO file from ADV Films here. https://archive.org/details/adv-films-complete-collection Go here to actually watch the episodes, iso files aren't always properly derived. Air T",
-      "releaseYear": null,
-      "runtimeMinutes": 109,
-      "language": "ja",
-      "posterUrl": "https://archive.org/download/adv-films-complete-collection-iso-files/adv-films-complete-collection-iso-files.thumbs/%5BDVD_ISO%5D%20Happy%20Lesson%20(ADV%20Films)/HAPPY_LESSON_2_001466.jpg",
-      "backdropUrl": "https://archive.org/download/adv-films-complete-collection-iso-files/adv-films-complete-collection-iso-files.thumbs/%5BDVD_ISO%5D%20Happy%20Lesson%20(ADV%20Films)/HAPPY_LESSON_2_001466.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Animation"
-      ],
-      "streamUrl": "https://dn721805.ca.archive.org/0/items/adv-films-complete-collection-iso-files/%5BDVD_ISO%5D%20Colorful%20(ADV%20Films)/Colorful.mp4",
-      "format": "mp4",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 659780494,
-      "durationSeconds": 6537,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "Agent-Reach Exa / Internet Archive"
-    },
-    {
-      "externalRef": "ar-exa:karas_202208",
-      "sourceSite": "Agent-Reach Exa",
-      "title": "Karas The Prophecy and Karas The Revelation",
-      "overview": "Highlights: # Karas The Prophecy and Karas The Revelation Publication date : 2007-08-03 Topics : anime, lost media, 2d, 3d Language : Japanese Item Size : 12.5G Hello and welcome to Princess's Super Skunk Update of Karas (https://en.wikipedia.org/wiki/Karas_(anime)). There are four files here, two for each of the parts. The enhanced files are the ones I recommend you watch. The DVD rips are provided for posterity. The larger DVD rip files are the original files ripped from the DVDs with MakeMKV.",
-      "releaseYear": 2007,
-      "runtimeMinutes": 85,
-      "language": "ja",
-      "posterUrl": "https://archive.org/download/karas_202208/karas_202208.thumbs/Karas.The.Prophecy.Part1.DVDRip_001910.jpg",
-      "backdropUrl": "https://archive.org/download/karas_202208/karas_202208.thumbs/Karas.The.Prophecy.Part1.DVDRip_001910.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Animation"
-      ],
-      "streamUrl": "https://dn721602.ca.archive.org/0/items/karas_202208/Karas.The.Revelation.Part2.Enhanced.mp4",
-      "format": "mp4",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 522259081,
-      "durationSeconds": 5120,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "Agent-Reach Exa / Internet Archive"
-    },
-    {
-      "externalRef": "ar-exa:mixed-anime",
-      "sourceSite": "Agent-Reach Exa",
-      "title": "MIXED ANIME : JARREY",
-      "overview": "Highlights: MIXED ANIME : JARREY : Free Download, Borrow, and Streaming : Internet Archive by : JARREY H.264 IA BLOODIVORES Episode 1-12 English Sub 1080p Full Screen.ia.mp4 download Kaze no Stigma 2007 124 ep English Dubbed HD 720p Stigma of the Wind full screen 10h.ia.mp4 download 749.6M Limitless Phantom World Episode 113 English Dubbed 1080p Full Screen.ia.mp4 download 427.3M My Cultivator Girlfriend Wo De Tian Jie Nv You Episode 1 To 15 English SubbedHD.ia.mp4 download 781.0M Netoge no Yome",
-      "releaseYear": 2007,
-      "runtimeMinutes": 629,
-      "language": "ja",
-      "posterUrl": "https://archive.org/download/mixed-anime/mixed-anime.thumbs/Cheating%20Craft%201-12%20%5BEnglish%20Sub%5D_007306.jpg",
-      "backdropUrl": "https://archive.org/download/mixed-anime/mixed-anime.thumbs/Cheating%20Craft%201-12%20%5BEnglish%20Sub%5D_007306.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Animation"
-      ],
-      "streamUrl": "https://dn720404.ca.archive.org/0/items/mixed-anime/Kaichou%20wa%20Maid-sama!%20(Dub).mp4",
-      "format": "mp4",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 1664635057,
-      "durationSeconds": 37734,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "Agent-Reach Exa / Internet Archive"
-    },
-    {
-      "externalRef": "ar-exa:mahabharat-1988-tv-series",
-      "sourceSite": "Agent-Reach Exa",
-      "title": "Mahabharat 1988 TV series (94 episodes) - B. R. Chopra : B. R. Chopra",
-      "overview": "Highlights: ## Video Item Preview # Mahabharat 1988 TV series (94 episodes) - B. R. Chopra by : B. R. Chopra Publication date : 1988 Topics : Mahabharat, 1988 TV series, B. R. Chopra, Krishna, Pandavas, Bhagavad Giita Language : Hindi Item Size : 41.4G Set of video files covering the 94 episodes of the series. Language: Hindi Embedded subtitles: English Note: some of the files had gaps in the English subtitles; for some of them, alternative files with improved subtitles were found and included h",
-      "releaseYear": 1988,
-      "runtimeMinutes": 48,
-      "language": "hi",
-      "posterUrl": "https://archive.org/download/mahabharat-1988-tv-series/%23%20Mahabharata%20DVD%20cover.png",
-      "backdropUrl": "https://archive.org/download/mahabharat-1988-tv-series/mahabharat-1988-tv-series.thumbs/65%20Krishna%20avtar%20and%20Indra%20takes%20Karna's%20kawach%20kundala_002477.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://dn721706.ca.archive.org/0/items/mahabharat-1988-tv-series/64%20%E0%A4%AD%E0%A4%97%E0%A4%B5%E0%A4%BE%E0%A4%A8%20%E0%A4%B6%E0%A5%8D%E0%A4%B0%E0%A5%80%20%E0%A4%95%E0%A5%83%E0%A4%B7%E0%A5%8D%E0%A4%A3%20%E0%A4%B6%E0%A4%BE%E0%A4%82%E0%A4%A4%E0%A4%BF%E0%A4%A6%E0%A5%82%E0%A4%A4%20%E0%A4%95%E0%A5%8D%E0%A4%AF%E0%A5%82%E0%A4%81%20%E0%A4%AC%E0%A4%A8%E0%A5%87%20%E0%A4%A5%E0%A5%87_%20_%20Mahabharat%20Stories%20_%20B.%20R.%20Chopra%20_%20EP%20%E2%80%93%2064.mp4",
-      "format": "mp4",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 322079967,
-      "durationSeconds": 2872,
-      "subtitleUrl": "https://archive.org/download/mahabharat-1988-tv-series/64%20%E0%A4%AD%E0%A4%97%E0%A4%B5%E0%A4%BE%E0%A4%A8%20%E0%A4%B6%E0%A5%8D%E0%A4%B0%E0%A5%80%20%E0%A4%95%E0%A5%83%E0%A4%B7%E0%A5%8D%E0%A4%A3%20%E0%A4%B6%E0%A4%BE%E0%A4%82%E0%A4%A4%E0%A4%BF%E0%A4%A6%E0%A5%82%E0%A4%A4%20%E0%A4%95%E0%A5%8D%E0%A4%AF%E0%A5%82%E0%A4%81%20%E0%A4%AC%E0%A4%A8%E0%A5%87%20%E0%A4%A5%E0%A5%87_%20_%20Mahabharat%20Stories%20_%20B.%20R.%20Chopra%20_%20EP%20%E2%80%93%2064.srt",
-      "subtitles": [
-        {
-          "languageCode": "hi",
-          "label": "Hindi",
-          "format": "srt",
-          "url": "https://archive.org/download/mahabharat-1988-tv-series/64%20%E0%A4%AD%E0%A4%97%E0%A4%B5%E0%A4%BE%E0%A4%A8%20%E0%A4%B6%E0%A5%8D%E0%A4%B0%E0%A5%80%20%E0%A4%95%E0%A5%83%E0%A4%B7%E0%A5%8D%E0%A4%A3%20%E0%A4%B6%E0%A4%BE%E0%A4%82%E0%A4%A4%E0%A4%BF%E0%A4%A6%E0%A5%82%E0%A4%A4%20%E0%A4%95%E0%A5%8D%E0%A4%AF%E0%A5%82%E0%A4%81%20%E0%A4%AC%E0%A4%A8%E0%A5%87%20%E0%A4%A5%E0%A5%87_%20_%20Mahabharat%20Stories%20_%20B.%20R.%20Chopra%20_%20EP%20%E2%80%93%2064.srt"
         }
       ],
       "attributionText": "Agent-Reach Exa / Internet Archive"
@@ -10542,334 +8629,6 @@ var SCRAPED_SEED = {
           "fileSizeBytes": 140149201,
           "durationSeconds": 1408,
           "stillUrl": "https://archive.org/download/rgu-theoremux/rgu-theoremux.thumbs/Revolutionary%20Girl%20Utena%20TheoRemux/RGU%2025.%20Their%20Eternal%20Apocalypse%20TheoRemux_001406.jpg",
-          "subtitles": []
-        }
-      ]
-    },
-    {
-      "externalRef": "ia-series:digimon-ghost-game-complete-series",
-      "sourceSite": "Internet Archive TV",
-      "title": "Digimon Ghost Game Complete Series (English Sub)",
-      "overview": "A folder containing all 67 English-subbed episodes of Digimon Ghost Game. Names borrowed from Wikimon.",
-      "firstAirYear": 2021,
-      "language": "ja",
-      "posterUrl": "https://static.tvmaze.com/uploads/images/original_untouched/361/903575.jpg",
-      "backdropUrl": "https://archive.org/download/digimon-ghost-game-complete-series/digimon-ghost-game-complete-series.thumbs/Digimon%20Ghost%20Game%20Complete%20Series/05%20-%20Divine%20Anger_001014.jpg",
-      "rating": 7.7,
-      "genres": [
-        "Thriller"
-      ],
-      "episodes": [
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 1,
-          "title": "01   The Sewn Mouth Man",
-          "overview": "A folder containing all 67 English-subbed episodes of Digimon Ghost Game. Names borrowed from Wikimon.",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://dn721600.ca.archive.org/0/items/digimon-ghost-game-complete-series/Digimon%20Ghost%20Game%20Complete%20Series/01%20-%20The%20Sewn-Mouth%20Man.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 135444653,
-          "durationSeconds": 1398,
-          "stillUrl": "https://archive.org/download/digimon-ghost-game-complete-series/digimon-ghost-game-complete-series.thumbs/Digimon%20Ghost%20Game%20Complete%20Series/05%20-%20Divine%20Anger_001014.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 2,
-          "title": "02   The Mystery of the Museum",
-          "overview": "A folder containing all 67 English-subbed episodes of Digimon Ghost Game. Names borrowed from Wikimon.",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/digimon-ghost-game-complete-series/Digimon%20Ghost%20Game%20Complete%20Series/02%20-%20The%20Mystery%20of%20the%20Museum.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 152514588,
-          "durationSeconds": 1398,
-          "stillUrl": "https://archive.org/download/digimon-ghost-game-complete-series/digimon-ghost-game-complete-series.thumbs/Digimon%20Ghost%20Game%20Complete%20Series/05%20-%20Divine%20Anger_001014.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 3,
-          "title": "03   Scribbles",
-          "overview": "A folder containing all 67 English-subbed episodes of Digimon Ghost Game. Names borrowed from Wikimon.",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/digimon-ghost-game-complete-series/Digimon%20Ghost%20Game%20Complete%20Series/03%20-%20Scribbles.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 133951736,
-          "durationSeconds": 1398,
-          "stillUrl": "https://archive.org/download/digimon-ghost-game-complete-series/digimon-ghost-game-complete-series.thumbs/Digimon%20Ghost%20Game%20Complete%20Series/05%20-%20Divine%20Anger_001014.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 4,
-          "title": "04   The Doll's Manor",
-          "overview": "A folder containing all 67 English-subbed episodes of Digimon Ghost Game. Names borrowed from Wikimon.",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/digimon-ghost-game-complete-series/Digimon%20Ghost%20Game%20Complete%20Series/04%20-%20The%20Doll's%20Manor.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 151270571,
-          "durationSeconds": 1398,
-          "stillUrl": "https://archive.org/download/digimon-ghost-game-complete-series/digimon-ghost-game-complete-series.thumbs/Digimon%20Ghost%20Game%20Complete%20Series/05%20-%20Divine%20Anger_001014.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 5,
-          "title": "05   Divine Anger",
-          "overview": "A folder containing all 67 English-subbed episodes of Digimon Ghost Game. Names borrowed from Wikimon.",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/digimon-ghost-game-complete-series/Digimon%20Ghost%20Game%20Complete%20Series/05%20-%20Divine%20Anger.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 144645376,
-          "durationSeconds": 1398,
-          "stillUrl": "https://archive.org/download/digimon-ghost-game-complete-series/digimon-ghost-game-complete-series.thumbs/Digimon%20Ghost%20Game%20Complete%20Series/05%20-%20Divine%20Anger_001014.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 6,
-          "title": "06   The Cursed Song",
-          "overview": "A folder containing all 67 English-subbed episodes of Digimon Ghost Game. Names borrowed from Wikimon.",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/digimon-ghost-game-complete-series/Digimon%20Ghost%20Game%20Complete%20Series/06%20-%20The%20Cursed%20Song.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 160891851,
-          "durationSeconds": 1398,
-          "stillUrl": "https://archive.org/download/digimon-ghost-game-complete-series/digimon-ghost-game-complete-series.thumbs/Digimon%20Ghost%20Game%20Complete%20Series/05%20-%20Divine%20Anger_001014.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 7,
-          "title": "07   Birds",
-          "overview": "A folder containing all 67 English-subbed episodes of Digimon Ghost Game. Names borrowed from Wikimon.",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/digimon-ghost-game-complete-series/Digimon%20Ghost%20Game%20Complete%20Series/07%20-%20Birds.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 132291961,
-          "durationSeconds": 1398,
-          "stillUrl": "https://archive.org/download/digimon-ghost-game-complete-series/digimon-ghost-game-complete-series.thumbs/Digimon%20Ghost%20Game%20Complete%20Series/05%20-%20Divine%20Anger_001014.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 8,
-          "title": "08   Nightly Procession of Monsters",
-          "overview": "A folder containing all 67 English-subbed episodes of Digimon Ghost Game. Names borrowed from Wikimon.",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/digimon-ghost-game-complete-series/Digimon%20Ghost%20Game%20Complete%20Series/08%20-%20Nightly%20Procession%20of%20Monsters.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 178223404,
-          "durationSeconds": 1398,
-          "stillUrl": "https://archive.org/download/digimon-ghost-game-complete-series/digimon-ghost-game-complete-series.thumbs/Digimon%20Ghost%20Game%20Complete%20Series/05%20-%20Divine%20Anger_001014.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 9,
-          "title": "09   Warped Time",
-          "overview": "A folder containing all 67 English-subbed episodes of Digimon Ghost Game. Names borrowed from Wikimon.",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/digimon-ghost-game-complete-series/Digimon%20Ghost%20Game%20Complete%20Series/09%20-%20Warped%20Time.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 156096610,
-          "durationSeconds": 1398,
-          "stillUrl": "https://archive.org/download/digimon-ghost-game-complete-series/digimon-ghost-game-complete-series.thumbs/Digimon%20Ghost%20Game%20Complete%20Series/05%20-%20Divine%20Anger_001014.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 10,
-          "title": "10   Game of Death",
-          "overview": "A folder containing all 67 English-subbed episodes of Digimon Ghost Game. Names borrowed from Wikimon.",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/digimon-ghost-game-complete-series/Digimon%20Ghost%20Game%20Complete%20Series/10%20-%20Game%20of%20Death.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 162344376,
-          "durationSeconds": 1398,
-          "stillUrl": "https://archive.org/download/digimon-ghost-game-complete-series/digimon-ghost-game-complete-series.thumbs/Digimon%20Ghost%20Game%20Complete%20Series/05%20-%20Divine%20Anger_001014.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 11,
-          "title": "11   Kamaitachi",
-          "overview": "A folder containing all 67 English-subbed episodes of Digimon Ghost Game. Names borrowed from Wikimon.",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/digimon-ghost-game-complete-series/Digimon%20Ghost%20Game%20Complete%20Series/11%20-%20Kamaitachi.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 121774058,
-          "durationSeconds": 1398,
-          "stillUrl": "https://archive.org/download/digimon-ghost-game-complete-series/digimon-ghost-game-complete-series.thumbs/Digimon%20Ghost%20Game%20Complete%20Series/05%20-%20Divine%20Anger_001014.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 12,
-          "title": "12   Chain Letter",
-          "overview": "A folder containing all 67 English-subbed episodes of Digimon Ghost Game. Names borrowed from Wikimon.",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/digimon-ghost-game-complete-series/Digimon%20Ghost%20Game%20Complete%20Series/12%20-%20Chain%20Letter.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 179092960,
-          "durationSeconds": 1398,
-          "stillUrl": "https://archive.org/download/digimon-ghost-game-complete-series/digimon-ghost-game-complete-series.thumbs/Digimon%20Ghost%20Game%20Complete%20Series/05%20-%20Divine%20Anger_001014.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 13,
-          "title": "13   Executioner",
-          "overview": "A folder containing all 67 English-subbed episodes of Digimon Ghost Game. Names borrowed from Wikimon.",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/digimon-ghost-game-complete-series/Digimon%20Ghost%20Game%20Complete%20Series/13%20-%20Executioner.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 148453896,
-          "durationSeconds": 1398,
-          "stillUrl": "https://archive.org/download/digimon-ghost-game-complete-series/digimon-ghost-game-complete-series.thumbs/Digimon%20Ghost%20Game%20Complete%20Series/05%20-%20Divine%20Anger_001014.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 14,
-          "title": "14   Zashiki Warashi",
-          "overview": "A folder containing all 67 English-subbed episodes of Digimon Ghost Game. Names borrowed from Wikimon.",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/digimon-ghost-game-complete-series/Digimon%20Ghost%20Game%20Complete%20Series/14%20-%20Zashiki-Warashi.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 110438960,
-          "durationSeconds": 1398,
-          "stillUrl": "https://archive.org/download/digimon-ghost-game-complete-series/digimon-ghost-game-complete-series.thumbs/Digimon%20Ghost%20Game%20Complete%20Series/05%20-%20Divine%20Anger_001014.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 15,
-          "title": "15   The Fortuneteller's Manor",
-          "overview": "A folder containing all 67 English-subbed episodes of Digimon Ghost Game. Names borrowed from Wikimon.",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/digimon-ghost-game-complete-series/Digimon%20Ghost%20Game%20Complete%20Series/15%20-%20The%20Fortuneteller's%20Manor.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 151587504,
-          "durationSeconds": 1398,
-          "stillUrl": "https://archive.org/download/digimon-ghost-game-complete-series/digimon-ghost-game-complete-series.thumbs/Digimon%20Ghost%20Game%20Complete%20Series/05%20-%20Divine%20Anger_001014.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 16,
-          "title": "16   The Maneater's Forest",
-          "overview": "A folder containing all 67 English-subbed episodes of Digimon Ghost Game. Names borrowed from Wikimon.",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/digimon-ghost-game-complete-series/Digimon%20Ghost%20Game%20Complete%20Series/16%20-%20The%20Maneater's%20Forest.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 152290853,
-          "durationSeconds": 1398,
-          "stillUrl": "https://archive.org/download/digimon-ghost-game-complete-series/digimon-ghost-game-complete-series.thumbs/Digimon%20Ghost%20Game%20Complete%20Series/05%20-%20Divine%20Anger_001014.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 17,
-          "title": "17   Frozen Hell",
-          "overview": "A folder containing all 67 English-subbed episodes of Digimon Ghost Game. Names borrowed from Wikimon.",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/digimon-ghost-game-complete-series/Digimon%20Ghost%20Game%20Complete%20Series/17%20-%20Frozen%20Hell.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 164345580,
-          "durationSeconds": 1398,
-          "stillUrl": "https://archive.org/download/digimon-ghost-game-complete-series/digimon-ghost-game-complete-series.thumbs/Digimon%20Ghost%20Game%20Complete%20Series/05%20-%20Divine%20Anger_001014.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 18,
-          "title": "18   The Land of Children",
-          "overview": "A folder containing all 67 English-subbed episodes of Digimon Ghost Game. Names borrowed from Wikimon.",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/digimon-ghost-game-complete-series/Digimon%20Ghost%20Game%20Complete%20Series/18%20-%20The%20Land%20of%20Children.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 155700432,
-          "durationSeconds": 1398,
-          "stillUrl": "https://archive.org/download/digimon-ghost-game-complete-series/digimon-ghost-game-complete-series.thumbs/Digimon%20Ghost%20Game%20Complete%20Series/05%20-%20Divine%20Anger_001014.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 19,
-          "title": "19   The Witching Hour",
-          "overview": "A folder containing all 67 English-subbed episodes of Digimon Ghost Game. Names borrowed from Wikimon.",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/digimon-ghost-game-complete-series/Digimon%20Ghost%20Game%20Complete%20Series/19%20-%20The%20Witching%20Hour.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 127492639,
-          "durationSeconds": 1398,
-          "stillUrl": "https://archive.org/download/digimon-ghost-game-complete-series/digimon-ghost-game-complete-series.thumbs/Digimon%20Ghost%20Game%20Complete%20Series/05%20-%20Divine%20Anger_001014.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 20,
-          "title": "20   The Prison of Fire",
-          "overview": "A folder containing all 67 English-subbed episodes of Digimon Ghost Game. Names borrowed from Wikimon.",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/digimon-ghost-game-complete-series/Digimon%20Ghost%20Game%20Complete%20Series/20%20-%20The%20Prison%20of%20Fire.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 214096554,
-          "durationSeconds": 1398,
-          "stillUrl": "https://archive.org/download/digimon-ghost-game-complete-series/digimon-ghost-game-complete-series.thumbs/Digimon%20Ghost%20Game%20Complete%20Series/05%20-%20Divine%20Anger_001014.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 21,
-          "title": "21   The Spider's Lure",
-          "overview": "A folder containing all 67 English-subbed episodes of Digimon Ghost Game. Names borrowed from Wikimon.",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/digimon-ghost-game-complete-series/Digimon%20Ghost%20Game%20Complete%20Series/21%20-%20The%20Spider's%20Lure.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 149193681,
-          "durationSeconds": 1398,
-          "stillUrl": "https://archive.org/download/digimon-ghost-game-complete-series/digimon-ghost-game-complete-series.thumbs/Digimon%20Ghost%20Game%20Complete%20Series/05%20-%20Divine%20Anger_001014.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 22,
-          "title": "22   Nightmare",
-          "overview": "A folder containing all 67 English-subbed episodes of Digimon Ghost Game. Names borrowed from Wikimon.",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/digimon-ghost-game-complete-series/Digimon%20Ghost%20Game%20Complete%20Series/22%20-%20Nightmare.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 149951632,
-          "durationSeconds": 1398,
-          "stillUrl": "https://archive.org/download/digimon-ghost-game-complete-series/digimon-ghost-game-complete-series.thumbs/Digimon%20Ghost%20Game%20Complete%20Series/05%20-%20Divine%20Anger_001014.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 23,
-          "title": "23   Moaning Bug",
-          "overview": "A folder containing all 67 English-subbed episodes of Digimon Ghost Game. Names borrowed from Wikimon.",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/digimon-ghost-game-complete-series/Digimon%20Ghost%20Game%20Complete%20Series/23%20-%20Moaning%20Bug.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 147379437,
-          "durationSeconds": 1398,
-          "stillUrl": "https://archive.org/download/digimon-ghost-game-complete-series/digimon-ghost-game-complete-series.thumbs/Digimon%20Ghost%20Game%20Complete%20Series/05%20-%20Divine%20Anger_001014.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 24,
-          "title": "24   Twisted Love",
-          "overview": "A folder containing all 67 English-subbed episodes of Digimon Ghost Game. Names borrowed from Wikimon.",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/digimon-ghost-game-complete-series/Digimon%20Ghost%20Game%20Complete%20Series/24%20-%20Twisted%20Love.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 151210102,
-          "durationSeconds": 1398,
-          "stillUrl": "https://archive.org/download/digimon-ghost-game-complete-series/digimon-ghost-game-complete-series.thumbs/Digimon%20Ghost%20Game%20Complete%20Series/05%20-%20Divine%20Anger_001014.jpg",
           "subtitles": []
         }
       ]
@@ -14372,334 +12131,6 @@ var SCRAPED_SEED = {
       ]
     },
     {
-      "externalRef": "ia-series:las-estrellas-2017-1080p",
-      "sourceSite": "Internet Archive TV",
-      "title": "Las Estrellas (2017) [1080p]",
-      "overview": "Las Estrellas (2017) [1080p] Versi\xF3n nacional.",
-      "firstAirYear": 2017,
-      "language": "es",
-      "posterUrl": "https://static.tvmaze.com/uploads/images/original_untouched/137/343172.jpg",
-      "backdropUrl": "https://archive.org/download/las-estrellas-2017-1080p/las-estrellas-2017-1080p.thumbs/009.%20Cap%C3%ADtulo%209%20-%20Las%20Estrellas%20brillan%20en%20una%20noche%20de%20fiesta%20%5B1080p%5D_000855.jpg",
-      "rating": 7.7,
-      "genres": [
-        "Drama"
-      ],
-      "episodes": [
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 1,
-          "title": "001. Cap\xEDtulo 1   Cinco hermanas y un objetivo en com\xFAn [1080p]",
-          "overview": "Las Estrellas (2017) [1080p] Versi\xF3n nacional.",
-          "runtimeMinutes": 56,
-          "streamUrl": "https://ia800801.us.archive.org/26/items/las-estrellas-2017-1080p/001.%20Cap%C3%ADtulo%201%20-%20Cinco%20hermanas%20y%20un%20objetivo%20en%20com%C3%BAn%20%5B1080p%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 2044638999,
-          "durationSeconds": 3338,
-          "stillUrl": "https://archive.org/download/las-estrellas-2017-1080p/las-estrellas-2017-1080p.thumbs/009.%20Cap%C3%ADtulo%209%20-%20Las%20Estrellas%20brillan%20en%20una%20noche%20de%20fiesta%20%5B1080p%5D_000855.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 2,
-          "title": "002. Cap\xEDtulo 2   Acuerdo sellado [1080p]",
-          "overview": "Las Estrellas (2017) [1080p] Versi\xF3n nacional.",
-          "runtimeMinutes": 55,
-          "streamUrl": "https://archive.org/download/las-estrellas-2017-1080p/002.%20Cap%C3%ADtulo%202%20-%20Acuerdo%20sellado%20%5B1080p%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 2025589990,
-          "durationSeconds": 3307,
-          "stillUrl": "https://archive.org/download/las-estrellas-2017-1080p/las-estrellas-2017-1080p.thumbs/009.%20Cap%C3%ADtulo%209%20-%20Las%20Estrellas%20brillan%20en%20una%20noche%20de%20fiesta%20%5B1080p%5D_000855.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 3,
-          "title": "003. Cap\xEDtulo 3   Noche de inauguraci\xF3n [1080p]",
-          "overview": "Las Estrellas (2017) [1080p] Versi\xF3n nacional.",
-          "runtimeMinutes": 57,
-          "streamUrl": "https://archive.org/download/las-estrellas-2017-1080p/003.%20Cap%C3%ADtulo%203%20-%20Noche%20de%20inauguraci%C3%B3n%20%5B1080p%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 2075999274,
-          "durationSeconds": 3391,
-          "stillUrl": "https://archive.org/download/las-estrellas-2017-1080p/las-estrellas-2017-1080p.thumbs/009.%20Cap%C3%ADtulo%209%20-%20Las%20Estrellas%20brillan%20en%20una%20noche%20de%20fiesta%20%5B1080p%5D_000855.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 4,
-          "title": "004. Cap\xEDtulo 4   Una nueva vida [1080p]",
-          "overview": "Las Estrellas (2017) [1080p] Versi\xF3n nacional.",
-          "runtimeMinutes": 50,
-          "streamUrl": "https://archive.org/download/las-estrellas-2017-1080p/004.%20Cap%C3%ADtulo%204%20-%20Una%20nueva%20vida%20%5B1080p%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 1819761138,
-          "durationSeconds": 2971,
-          "stillUrl": "https://archive.org/download/las-estrellas-2017-1080p/las-estrellas-2017-1080p.thumbs/009.%20Cap%C3%ADtulo%209%20-%20Las%20Estrellas%20brillan%20en%20una%20noche%20de%20fiesta%20%5B1080p%5D_000855.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 5,
-          "title": "005. Cap\xEDtulo 5   Encuentros y desencuentros [1080p]",
-          "overview": "Las Estrellas (2017) [1080p] Versi\xF3n nacional.",
-          "runtimeMinutes": 52,
-          "streamUrl": "https://archive.org/download/las-estrellas-2017-1080p/005.%20Cap%C3%ADtulo%205%20-%20Encuentros%20y%20desencuentros%20%5B1080p%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 1892971046,
-          "durationSeconds": 3092,
-          "stillUrl": "https://archive.org/download/las-estrellas-2017-1080p/las-estrellas-2017-1080p.thumbs/009.%20Cap%C3%ADtulo%209%20-%20Las%20Estrellas%20brillan%20en%20una%20noche%20de%20fiesta%20%5B1080p%5D_000855.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 6,
-          "title": "006. Cap\xEDtulo 6   Verdades y sentimientos salen a la luz [1080p]",
-          "overview": "Las Estrellas (2017) [1080p] Versi\xF3n nacional.",
-          "runtimeMinutes": 53,
-          "streamUrl": "https://archive.org/download/las-estrellas-2017-1080p/006.%20Cap%C3%ADtulo%206%20-%20Verdades%20y%20sentimientos%20salen%20a%20la%20luz%20%5B1080p%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 1961116493,
-          "durationSeconds": 3204,
-          "stillUrl": "https://archive.org/download/las-estrellas-2017-1080p/las-estrellas-2017-1080p.thumbs/009.%20Cap%C3%ADtulo%209%20-%20Las%20Estrellas%20brillan%20en%20una%20noche%20de%20fiesta%20%5B1080p%5D_000855.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 7,
-          "title": "007. Cap\xEDtulo 7   Una clausura que une a las Estrellas [1080p]",
-          "overview": "Las Estrellas (2017) [1080p] Versi\xF3n nacional.",
-          "runtimeMinutes": 53,
-          "streamUrl": "https://archive.org/download/las-estrellas-2017-1080p/007.%20Cap%C3%ADtulo%207%20-%20Una%20clausura%20que%20une%20a%20las%20Estrellas%20%5B1080p%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 1952372388,
-          "durationSeconds": 3188,
-          "stillUrl": "https://archive.org/download/las-estrellas-2017-1080p/las-estrellas-2017-1080p.thumbs/009.%20Cap%C3%ADtulo%209%20-%20Las%20Estrellas%20brillan%20en%20una%20noche%20de%20fiesta%20%5B1080p%5D_000855.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 8,
-          "title": "008. Cap\xEDtulo 8   Lo importante es resistir [1080p]",
-          "overview": "Las Estrellas (2017) [1080p] Versi\xF3n nacional.",
-          "runtimeMinutes": 52,
-          "streamUrl": "https://archive.org/download/las-estrellas-2017-1080p/008.%20Cap%C3%ADtulo%208%20-%20Lo%20importante%20es%20resistir%20%5B1080p%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 1914773203,
-          "durationSeconds": 3126,
-          "stillUrl": "https://archive.org/download/las-estrellas-2017-1080p/las-estrellas-2017-1080p.thumbs/009.%20Cap%C3%ADtulo%209%20-%20Las%20Estrellas%20brillan%20en%20una%20noche%20de%20fiesta%20%5B1080p%5D_000855.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 9,
-          "title": "009. Cap\xEDtulo 9   Las Estrellas brillan en una noche de fiesta [1080p]",
-          "overview": "Las Estrellas (2017) [1080p] Versi\xF3n nacional.",
-          "runtimeMinutes": 53,
-          "streamUrl": "https://archive.org/download/las-estrellas-2017-1080p/009.%20Cap%C3%ADtulo%209%20-%20Las%20Estrellas%20brillan%20en%20una%20noche%20de%20fiesta%20%5B1080p%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 1931209626,
-          "durationSeconds": 3154,
-          "stillUrl": "https://archive.org/download/las-estrellas-2017-1080p/las-estrellas-2017-1080p.thumbs/009.%20Cap%C3%ADtulo%209%20-%20Las%20Estrellas%20brillan%20en%20una%20noche%20de%20fiesta%20%5B1080p%5D_000855.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 10,
-          "title": "010. Cap\xEDtulo 10   De la apertura a un encierro inesperado [1080p]",
-          "overview": "Las Estrellas (2017) [1080p] Versi\xF3n nacional.",
-          "runtimeMinutes": 49,
-          "streamUrl": "https://archive.org/download/las-estrellas-2017-1080p/010.%20Cap%C3%ADtulo%2010%20-%20De%20la%20apertura%20a%20un%20encierro%20inesperado%20%5B1080p%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 1786358990,
-          "durationSeconds": 2917,
-          "stillUrl": "https://archive.org/download/las-estrellas-2017-1080p/las-estrellas-2017-1080p.thumbs/009.%20Cap%C3%ADtulo%209%20-%20Las%20Estrellas%20brillan%20en%20una%20noche%20de%20fiesta%20%5B1080p%5D_000855.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 11,
-          "title": "011. Cap\xEDtulo 11   Amores de todo tipo [1080p]",
-          "overview": "Las Estrellas (2017) [1080p] Versi\xF3n nacional.",
-          "runtimeMinutes": 52,
-          "streamUrl": "https://archive.org/download/las-estrellas-2017-1080p/011.%20Cap%C3%ADtulo%2011%20-%20Amores%20de%20todo%20tipo%20%5B1080p%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 1899556410,
-          "durationSeconds": 3102,
-          "stillUrl": "https://archive.org/download/las-estrellas-2017-1080p/las-estrellas-2017-1080p.thumbs/009.%20Cap%C3%ADtulo%209%20-%20Las%20Estrellas%20brillan%20en%20una%20noche%20de%20fiesta%20%5B1080p%5D_000855.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 12,
-          "title": "012. Cap\xEDtulo 12   Idas y vueltas en el amor [1080p]",
-          "overview": "Las Estrellas (2017) [1080p] Versi\xF3n nacional.",
-          "runtimeMinutes": 52,
-          "streamUrl": "https://archive.org/download/las-estrellas-2017-1080p/012.%20Cap%C3%ADtulo%2012%20-%20Idas%20y%20vueltas%20en%20el%20amor%20%5B1080p%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 1916246647,
-          "durationSeconds": 3129,
-          "stillUrl": "https://archive.org/download/las-estrellas-2017-1080p/las-estrellas-2017-1080p.thumbs/009.%20Cap%C3%ADtulo%209%20-%20Las%20Estrellas%20brillan%20en%20una%20noche%20de%20fiesta%20%5B1080p%5D_000855.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 13,
-          "title": "013. Cap\xEDtulo 13   Las hermanas Estrella apuestan por el amor [1080p]",
-          "overview": "Las Estrellas (2017) [1080p] Versi\xF3n nacional.",
-          "runtimeMinutes": 53,
-          "streamUrl": "https://archive.org/download/las-estrellas-2017-1080p/013.%20Cap%C3%ADtulo%2013%20-%20Las%20hermanas%20Estrella%20apuestan%20por%20el%20amor%20%5B1080p%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 1953043755,
-          "durationSeconds": 3189,
-          "stillUrl": "https://archive.org/download/las-estrellas-2017-1080p/las-estrellas-2017-1080p.thumbs/009.%20Cap%C3%ADtulo%209%20-%20Las%20Estrellas%20brillan%20en%20una%20noche%20de%20fiesta%20%5B1080p%5D_000855.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 14,
-          "title": "014. Cap\xEDtulo 14   Doble festejo de cumplea\xF1os en el Hotel Estrellas [1080p]",
-          "overview": "Las Estrellas (2017) [1080p] Versi\xF3n nacional.",
-          "runtimeMinutes": 51,
-          "streamUrl": "https://archive.org/download/las-estrellas-2017-1080p/014.%20Cap%C3%ADtulo%2014%20-%20Doble%20festejo%20de%20cumplea%C3%B1os%20en%20el%20Hotel%20Estrellas%20%5B1080p%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 1865284076,
-          "durationSeconds": 3045,
-          "stillUrl": "https://archive.org/download/las-estrellas-2017-1080p/las-estrellas-2017-1080p.thumbs/009.%20Cap%C3%ADtulo%209%20-%20Las%20Estrellas%20brillan%20en%20una%20noche%20de%20fiesta%20%5B1080p%5D_000855.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 15,
-          "title": "015. Cap\xEDtulo 15   La desaparici\xF3n de una prenda [1080p]",
-          "overview": "Las Estrellas (2017) [1080p] Versi\xF3n nacional.",
-          "runtimeMinutes": 56,
-          "streamUrl": "https://archive.org/download/las-estrellas-2017-1080p/015.%20Cap%C3%ADtulo%2015%20-%20La%20desaparici%C3%B3n%20de%20una%20prenda%20%5B1080p%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 2056769075,
-          "durationSeconds": 3359,
-          "stillUrl": "https://archive.org/download/las-estrellas-2017-1080p/las-estrellas-2017-1080p.thumbs/009.%20Cap%C3%ADtulo%209%20-%20Las%20Estrellas%20brillan%20en%20una%20noche%20de%20fiesta%20%5B1080p%5D_000855.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 16,
-          "title": "016. Cap\xEDtulo 16   Un d\xEDa de spa accidentado [1080p]",
-          "overview": "Las Estrellas (2017) [1080p] Versi\xF3n nacional.",
-          "runtimeMinutes": 52,
-          "streamUrl": "https://archive.org/download/las-estrellas-2017-1080p/016.%20Cap%C3%ADtulo%2016%20-%20Un%20d%C3%ADa%20de%20spa%20accidentado%20%5B1080p%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 1916062101,
-          "durationSeconds": 3127,
-          "stillUrl": "https://archive.org/download/las-estrellas-2017-1080p/las-estrellas-2017-1080p.thumbs/009.%20Cap%C3%ADtulo%209%20-%20Las%20Estrellas%20brillan%20en%20una%20noche%20de%20fiesta%20%5B1080p%5D_000855.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 17,
-          "title": "017. Cap\xEDtulo 17   Reuni\xF3n de estrellas [1080p]",
-          "overview": "Las Estrellas (2017) [1080p] Versi\xF3n nacional.",
-          "runtimeMinutes": 54,
-          "streamUrl": "https://archive.org/download/las-estrellas-2017-1080p/017.%20Cap%C3%ADtulo%2017%20-%20Reuni%C3%B3n%20de%20estrellas%20%5B1080p%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 1978816246,
-          "durationSeconds": 3231,
-          "stillUrl": "https://archive.org/download/las-estrellas-2017-1080p/las-estrellas-2017-1080p.thumbs/009.%20Cap%C3%ADtulo%209%20-%20Las%20Estrellas%20brillan%20en%20una%20noche%20de%20fiesta%20%5B1080p%5D_000855.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 18,
-          "title": "018. Cap\xEDtulo 18   El misterio de la nueva empleada [1080p]",
-          "overview": "Las Estrellas (2017) [1080p] Versi\xF3n nacional.",
-          "runtimeMinutes": 54,
-          "streamUrl": "https://archive.org/download/las-estrellas-2017-1080p/018.%20Cap%C3%ADtulo%2018%20-%20El%20misterio%20de%20la%20nueva%20empleada%20%5B1080p%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 2000196686,
-          "durationSeconds": 3266,
-          "stillUrl": "https://archive.org/download/las-estrellas-2017-1080p/las-estrellas-2017-1080p.thumbs/009.%20Cap%C3%ADtulo%209%20-%20Las%20Estrellas%20brillan%20en%20una%20noche%20de%20fiesta%20%5B1080p%5D_000855.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 19,
-          "title": "019. Cap\xEDtulo 19   Las cinco hermanas tambi\xE9n brillan en el amor [1080p]",
-          "overview": "Las Estrellas (2017) [1080p] Versi\xF3n nacional.",
-          "runtimeMinutes": 51,
-          "streamUrl": "https://archive.org/download/las-estrellas-2017-1080p/019.%20Cap%C3%ADtulo%2019%20-%20Las%20cinco%20hermanas%20tambi%C3%A9n%20brillan%20en%20el%20amor%20%5B1080p%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 1872278357,
-          "durationSeconds": 3057,
-          "stillUrl": "https://archive.org/download/las-estrellas-2017-1080p/las-estrellas-2017-1080p.thumbs/009.%20Cap%C3%ADtulo%209%20-%20Las%20Estrellas%20brillan%20en%20una%20noche%20de%20fiesta%20%5B1080p%5D_000855.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 20,
-          "title": "020. Cap\xEDtulo 20   Un rescate oportuno [1080p]",
-          "overview": "Las Estrellas (2017) [1080p] Versi\xF3n nacional.",
-          "runtimeMinutes": 51,
-          "streamUrl": "https://archive.org/download/las-estrellas-2017-1080p/020.%20Cap%C3%ADtulo%2020%20-%20Un%20rescate%20oportuno%20%5B1080p%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 1862777318,
-          "durationSeconds": 3042,
-          "stillUrl": "https://archive.org/download/las-estrellas-2017-1080p/las-estrellas-2017-1080p.thumbs/009.%20Cap%C3%ADtulo%209%20-%20Las%20Estrellas%20brillan%20en%20una%20noche%20de%20fiesta%20%5B1080p%5D_000855.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 21,
-          "title": "021. Cap\xEDtulo 21   Sorpresas y cambios [1080p]",
-          "overview": "Las Estrellas (2017) [1080p] Versi\xF3n nacional.",
-          "runtimeMinutes": 52,
-          "streamUrl": "https://archive.org/download/las-estrellas-2017-1080p/021.%20Cap%C3%ADtulo%2021%20-%20Sorpresas%20y%20cambios%20%5B1080p%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 1897798368,
-          "durationSeconds": 3099,
-          "stillUrl": "https://archive.org/download/las-estrellas-2017-1080p/las-estrellas-2017-1080p.thumbs/009.%20Cap%C3%ADtulo%209%20-%20Las%20Estrellas%20brillan%20en%20una%20noche%20de%20fiesta%20%5B1080p%5D_000855.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 22,
-          "title": "022. Cap\xEDtulo 22   Hay heridas que solo el amor puede curar [1080p]",
-          "overview": "Las Estrellas (2017) [1080p] Versi\xF3n nacional.",
-          "runtimeMinutes": 51,
-          "streamUrl": "https://archive.org/download/las-estrellas-2017-1080p/022.%20Cap%C3%ADtulo%2022%20-%20Hay%20heridas%20que%20solo%20el%20amor%20puede%20curar%20%5B1080p%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 1867993651,
-          "durationSeconds": 3051,
-          "stillUrl": "https://archive.org/download/las-estrellas-2017-1080p/las-estrellas-2017-1080p.thumbs/009.%20Cap%C3%ADtulo%209%20-%20Las%20Estrellas%20brillan%20en%20una%20noche%20de%20fiesta%20%5B1080p%5D_000855.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 23,
-          "title": "023. Cap\xEDtulo 23   Heridas que solo el amor puede curar [1080p]",
-          "overview": "Las Estrellas (2017) [1080p] Versi\xF3n nacional.",
-          "runtimeMinutes": 55,
-          "streamUrl": "https://archive.org/download/las-estrellas-2017-1080p/023.%20Cap%C3%ADtulo%2023%20-%20Heridas%20que%20solo%20el%20amor%20puede%20curar%20%5B1080p%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 2026884909,
-          "durationSeconds": 3309,
-          "stillUrl": "https://archive.org/download/las-estrellas-2017-1080p/las-estrellas-2017-1080p.thumbs/009.%20Cap%C3%ADtulo%209%20-%20Las%20Estrellas%20brillan%20en%20una%20noche%20de%20fiesta%20%5B1080p%5D_000855.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 24,
-          "title": "024. Cap\xEDtulo 24   Una presentaci\xF3n decisiva [1080p]",
-          "overview": "Las Estrellas (2017) [1080p] Versi\xF3n nacional.",
-          "runtimeMinutes": 50,
-          "streamUrl": "https://archive.org/download/las-estrellas-2017-1080p/024.%20Cap%C3%ADtulo%2024%20-%20Una%20presentaci%C3%B3n%20decisiva%20%5B1080p%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 1834631075,
-          "durationSeconds": 2996,
-          "stillUrl": "https://archive.org/download/las-estrellas-2017-1080p/las-estrellas-2017-1080p.thumbs/009.%20Cap%C3%ADtulo%209%20-%20Las%20Estrellas%20brillan%20en%20una%20noche%20de%20fiesta%20%5B1080p%5D_000855.jpg",
-          "subtitles": []
-        }
-      ]
-    },
-    {
       "externalRef": "ia-series:peep-and-the-big-wide-world-videos_202105",
       "sourceSite": "Internet Archive TV",
       "title": "Peep and the Big Wide World - Videos",
@@ -15680,139 +13111,6 @@ var SCRAPED_SEED = {
           "fileSizeBytes": 65085418,
           "durationSeconds": 670,
           "stillUrl": "https://archive.org/download/sonic-boom-s01-multi-audio-multi-subs/sonic-boom-s01-multi-audio-multi-subs.thumbs/Sonic%20Boom%2034%20%5B720p%5D%20%5BMulti-Audio%5D%20%5BMulti-Subs%5D_000658.jpg",
-          "subtitles": []
-        }
-      ]
-    },
-    {
-      "externalRef": "ia-series:DocteurLaPelucheS01",
-      "sourceSite": "Internet Archive TV",
-      "title": "Docteur-La-Peluche-S01",
-      "overview": "hafid11111",
-      "firstAirYear": 2014,
-      "language": "fr",
-      "posterUrl": "https://archive.org/download/DocteurLaPelucheS01/Docteur%20La%20Peluche%20S01-FR/DocteurLaPelucheS01-FR.jpg",
-      "backdropUrl": "https://archive.org/download/DocteurLaPelucheS01/DocteurLaPelucheS01.thumbs/Docteur%20La%20Peluche%20S01-FR/DocteurLaPelucheS01e04_001254.jpg",
-      "rating": 7.7,
-      "genres": [
-        "Drama"
-      ],
-      "episodes": [
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 1,
-          "title": "DocteurLaPelucheS01e01",
-          "overview": "hafid11111",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://dn710802.ca.archive.org/0/items/DocteurLaPelucheS01/Docteur%20La%20Peluche%20S01-FR/DocteurLaPelucheS01e01.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 144553562,
-          "durationSeconds": 1388,
-          "stillUrl": "https://archive.org/download/DocteurLaPelucheS01/DocteurLaPelucheS01.thumbs/Docteur%20La%20Peluche%20S01-FR/DocteurLaPelucheS01e04_001254.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 2,
-          "title": "DocteurLaPelucheS01e02",
-          "overview": "hafid11111",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/DocteurLaPelucheS01/Docteur%20La%20Peluche%20S01-FR/DocteurLaPelucheS01e02.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 144309816,
-          "durationSeconds": 1388,
-          "stillUrl": "https://archive.org/download/DocteurLaPelucheS01/DocteurLaPelucheS01.thumbs/Docteur%20La%20Peluche%20S01-FR/DocteurLaPelucheS01e04_001254.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 3,
-          "title": "DocteurLaPelucheS01e03",
-          "overview": "hafid11111",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/DocteurLaPelucheS01/Docteur%20La%20Peluche%20S01-FR/DocteurLaPelucheS01e03.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 144407149,
-          "durationSeconds": 1388,
-          "stillUrl": "https://archive.org/download/DocteurLaPelucheS01/DocteurLaPelucheS01.thumbs/Docteur%20La%20Peluche%20S01-FR/DocteurLaPelucheS01e04_001254.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 4,
-          "title": "DocteurLaPelucheS01e04",
-          "overview": "hafid11111",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/DocteurLaPelucheS01/Docteur%20La%20Peluche%20S01-FR/DocteurLaPelucheS01e04.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 144298567,
-          "durationSeconds": 1388,
-          "stillUrl": "https://archive.org/download/DocteurLaPelucheS01/DocteurLaPelucheS01.thumbs/Docteur%20La%20Peluche%20S01-FR/DocteurLaPelucheS01e04_001254.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 5,
-          "title": "DocteurLaPelucheS01e05",
-          "overview": "hafid11111",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/DocteurLaPelucheS01/Docteur%20La%20Peluche%20S01-FR/DocteurLaPelucheS01e05.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 144616945,
-          "durationSeconds": 1388,
-          "stillUrl": "https://archive.org/download/DocteurLaPelucheS01/DocteurLaPelucheS01.thumbs/Docteur%20La%20Peluche%20S01-FR/DocteurLaPelucheS01e04_001254.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 6,
-          "title": "DocteurLaPelucheS01e06",
-          "overview": "hafid11111",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/DocteurLaPelucheS01/Docteur%20La%20Peluche%20S01-FR/DocteurLaPelucheS01e06.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 144606816,
-          "durationSeconds": 1388,
-          "stillUrl": "https://archive.org/download/DocteurLaPelucheS01/DocteurLaPelucheS01.thumbs/Docteur%20La%20Peluche%20S01-FR/DocteurLaPelucheS01e04_001254.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 7,
-          "title": "DocteurLaPelucheS01e07",
-          "overview": "hafid11111",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/DocteurLaPelucheS01/Docteur%20La%20Peluche%20S01-FR/DocteurLaPelucheS01e07.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 144310249,
-          "durationSeconds": 1388,
-          "stillUrl": "https://archive.org/download/DocteurLaPelucheS01/DocteurLaPelucheS01.thumbs/Docteur%20La%20Peluche%20S01-FR/DocteurLaPelucheS01e04_001254.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 8,
-          "title": "DocteurLaPelucheS01e08",
-          "overview": "hafid11111",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/DocteurLaPelucheS01/Docteur%20La%20Peluche%20S01-FR/DocteurLaPelucheS01e08.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 144195657,
-          "durationSeconds": 1388,
-          "stillUrl": "https://archive.org/download/DocteurLaPelucheS01/DocteurLaPelucheS01.thumbs/Docteur%20La%20Peluche%20S01-FR/DocteurLaPelucheS01e04_001254.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 9,
-          "title": "DocteurLaPelucheS01e09",
-          "overview": "hafid11111",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/DocteurLaPelucheS01/Docteur%20La%20Peluche%20S01-FR/DocteurLaPelucheS01e09.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 144432915,
-          "durationSeconds": 1388,
-          "stillUrl": "https://archive.org/download/DocteurLaPelucheS01/DocteurLaPelucheS01.thumbs/Docteur%20La%20Peluche%20S01-FR/DocteurLaPelucheS01e04_001254.jpg",
           "subtitles": []
         }
       ]
@@ -16849,334 +14147,6 @@ var SCRAPED_SEED = {
           "fileSizeBytes": 148969581,
           "durationSeconds": 1496,
           "stillUrl": "https://archive.org/download/DragonTalesTVSeries/DragonTalesTVSeries.thumbs/Dragon.Tales.S03E07.Lucky.Stone.-.Max.Loves.a.Train.WEBRip.AAC2.0.x264-SA89_001493.jpg",
-          "subtitles": []
-        }
-      ]
-    },
-    {
-      "externalRef": "ia-series:campeones-de-la-vida-1999-1080p",
-      "sourceSite": "Internet Archive TV",
-      "title": "Campeones de la vida (1999) [1080p]",
-      "overview": "Campeones de la vida (1999) [1080p]",
-      "firstAirYear": 1999,
-      "language": "es",
-      "posterUrl": "https://m.media-amazon.com/images/M/MV5BYzcwYmZiZDAtOTgwNy00MzM1LTgzNTYtMzA5ODliOTlkMDI0XkEyXkFqcGc@._V1_SX1000.jpg",
-      "backdropUrl": "https://archive.org/download/campeones-de-la-vida-1999-1080p/campeones-de-la-vida-1999-1080p.thumbs/032.%20Cap%C3%ADtulo%2032%20%5B1080p%5D_002345.jpg",
-      "rating": 7.7,
-      "genres": [
-        "Drama"
-      ],
-      "episodes": [
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 1,
-          "title": "001. Cap\xEDtulo 1 [1080p]",
-          "overview": "Campeones de la vida (1999) [1080p]",
-          "runtimeMinutes": 45,
-          "streamUrl": "https://ia600709.us.archive.org/28/items/campeones-de-la-vida-1999-1080p/001.%20Cap%C3%ADtulo%201%20%5B1080p%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 1638557703,
-          "durationSeconds": 2674,
-          "stillUrl": "https://archive.org/download/campeones-de-la-vida-1999-1080p/campeones-de-la-vida-1999-1080p.thumbs/032.%20Cap%C3%ADtulo%2032%20%5B1080p%5D_002345.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 2,
-          "title": "002. Cap\xEDtulo 2 [1080p]",
-          "overview": "Campeones de la vida (1999) [1080p]",
-          "runtimeMinutes": 43,
-          "streamUrl": "https://archive.org/download/campeones-de-la-vida-1999-1080p/002.%20Cap%C3%ADtulo%202%20%5B1080p%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 1573208208,
-          "durationSeconds": 2568,
-          "stillUrl": "https://archive.org/download/campeones-de-la-vida-1999-1080p/campeones-de-la-vida-1999-1080p.thumbs/032.%20Cap%C3%ADtulo%2032%20%5B1080p%5D_002345.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 3,
-          "title": "003. Cap\xEDtulo 3 [1080p]",
-          "overview": "Campeones de la vida (1999) [1080p]",
-          "runtimeMinutes": 44,
-          "streamUrl": "https://archive.org/download/campeones-de-la-vida-1999-1080p/003.%20Cap%C3%ADtulo%203%20%5B1080p%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 1619528504,
-          "durationSeconds": 2644,
-          "stillUrl": "https://archive.org/download/campeones-de-la-vida-1999-1080p/campeones-de-la-vida-1999-1080p.thumbs/032.%20Cap%C3%ADtulo%2032%20%5B1080p%5D_002345.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 4,
-          "title": "004. Cap\xEDtulo 4 [1080p]",
-          "overview": "Campeones de la vida (1999) [1080p]",
-          "runtimeMinutes": 43,
-          "streamUrl": "https://archive.org/download/campeones-de-la-vida-1999-1080p/004.%20Cap%C3%ADtulo%204%20%5B1080p%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 1592091346,
-          "durationSeconds": 2599,
-          "stillUrl": "https://archive.org/download/campeones-de-la-vida-1999-1080p/campeones-de-la-vida-1999-1080p.thumbs/032.%20Cap%C3%ADtulo%2032%20%5B1080p%5D_002345.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 5,
-          "title": "005. Cap\xEDtulo 5 [1080p]",
-          "overview": "Campeones de la vida (1999) [1080p]",
-          "runtimeMinutes": 46,
-          "streamUrl": "https://archive.org/download/campeones-de-la-vida-1999-1080p/005.%20Cap%C3%ADtulo%205%20%5B1080p%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 1681428739,
-          "durationSeconds": 2744,
-          "stillUrl": "https://archive.org/download/campeones-de-la-vida-1999-1080p/campeones-de-la-vida-1999-1080p.thumbs/032.%20Cap%C3%ADtulo%2032%20%5B1080p%5D_002345.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 6,
-          "title": "006. Cap\xEDtulo 6 [480p]",
-          "overview": "Campeones de la vida (1999) [1080p]",
-          "runtimeMinutes": 38,
-          "streamUrl": "https://archive.org/download/campeones-de-la-vida-1999-1080p/006.%20Cap%C3%ADtulo%206%20%5B480p%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 691132026,
-          "durationSeconds": 2287,
-          "stillUrl": "https://archive.org/download/campeones-de-la-vida-1999-1080p/campeones-de-la-vida-1999-1080p.thumbs/032.%20Cap%C3%ADtulo%2032%20%5B1080p%5D_002345.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 7,
-          "title": "007. Cap\xEDtulo 7 [1080p]",
-          "overview": "Campeones de la vida (1999) [1080p]",
-          "runtimeMinutes": 43,
-          "streamUrl": "https://archive.org/download/campeones-de-la-vida-1999-1080p/007.%20Cap%C3%ADtulo%207%20%5B1080p%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 1598566626,
-          "durationSeconds": 2608,
-          "stillUrl": "https://archive.org/download/campeones-de-la-vida-1999-1080p/campeones-de-la-vida-1999-1080p.thumbs/032.%20Cap%C3%ADtulo%2032%20%5B1080p%5D_002345.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 8,
-          "title": "008. Cap\xEDtulo 8 [1080p]",
-          "overview": "Campeones de la vida (1999) [1080p]",
-          "runtimeMinutes": 44,
-          "streamUrl": "https://archive.org/download/campeones-de-la-vida-1999-1080p/008.%20Cap%C3%ADtulo%208%20%5B1080p%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 1615592178,
-          "durationSeconds": 2638,
-          "stillUrl": "https://archive.org/download/campeones-de-la-vida-1999-1080p/campeones-de-la-vida-1999-1080p.thumbs/032.%20Cap%C3%ADtulo%2032%20%5B1080p%5D_002345.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 9,
-          "title": "009. Cap\xEDtulo 9 [1080p]",
-          "overview": "Campeones de la vida (1999) [1080p]",
-          "runtimeMinutes": 42,
-          "streamUrl": "https://archive.org/download/campeones-de-la-vida-1999-1080p/009.%20Cap%C3%ADtulo%209%20%5B1080p%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 1560023027,
-          "durationSeconds": 2545,
-          "stillUrl": "https://archive.org/download/campeones-de-la-vida-1999-1080p/campeones-de-la-vida-1999-1080p.thumbs/032.%20Cap%C3%ADtulo%2032%20%5B1080p%5D_002345.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 10,
-          "title": "010. Cap\xEDtulo 10 [1080p]",
-          "overview": "Campeones de la vida (1999) [1080p]",
-          "runtimeMinutes": 42,
-          "streamUrl": "https://archive.org/download/campeones-de-la-vida-1999-1080p/010.%20Cap%C3%ADtulo%2010%20%5B1080p%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 1552240828,
-          "durationSeconds": 2534,
-          "stillUrl": "https://archive.org/download/campeones-de-la-vida-1999-1080p/campeones-de-la-vida-1999-1080p.thumbs/032.%20Cap%C3%ADtulo%2032%20%5B1080p%5D_002345.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 11,
-          "title": "011. Cap\xEDtulo 11 [480p]",
-          "overview": "Campeones de la vida (1999) [1080p]",
-          "runtimeMinutes": 42,
-          "streamUrl": "https://archive.org/download/campeones-de-la-vida-1999-1080p/011.%20Cap%C3%ADtulo%2011%20%5B480p%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 763665953,
-          "durationSeconds": 2528,
-          "stillUrl": "https://archive.org/download/campeones-de-la-vida-1999-1080p/campeones-de-la-vida-1999-1080p.thumbs/032.%20Cap%C3%ADtulo%2032%20%5B1080p%5D_002345.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 12,
-          "title": "012. Cap\xEDtulo 12 [1080p]",
-          "overview": "Campeones de la vida (1999) [1080p]",
-          "runtimeMinutes": 44,
-          "streamUrl": "https://archive.org/download/campeones-de-la-vida-1999-1080p/012.%20Cap%C3%ADtulo%2012%20%5B1080p%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 1605302598,
-          "durationSeconds": 2620,
-          "stillUrl": "https://archive.org/download/campeones-de-la-vida-1999-1080p/campeones-de-la-vida-1999-1080p.thumbs/032.%20Cap%C3%ADtulo%2032%20%5B1080p%5D_002345.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 13,
-          "title": "013. Cap\xEDtulo 13 [1080p]",
-          "overview": "Campeones de la vida (1999) [1080p]",
-          "runtimeMinutes": 44,
-          "streamUrl": "https://archive.org/download/campeones-de-la-vida-1999-1080p/013.%20Cap%C3%ADtulo%2013%20%5B1080p%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 1603867934,
-          "durationSeconds": 2617,
-          "stillUrl": "https://archive.org/download/campeones-de-la-vida-1999-1080p/campeones-de-la-vida-1999-1080p.thumbs/032.%20Cap%C3%ADtulo%2032%20%5B1080p%5D_002345.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 14,
-          "title": "014. Cap\xEDtulo 14 [1080p]",
-          "overview": "Campeones de la vida (1999) [1080p]",
-          "runtimeMinutes": 44,
-          "streamUrl": "https://archive.org/download/campeones-de-la-vida-1999-1080p/014.%20Cap%C3%ADtulo%2014%20%5B1080p%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 1614671644,
-          "durationSeconds": 2635,
-          "stillUrl": "https://archive.org/download/campeones-de-la-vida-1999-1080p/campeones-de-la-vida-1999-1080p.thumbs/032.%20Cap%C3%ADtulo%2032%20%5B1080p%5D_002345.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 15,
-          "title": "015. Cap\xEDtulo 15 [1080p]",
-          "overview": "Campeones de la vida (1999) [1080p]",
-          "runtimeMinutes": 45,
-          "streamUrl": "https://archive.org/download/campeones-de-la-vida-1999-1080p/015.%20Cap%C3%ADtulo%2015%20%5B1080p%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 1689546106,
-          "durationSeconds": 2679,
-          "stillUrl": "https://archive.org/download/campeones-de-la-vida-1999-1080p/campeones-de-la-vida-1999-1080p.thumbs/032.%20Cap%C3%ADtulo%2032%20%5B1080p%5D_002345.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 16,
-          "title": "016. Cap\xEDtulo 16 [1080p]",
-          "overview": "Campeones de la vida (1999) [1080p]",
-          "runtimeMinutes": 46,
-          "streamUrl": "https://archive.org/download/campeones-de-la-vida-1999-1080p/016.%20Cap%C3%ADtulo%2016%20%5B1080p%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 1687286258,
-          "durationSeconds": 2754,
-          "stillUrl": "https://archive.org/download/campeones-de-la-vida-1999-1080p/campeones-de-la-vida-1999-1080p.thumbs/032.%20Cap%C3%ADtulo%2032%20%5B1080p%5D_002345.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 17,
-          "title": "017. Cap\xEDtulo 17 [1080p]",
-          "overview": "Campeones de la vida (1999) [1080p]",
-          "runtimeMinutes": 44,
-          "streamUrl": "https://archive.org/download/campeones-de-la-vida-1999-1080p/017.%20Cap%C3%ADtulo%2017%20%5B1080p%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 1691500157,
-          "durationSeconds": 2618,
-          "stillUrl": "https://archive.org/download/campeones-de-la-vida-1999-1080p/campeones-de-la-vida-1999-1080p.thumbs/032.%20Cap%C3%ADtulo%2032%20%5B1080p%5D_002345.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 18,
-          "title": "018. Cap\xEDtulo 18 [1080p]",
-          "overview": "Campeones de la vida (1999) [1080p]",
-          "runtimeMinutes": 43,
-          "streamUrl": "https://archive.org/download/campeones-de-la-vida-1999-1080p/018.%20Cap%C3%ADtulo%2018%20%5B1080p%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 1566788640,
-          "durationSeconds": 2557,
-          "stillUrl": "https://archive.org/download/campeones-de-la-vida-1999-1080p/campeones-de-la-vida-1999-1080p.thumbs/032.%20Cap%C3%ADtulo%2032%20%5B1080p%5D_002345.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 19,
-          "title": "019. Cap\xEDtulo 19 [1080p]",
-          "overview": "Campeones de la vida (1999) [1080p]",
-          "runtimeMinutes": 45,
-          "streamUrl": "https://archive.org/download/campeones-de-la-vida-1999-1080p/019.%20Cap%C3%ADtulo%2019%20%5B1080p%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 1664252387,
-          "durationSeconds": 2716,
-          "stillUrl": "https://archive.org/download/campeones-de-la-vida-1999-1080p/campeones-de-la-vida-1999-1080p.thumbs/032.%20Cap%C3%ADtulo%2032%20%5B1080p%5D_002345.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 20,
-          "title": "020. Cap\xEDtulo 20 [1080p]",
-          "overview": "Campeones de la vida (1999) [1080p]",
-          "runtimeMinutes": 45,
-          "streamUrl": "https://archive.org/download/campeones-de-la-vida-1999-1080p/020.%20Cap%C3%ADtulo%2020%20%5B1080p%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 1680906185,
-          "durationSeconds": 2673,
-          "stillUrl": "https://archive.org/download/campeones-de-la-vida-1999-1080p/campeones-de-la-vida-1999-1080p.thumbs/032.%20Cap%C3%ADtulo%2032%20%5B1080p%5D_002345.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 21,
-          "title": "021. Cap\xEDtulo 21 [1080p]",
-          "overview": "Campeones de la vida (1999) [1080p]",
-          "runtimeMinutes": 44,
-          "streamUrl": "https://archive.org/download/campeones-de-la-vida-1999-1080p/021.%20Cap%C3%ADtulo%2021%20%5B1080p%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 1616203917,
-          "durationSeconds": 2637,
-          "stillUrl": "https://archive.org/download/campeones-de-la-vida-1999-1080p/campeones-de-la-vida-1999-1080p.thumbs/032.%20Cap%C3%ADtulo%2032%20%5B1080p%5D_002345.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 22,
-          "title": "022. Cap\xEDtulo 22 [1080p]",
-          "overview": "Campeones de la vida (1999) [1080p]",
-          "runtimeMinutes": 43,
-          "streamUrl": "https://archive.org/download/campeones-de-la-vida-1999-1080p/022.%20Cap%C3%ADtulo%2022%20%5B1080p%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 1634212198,
-          "durationSeconds": 2585,
-          "stillUrl": "https://archive.org/download/campeones-de-la-vida-1999-1080p/campeones-de-la-vida-1999-1080p.thumbs/032.%20Cap%C3%ADtulo%2032%20%5B1080p%5D_002345.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 23,
-          "title": "023. Cap\xEDtulo 23 [1080p]",
-          "overview": "Campeones de la vida (1999) [1080p]",
-          "runtimeMinutes": 45,
-          "streamUrl": "https://archive.org/download/campeones-de-la-vida-1999-1080p/023.%20Cap%C3%ADtulo%2023%20%5B1080p%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 1707823663,
-          "durationSeconds": 2703,
-          "stillUrl": "https://archive.org/download/campeones-de-la-vida-1999-1080p/campeones-de-la-vida-1999-1080p.thumbs/032.%20Cap%C3%ADtulo%2032%20%5B1080p%5D_002345.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 24,
-          "title": "024. Cap\xEDtulo 24 [1080p]",
-          "overview": "Campeones de la vida (1999) [1080p]",
-          "runtimeMinutes": 45,
-          "streamUrl": "https://archive.org/download/campeones-de-la-vida-1999-1080p/024.%20Cap%C3%ADtulo%2024%20%5B1080p%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 1658776498,
-          "durationSeconds": 2708,
-          "stillUrl": "https://archive.org/download/campeones-de-la-vida-1999-1080p/campeones-de-la-vida-1999-1080p.thumbs/032.%20Cap%C3%ADtulo%2032%20%5B1080p%5D_002345.jpg",
           "subtitles": []
         }
       ]
@@ -19335,664 +16305,6 @@ var SCRAPED_SEED = {
       ]
     },
     {
-      "externalRef": "ia-series:urusei-yatsura-1981",
-      "sourceSite": "Internet Archive TV",
-      "title": "Urusei Yatsura (1981) TV Series + Specials [720p]",
-      "overview": "Resolution: 960x720 Format: .mkv (with puncuation fixed AnimEigo subs) Filesize: 180MB~ (Specials are 300MB~) Total: 34.2 GB (Normally 65-68 GB) Download the files as .mkv (matroska) for subtitles and full quality HERE , The .mp4 (h.264) files have no subtitles and are slightly compressed which makes them inferior. (They're alright if you want a raw version of the show in good quality, or want to take quick screenshots without subtitles taking up the screen.)",
-      "firstAirYear": 1981,
-      "language": "ja",
-      "posterUrl": "https://static.tvmaze.com/uploads/images/original_untouched/49/123811.jpg",
-      "backdropUrl": "https://archive.org/download/urusei-yatsura-1981/urusei-yatsura-1981.thumbs/Season%201/Urusei%20Yatsura%20(1981)%20-%201x46%20-%20Lunchtime%20Eat-Out'ers%20Gather%20Round!_001538.jpg",
-      "rating": 7.7,
-      "genres": [
-        "Animation"
-      ],
-      "episodes": [
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 1,
-          "title": "Urusei Yatsura (1981)   1x01   I'm Lum chan the Notorious! & It's Raining Oil In Our Town",
-          "overview": "Resolution: 960x720 Format: .mkv (with puncuation fixed AnimEigo subs) Filesize: 180MB~ (Specials are 300MB~) Total: 34.2 GB (Normally 65-68 GB) Download the files as .mkv (matroska) for subtitles and full quality HERE , The .mp4 (h.264) files have no subtitles and are slightly compressed which makes them inferior. (They're alright if you want a raw version of the show in good quality, or want to take quick screenshots without subtitles taking up the screen.)",
-          "runtimeMinutes": 26,
-          "streamUrl": "https://dn721909.ca.archive.org/0/items/urusei-yatsura-1981/Season%201/Urusei%20Yatsura%20(1981)%20-%201x01%20-%20I'm%20Lum-chan%20the%20Notorious!%20%26%20It's%20Raining%20Oil%20In%20Our%20Town.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 147860522,
-          "durationSeconds": 1539,
-          "stillUrl": "https://archive.org/download/urusei-yatsura-1981/urusei-yatsura-1981.thumbs/Season%201/Urusei%20Yatsura%20(1981)%20-%201x46%20-%20Lunchtime%20Eat-Out'ers%20Gather%20Round!_001538.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 2,
-          "title": "Urusei Yatsura (1981)   1x02   Mail from Space   Ten chan Arrives! & Mrs. Swallow and Mrs. Penguin",
-          "overview": "Resolution: 960x720 Format: .mkv (with puncuation fixed AnimEigo subs) Filesize: 180MB~ (Specials are 300MB~) Total: 34.2 GB (Normally 65-68 GB) Download the files as .mkv (matroska) for subtitles and full quality HERE , The .mp4 (h.264) files have no subtitles and are slightly compressed which makes them inferior. (They're alright if you want a raw version of the show in good quality, or want to take quick screenshots without subtitles taking up the screen.)",
-          "runtimeMinutes": 26,
-          "streamUrl": "https://archive.org/download/urusei-yatsura-1981/Season%201/Urusei%20Yatsura%20(1981)%20-%201x02%20-%20Mail%20from%20Space%20-%20Ten-chan%20Arrives!%20%26%20Mrs.%20Swallow%20and%20Mrs.%20Penguin.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 148144711,
-          "durationSeconds": 1539,
-          "stillUrl": "https://archive.org/download/urusei-yatsura-1981/urusei-yatsura-1981.thumbs/Season%201/Urusei%20Yatsura%20(1981)%20-%201x46%20-%20Lunchtime%20Eat-Out'ers%20Gather%20Round!_001538.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 3,
-          "title": "Urusei Yatsura (1981)   1x03   The Coming of Rei the Handsome Shapechanger! & Die Dreamy Man!",
-          "overview": "Resolution: 960x720 Format: .mkv (with puncuation fixed AnimEigo subs) Filesize: 180MB~ (Specials are 300MB~) Total: 34.2 GB (Normally 65-68 GB) Download the files as .mkv (matroska) for subtitles and full quality HERE , The .mp4 (h.264) files have no subtitles and are slightly compressed which makes them inferior. (They're alright if you want a raw version of the show in good quality, or want to take quick screenshots without subtitles taking up the screen.)",
-          "runtimeMinutes": 26,
-          "streamUrl": "https://archive.org/download/urusei-yatsura-1981/Season%201/Urusei%20Yatsura%20(1981)%20-%201x03%20-%20The%20Coming%20of%20Rei%20the%20Handsome%20Shapechanger!%20%26%20Die%20Dreamy-Man!.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 148006395,
-          "durationSeconds": 1539,
-          "stillUrl": "https://archive.org/download/urusei-yatsura-1981/urusei-yatsura-1981.thumbs/Season%201/Urusei%20Yatsura%20(1981)%20-%201x46%20-%20Lunchtime%20Eat-Out'ers%20Gather%20Round!_001538.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 4,
-          "title": "Urusei Yatsura (1981)   1x04   Kintaro from the Autumn Sky! & Gonna Live Like a Man!",
-          "overview": "Resolution: 960x720 Format: .mkv (with puncuation fixed AnimEigo subs) Filesize: 180MB~ (Specials are 300MB~) Total: 34.2 GB (Normally 65-68 GB) Download the files as .mkv (matroska) for subtitles and full quality HERE , The .mp4 (h.264) files have no subtitles and are slightly compressed which makes them inferior. (They're alright if you want a raw version of the show in good quality, or want to take quick screenshots without subtitles taking up the screen.)",
-          "runtimeMinutes": 26,
-          "streamUrl": "https://archive.org/download/urusei-yatsura-1981/Season%201/Urusei%20Yatsura%20(1981)%20-%201x04%20-%20Kintaro%20from%20the%20Autumn%20Sky!%20%26%20Gonna%20Live%20Like%20a%20Man!.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 148706559,
-          "durationSeconds": 1539,
-          "stillUrl": "https://archive.org/download/urusei-yatsura-1981/urusei-yatsura-1981.thumbs/Season%201/Urusei%20Yatsura%20(1981)%20-%201x46%20-%20Lunchtime%20Eat-Out'ers%20Gather%20Round!_001538.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 5,
-          "title": "Urusei Yatsura (1981)   1x05   Sakura   Raving Beauty of Mystery & Virus in Distress",
-          "overview": "Resolution: 960x720 Format: .mkv (with puncuation fixed AnimEigo subs) Filesize: 180MB~ (Specials are 300MB~) Total: 34.2 GB (Normally 65-68 GB) Download the files as .mkv (matroska) for subtitles and full quality HERE , The .mp4 (h.264) files have no subtitles and are slightly compressed which makes them inferior. (They're alright if you want a raw version of the show in good quality, or want to take quick screenshots without subtitles taking up the screen.)",
-          "runtimeMinutes": 26,
-          "streamUrl": "https://archive.org/download/urusei-yatsura-1981/Season%201/Urusei%20Yatsura%20(1981)%20-%201x05%20-%20Sakura%20-%20Raving%20Beauty%20of%20Mystery%20%26%20Virus%20in%20Distress.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 148195989,
-          "durationSeconds": 1539,
-          "stillUrl": "https://archive.org/download/urusei-yatsura-1981/urusei-yatsura-1981.thumbs/Season%201/Urusei%20Yatsura%20(1981)%20-%201x46%20-%20Lunchtime%20Eat-Out'ers%20Gather%20Round!_001538.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 6,
-          "title": "Urusei Yatsura (1981)   1x06   Black Hole Love Triangle & It's a Lovesick Little Demon!",
-          "overview": "Resolution: 960x720 Format: .mkv (with puncuation fixed AnimEigo subs) Filesize: 180MB~ (Specials are 300MB~) Total: 34.2 GB (Normally 65-68 GB) Download the files as .mkv (matroska) for subtitles and full quality HERE , The .mp4 (h.264) files have no subtitles and are slightly compressed which makes them inferior. (They're alright if you want a raw version of the show in good quality, or want to take quick screenshots without subtitles taking up the screen.)",
-          "runtimeMinutes": 26,
-          "streamUrl": "https://archive.org/download/urusei-yatsura-1981/Season%201/Urusei%20Yatsura%20(1981)%20-%201x06%20-%20Black%20Hole%20Love%20Triangle%20%26%20It's%20a%20Lovesick%20Little%20Demon!.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 148122599,
-          "durationSeconds": 1539,
-          "stillUrl": "https://archive.org/download/urusei-yatsura-1981/urusei-yatsura-1981.thumbs/Season%201/Urusei%20Yatsura%20(1981)%20-%201x46%20-%20Lunchtime%20Eat-Out'ers%20Gather%20Round!_001538.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 7,
-          "title": "Urusei Yatsura (1981)   1x07   Electric Shocks Scare Me! & Voodoo Dolls of Vengeance",
-          "overview": "Resolution: 960x720 Format: .mkv (with puncuation fixed AnimEigo subs) Filesize: 180MB~ (Specials are 300MB~) Total: 34.2 GB (Normally 65-68 GB) Download the files as .mkv (matroska) for subtitles and full quality HERE , The .mp4 (h.264) files have no subtitles and are slightly compressed which makes them inferior. (They're alright if you want a raw version of the show in good quality, or want to take quick screenshots without subtitles taking up the screen.)",
-          "runtimeMinutes": 26,
-          "streamUrl": "https://archive.org/download/urusei-yatsura-1981/Season%201/Urusei%20Yatsura%20(1981)%20-%201x07%20-%20Electric%20Shocks%20Scare%20Me!%20%26%20Voodoo%20Dolls%20of%20Vengeance.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 148469827,
-          "durationSeconds": 1539,
-          "stillUrl": "https://archive.org/download/urusei-yatsura-1981/urusei-yatsura-1981.thumbs/Season%201/Urusei%20Yatsura%20(1981)%20-%201x46%20-%20Lunchtime%20Eat-Out'ers%20Gather%20Round!_001538.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 8,
-          "title": "Urusei Yatsura (1981)   1x08   Neptune is Beyond My Closet & That Crazy Age of the Dinosaurs",
-          "overview": "Resolution: 960x720 Format: .mkv (with puncuation fixed AnimEigo subs) Filesize: 180MB~ (Specials are 300MB~) Total: 34.2 GB (Normally 65-68 GB) Download the files as .mkv (matroska) for subtitles and full quality HERE , The .mp4 (h.264) files have no subtitles and are slightly compressed which makes them inferior. (They're alright if you want a raw version of the show in good quality, or want to take quick screenshots without subtitles taking up the screen.)",
-          "runtimeMinutes": 26,
-          "streamUrl": "https://archive.org/download/urusei-yatsura-1981/Season%201/Urusei%20Yatsura%20(1981)%20-%201x08%20-%20Neptune%20is%20Beyond%20My%20Closet%20%26%20That%20Crazy%20Age%20of%20the%20Dinosaurs.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 148070940,
-          "durationSeconds": 1539,
-          "stillUrl": "https://archive.org/download/urusei-yatsura-1981/urusei-yatsura-1981.thumbs/Season%201/Urusei%20Yatsura%20(1981)%20-%201x46%20-%20Lunchtime%20Eat-Out'ers%20Gather%20Round!_001538.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 9,
-          "title": "Urusei Yatsura (1981)   1x09   Princess Kurama, Sleeping Beauty & 1x18  Athletics in Women's Hell!",
-          "overview": "Resolution: 960x720 Format: .mkv (with puncuation fixed AnimEigo subs) Filesize: 180MB~ (Specials are 300MB~) Total: 34.2 GB (Normally 65-68 GB) Download the files as .mkv (matroska) for subtitles and full quality HERE , The .mp4 (h.264) files have no subtitles and are slightly compressed which makes them inferior. (They're alright if you want a raw version of the show in good quality, or want to take quick screenshots without subtitles taking up the screen.)",
-          "runtimeMinutes": 26,
-          "streamUrl": "https://archive.org/download/urusei-yatsura-1981/Season%201/Urusei%20Yatsura%20(1981)%20-%201x09%20-%20Princess%20Kurama%2C%20Sleeping%20Beauty%20%26%201x18%20-Athletics%20in%20Women's%20Hell!.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 148182226,
-          "durationSeconds": 1539,
-          "stillUrl": "https://archive.org/download/urusei-yatsura-1981/urusei-yatsura-1981.thumbs/Season%201/Urusei%20Yatsura%20(1981)%20-%201x46%20-%20Lunchtime%20Eat-Out'ers%20Gather%20Round!_001538.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 10,
-          "title": "Urusei Yatsura (1981)   1x10   Pitter Patter Christmas Eve",
-          "overview": "Resolution: 960x720 Format: .mkv (with puncuation fixed AnimEigo subs) Filesize: 180MB~ (Specials are 300MB~) Total: 34.2 GB (Normally 65-68 GB) Download the files as .mkv (matroska) for subtitles and full quality HERE , The .mp4 (h.264) files have no subtitles and are slightly compressed which makes them inferior. (They're alright if you want a raw version of the show in good quality, or want to take quick screenshots without subtitles taking up the screen.)",
-          "runtimeMinutes": 26,
-          "streamUrl": "https://archive.org/download/urusei-yatsura-1981/Season%201/Urusei%20Yatsura%20(1981)%20-%201x10%20-%20Pitter%20Patter%20Christmas%20Eve.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 148620774,
-          "durationSeconds": 1538,
-          "stillUrl": "https://archive.org/download/urusei-yatsura-1981/urusei-yatsura-1981.thumbs/Season%201/Urusei%20Yatsura%20(1981)%20-%201x46%20-%20Lunchtime%20Eat-Out'ers%20Gather%20Round!_001538.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 11,
-          "title": "Urusei Yatsura (1981)   1x11   Ataru Genji Goes to the Heian Capital",
-          "overview": "Resolution: 960x720 Format: .mkv (with puncuation fixed AnimEigo subs) Filesize: 180MB~ (Specials are 300MB~) Total: 34.2 GB (Normally 65-68 GB) Download the files as .mkv (matroska) for subtitles and full quality HERE , The .mp4 (h.264) files have no subtitles and are slightly compressed which makes them inferior. (They're alright if you want a raw version of the show in good quality, or want to take quick screenshots without subtitles taking up the screen.)",
-          "runtimeMinutes": 26,
-          "streamUrl": "https://archive.org/download/urusei-yatsura-1981/Season%201/Urusei%20Yatsura%20(1981)%20-%201x11%20-%20Ataru%20Genji%20Goes%20to%20the%20Heian%20Capital.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 148194423,
-          "durationSeconds": 1539,
-          "stillUrl": "https://archive.org/download/urusei-yatsura-1981/urusei-yatsura-1981.thumbs/Season%201/Urusei%20Yatsura%20(1981)%20-%201x46%20-%20Lunchtime%20Eat-Out'ers%20Gather%20Round!_001538.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 12,
-          "title": "Urusei Yatsura (1981)   1x12   Battle Royal of Love & Father You Were Strong",
-          "overview": "Resolution: 960x720 Format: .mkv (with puncuation fixed AnimEigo subs) Filesize: 180MB~ (Specials are 300MB~) Total: 34.2 GB (Normally 65-68 GB) Download the files as .mkv (matroska) for subtitles and full quality HERE , The .mp4 (h.264) files have no subtitles and are slightly compressed which makes them inferior. (They're alright if you want a raw version of the show in good quality, or want to take quick screenshots without subtitles taking up the screen.)",
-          "runtimeMinutes": 26,
-          "streamUrl": "https://archive.org/download/urusei-yatsura-1981/Season%201/Urusei%20Yatsura%20(1981)%20-%201x12%20-%20Battle%20Royal%20of%20Love%20%26%20Father%20You%20Were%20Strong.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 148394387,
-          "durationSeconds": 1539,
-          "stillUrl": "https://archive.org/download/urusei-yatsura-1981/urusei-yatsura-1981.thumbs/Season%201/Urusei%20Yatsura%20(1981)%20-%201x46%20-%20Lunchtime%20Eat-Out'ers%20Gather%20Round!_001538.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 13,
-          "title": "Urusei Yatsura (1981)   1x13   Hawaiian Swimsuit Thief & Full Course From Hell",
-          "overview": "Resolution: 960x720 Format: .mkv (with puncuation fixed AnimEigo subs) Filesize: 180MB~ (Specials are 300MB~) Total: 34.2 GB (Normally 65-68 GB) Download the files as .mkv (matroska) for subtitles and full quality HERE , The .mp4 (h.264) files have no subtitles and are slightly compressed which makes them inferior. (They're alright if you want a raw version of the show in good quality, or want to take quick screenshots without subtitles taking up the screen.)",
-          "runtimeMinutes": 26,
-          "streamUrl": "https://archive.org/download/urusei-yatsura-1981/Season%201/Urusei%20Yatsura%20(1981)%20-%201x13%20-%20Hawaiian%20Swimsuit%20Thief%20%26%20Full%20Course%20From%20Hell.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 148211538,
-          "durationSeconds": 1539,
-          "stillUrl": "https://archive.org/download/urusei-yatsura-1981/urusei-yatsura-1981.thumbs/Season%201/Urusei%20Yatsura%20(1981)%20-%201x46%20-%20Lunchtime%20Eat-Out'ers%20Gather%20Round!_001538.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 14,
-          "title": "Urusei Yatsura (1981)   1x14   Mendo Brings Trouble! & Constellation is Spinning",
-          "overview": "Resolution: 960x720 Format: .mkv (with puncuation fixed AnimEigo subs) Filesize: 180MB~ (Specials are 300MB~) Total: 34.2 GB (Normally 65-68 GB) Download the files as .mkv (matroska) for subtitles and full quality HERE , The .mp4 (h.264) files have no subtitles and are slightly compressed which makes them inferior. (They're alright if you want a raw version of the show in good quality, or want to take quick screenshots without subtitles taking up the screen.)",
-          "runtimeMinutes": 26,
-          "streamUrl": "https://archive.org/download/urusei-yatsura-1981/Season%201/Urusei%20Yatsura%20(1981)%20-%201x14%20-%20Mendo%20Brings%20Trouble!%20%26%20Constellation%20is%20Spinning.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 148329982,
-          "durationSeconds": 1539,
-          "stillUrl": "https://archive.org/download/urusei-yatsura-1981/urusei-yatsura-1981.thumbs/Season%201/Urusei%20Yatsura%20(1981)%20-%201x46%20-%20Lunchtime%20Eat-Out'ers%20Gather%20Round!_001538.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 15,
-          "title": "Urusei Yatsura (1981)   1x15   The Great Spring War & The Benten Gang\u2019s Return Match",
-          "overview": "Resolution: 960x720 Format: .mkv (with puncuation fixed AnimEigo subs) Filesize: 180MB~ (Specials are 300MB~) Total: 34.2 GB (Normally 65-68 GB) Download the files as .mkv (matroska) for subtitles and full quality HERE , The .mp4 (h.264) files have no subtitles and are slightly compressed which makes them inferior. (They're alright if you want a raw version of the show in good quality, or want to take quick screenshots without subtitles taking up the screen.)",
-          "runtimeMinutes": 26,
-          "streamUrl": "https://archive.org/download/urusei-yatsura-1981/Season%201/Urusei%20Yatsura%20(1981)%20-%201x15%20-%20The%20Great%20Spring%20War%20%26%20The%20Benten%20Gang%E2%80%99s%20Return%20Match.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 148401645,
-          "durationSeconds": 1539,
-          "stillUrl": "https://archive.org/download/urusei-yatsura-1981/urusei-yatsura-1981.thumbs/Season%201/Urusei%20Yatsura%20(1981)%20-%201x46%20-%20Lunchtime%20Eat-Out'ers%20Gather%20Round!_001538.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 16,
-          "title": "Urusei Yatsura (1981)   1x16   Ah Lone Teacher! Kuribayashi Sensei Appears & Terrible Inspection Day",
-          "overview": "Resolution: 960x720 Format: .mkv (with puncuation fixed AnimEigo subs) Filesize: 180MB~ (Specials are 300MB~) Total: 34.2 GB (Normally 65-68 GB) Download the files as .mkv (matroska) for subtitles and full quality HERE , The .mp4 (h.264) files have no subtitles and are slightly compressed which makes them inferior. (They're alright if you want a raw version of the show in good quality, or want to take quick screenshots without subtitles taking up the screen.)",
-          "runtimeMinutes": 26,
-          "streamUrl": "https://archive.org/download/urusei-yatsura-1981/Season%201/Urusei%20Yatsura%20(1981)%20-%201x16%20-%20Ah%20Lone%20Teacher!%20Kuribayashi-Sensei%20Appears%20%26%20Terrible%20Inspection%20Day.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 147969759,
-          "durationSeconds": 1539,
-          "stillUrl": "https://archive.org/download/urusei-yatsura-1981/urusei-yatsura-1981.thumbs/Season%201/Urusei%20Yatsura%20(1981)%20-%201x46%20-%20Lunchtime%20Eat-Out'ers%20Gather%20Round!_001538.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 17,
-          "title": "Urusei Yatsura (1981)   1x17   The Fourth Dimension Camera & Demonic Running",
-          "overview": "Resolution: 960x720 Format: .mkv (with puncuation fixed AnimEigo subs) Filesize: 180MB~ (Specials are 300MB~) Total: 34.2 GB (Normally 65-68 GB) Download the files as .mkv (matroska) for subtitles and full quality HERE , The .mp4 (h.264) files have no subtitles and are slightly compressed which makes them inferior. (They're alright if you want a raw version of the show in good quality, or want to take quick screenshots without subtitles taking up the screen.)",
-          "runtimeMinutes": 26,
-          "streamUrl": "https://archive.org/download/urusei-yatsura-1981/Season%201/Urusei%20Yatsura%20(1981)%20-%201x17%20-%20The%20Fourth%20Dimension%20Camera%20%26%20Demonic%20Running.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 148248381,
-          "durationSeconds": 1539,
-          "stillUrl": "https://archive.org/download/urusei-yatsura-1981/urusei-yatsura-1981.thumbs/Season%201/Urusei%20Yatsura%20(1981)%20-%201x46%20-%20Lunchtime%20Eat-Out'ers%20Gather%20Round!_001538.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 18,
-          "title": "Urusei Yatsura (1981)   1x18   The Tearful Diary of Tomorrow & Whose Kid Is This",
-          "overview": "Resolution: 960x720 Format: .mkv (with puncuation fixed AnimEigo subs) Filesize: 180MB~ (Specials are 300MB~) Total: 34.2 GB (Normally 65-68 GB) Download the files as .mkv (matroska) for subtitles and full quality HERE , The .mp4 (h.264) files have no subtitles and are slightly compressed which makes them inferior. (They're alright if you want a raw version of the show in good quality, or want to take quick screenshots without subtitles taking up the screen.)",
-          "runtimeMinutes": 26,
-          "streamUrl": "https://archive.org/download/urusei-yatsura-1981/Season%201/Urusei%20Yatsura%20(1981)%20-%201x18%20-%20The%20Tearful%20Diary%20of%20Tomorrow%20%26%20Whose%20Kid%20Is%20This.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 148659233,
-          "durationSeconds": 1539,
-          "stillUrl": "https://archive.org/download/urusei-yatsura-1981/urusei-yatsura-1981.thumbs/Season%201/Urusei%20Yatsura%20(1981)%20-%201x46%20-%20Lunchtime%20Eat-Out'ers%20Gather%20Round!_001538.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 19,
-          "title": "Urusei Yatsura (1981)   1x19   Girls' Day! Introducing Ran chan & Ran chan's Invitation",
-          "overview": "Resolution: 960x720 Format: .mkv (with puncuation fixed AnimEigo subs) Filesize: 180MB~ (Specials are 300MB~) Total: 34.2 GB (Normally 65-68 GB) Download the files as .mkv (matroska) for subtitles and full quality HERE , The .mp4 (h.264) files have no subtitles and are slightly compressed which makes them inferior. (They're alright if you want a raw version of the show in good quality, or want to take quick screenshots without subtitles taking up the screen.)",
-          "runtimeMinutes": 26,
-          "streamUrl": "https://archive.org/download/urusei-yatsura-1981/Season%201/Urusei%20Yatsura%20(1981)%20-%201x19%20-%20Girls'%20Day!%20Introducing%20Ran-chan%20%26%20Ran-chan's%20Invitation.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 148413340,
-          "durationSeconds": 1538,
-          "stillUrl": "https://archive.org/download/urusei-yatsura-1981/urusei-yatsura-1981.thumbs/Season%201/Urusei%20Yatsura%20(1981)%20-%201x46%20-%20Lunchtime%20Eat-Out'ers%20Gather%20Round!_001538.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 20,
-          "title": "Urusei Yatsura (1981)   1x20   Sleepy Serene Springtime Classroom & Peach Blossom Song Contest",
-          "overview": "Resolution: 960x720 Format: .mkv (with puncuation fixed AnimEigo subs) Filesize: 180MB~ (Specials are 300MB~) Total: 34.2 GB (Normally 65-68 GB) Download the files as .mkv (matroska) for subtitles and full quality HERE , The .mp4 (h.264) files have no subtitles and are slightly compressed which makes them inferior. (They're alright if you want a raw version of the show in good quality, or want to take quick screenshots without subtitles taking up the screen.)",
-          "runtimeMinutes": 26,
-          "streamUrl": "https://archive.org/download/urusei-yatsura-1981/Season%201/Urusei%20Yatsura%20(1981)%20-%201x20%20-%20Sleepy%20Serene%20Springtime%20Classroom%20%26%20Peach%20Blossom%20Song%20Contest.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 148337296,
-          "durationSeconds": 1538,
-          "stillUrl": "https://archive.org/download/urusei-yatsura-1981/urusei-yatsura-1981.thumbs/Season%201/Urusei%20Yatsura%20(1981)%20-%201x46%20-%20Lunchtime%20Eat-Out'ers%20Gather%20Round!_001538.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 21,
-          "title": "Urusei Yatsura (1981)   1x21   Duel! Ataru vs Ataru & Wake up to a Nightmare",
-          "overview": "Resolution: 960x720 Format: .mkv (with puncuation fixed AnimEigo subs) Filesize: 180MB~ (Specials are 300MB~) Total: 34.2 GB (Normally 65-68 GB) Download the files as .mkv (matroska) for subtitles and full quality HERE , The .mp4 (h.264) files have no subtitles and are slightly compressed which makes them inferior. (They're alright if you want a raw version of the show in good quality, or want to take quick screenshots without subtitles taking up the screen.)",
-          "runtimeMinutes": 26,
-          "streamUrl": "https://archive.org/download/urusei-yatsura-1981/Season%201/Urusei%20Yatsura%20(1981)%20-%201x21%20-%20Duel!%20Ataru%20vs%20Ataru%20%26%20Wake%20up%20to%20a%20Nightmare.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 147532347,
-          "durationSeconds": 1534,
-          "stillUrl": "https://archive.org/download/urusei-yatsura-1981/urusei-yatsura-1981.thumbs/Season%201/Urusei%20Yatsura%20(1981)%20-%201x46%20-%20Lunchtime%20Eat-Out'ers%20Gather%20Round!_001538.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 22,
-          "title": "Urusei Yatsura (1981)   1x22   The Great Space Matchmaking Operation   Grooms for Lum",
-          "overview": "Resolution: 960x720 Format: .mkv (with puncuation fixed AnimEigo subs) Filesize: 180MB~ (Specials are 300MB~) Total: 34.2 GB (Normally 65-68 GB) Download the files as .mkv (matroska) for subtitles and full quality HERE , The .mp4 (h.264) files have no subtitles and are slightly compressed which makes them inferior. (They're alright if you want a raw version of the show in good quality, or want to take quick screenshots without subtitles taking up the screen.)",
-          "runtimeMinutes": 26,
-          "streamUrl": "https://archive.org/download/urusei-yatsura-1981/Season%201/Urusei%20Yatsura%20(1981)%20-%201x22%20-%20The%20Great%20Space%20Matchmaking%20Operation%20-%20Grooms%20for%20Lum.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 148557735,
-          "durationSeconds": 1539,
-          "stillUrl": "https://archive.org/download/urusei-yatsura-1981/urusei-yatsura-1981.thumbs/Season%201/Urusei%20Yatsura%20(1981)%20-%201x46%20-%20Lunchtime%20Eat-Out'ers%20Gather%20Round!_001538.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 23,
-          "title": "Urusei Yatsura (1981)   1x23   The Spring Blossom Picnic",
-          "overview": "Resolution: 960x720 Format: .mkv (with puncuation fixed AnimEigo subs) Filesize: 180MB~ (Specials are 300MB~) Total: 34.2 GB (Normally 65-68 GB) Download the files as .mkv (matroska) for subtitles and full quality HERE , The .mp4 (h.264) files have no subtitles and are slightly compressed which makes them inferior. (They're alright if you want a raw version of the show in good quality, or want to take quick screenshots without subtitles taking up the screen.)",
-          "runtimeMinutes": 26,
-          "streamUrl": "https://archive.org/download/urusei-yatsura-1981/Season%201/Urusei%20Yatsura%20(1981)%20-%201x23%20-%20The%20Spring%20Blossom%20Picnic.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 148517009,
-          "durationSeconds": 1540,
-          "stillUrl": "https://archive.org/download/urusei-yatsura-1981/urusei-yatsura-1981.thumbs/Season%201/Urusei%20Yatsura%20(1981)%20-%201x46%20-%20Lunchtime%20Eat-Out'ers%20Gather%20Round!_001538.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 24,
-          "title": "Urusei Yatsura (1981)   1x24   Beware of Earmuffs!",
-          "overview": "Resolution: 960x720 Format: .mkv (with puncuation fixed AnimEigo subs) Filesize: 180MB~ (Specials are 300MB~) Total: 34.2 GB (Normally 65-68 GB) Download the files as .mkv (matroska) for subtitles and full quality HERE , The .mp4 (h.264) files have no subtitles and are slightly compressed which makes them inferior. (They're alright if you want a raw version of the show in good quality, or want to take quick screenshots without subtitles taking up the screen.)",
-          "runtimeMinutes": 26,
-          "streamUrl": "https://archive.org/download/urusei-yatsura-1981/Season%201/Urusei%20Yatsura%20(1981)%20-%201x24%20-%20Beware%20of%20Earmuffs!.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 148665668,
-          "durationSeconds": 1539,
-          "stillUrl": "https://archive.org/download/urusei-yatsura-1981/urusei-yatsura-1981.thumbs/Season%201/Urusei%20Yatsura%20(1981)%20-%201x46%20-%20Lunchtime%20Eat-Out'ers%20Gather%20Round!_001538.jpg",
-          "subtitles": []
-        }
-      ]
-    },
-    {
-      "externalRef": "ia-series:drslump",
-      "sourceSite": "Internet Archive TV",
-      "title": "Dr. Slump (1981-86)",
-      "overview": "Dr. Slump ( Japanese : Dr.\u30B9\u30E9\u30F3\u30D7 , Hepburn : Dokut\u0101 Suranpu ) is a Japanese manga series written and illustrated by Akira Toriyama . It was serialized in Shueisha 's sh\u014Dnen manga magazine Weekly Sh\u014Dnen Jump from February 1980 to September 1984, with the chapters collected in 18 tank\u014Dbon volumes. The series follows the humorous adventures of the little girl robot Arale Norimaki , her creator Senbei Norimaki , and the other residents of the bizarre Penguin Village. The manga was adapted into an anime television series by Toei Animation that ran on Fuji TV from 1981 to 1986 for 243 episodes. A rema",
-      "firstAirYear": 1981,
-      "language": "ja",
-      "posterUrl": "https://static.tvmaze.com/uploads/images/original_untouched/316/790436.jpg",
-      "backdropUrl": "https://archive.org/download/drslump/drslump.thumbs/146%20-%20Suppaman%20on%20Fire_001471.jpg",
-      "rating": 7.7,
-      "genres": [
-        "Sci-Fi",
-        "Animation",
-        "Drama"
-      ],
-      "episodes": [
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 1,
-          "title": "023   Arale's Date and Bye Bye Super Power",
-          "overview": "Dr. Slump ( Japanese : Dr.\u30B9\u30E9\u30F3\u30D7 , Hepburn : Dokut\u0101 Suranpu ) is a Japanese manga series written and illustrated by Akira Toriyama . It was serialized in Shueisha 's sh\u014Dnen manga magazine Weekly Sh\u014Dnen Jump from February 1980 to September 1984, with the chapters collected in 18 tank\u014Dbon volumes. The series follows the humorous adventures of the little girl robot Arale Norimaki , her creator Senbei Norimaki , and the other residents of the bizarre Penguin Village. The manga was adapted into an anime television series by Toei Animation that ran on Fuji TV from 1981 to 1986 for 243 episodes. A rema",
-          "runtimeMinutes": 25,
-          "streamUrl": "https://dn710104.ca.archive.org/0/items/drslump/023%20-%20Arale's%20Date%20and%20Bye-Bye%20Super%20Power.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 143878536,
-          "durationSeconds": 1478,
-          "stillUrl": "https://archive.org/download/drslump/drslump.thumbs/146%20-%20Suppaman%20on%20Fire_001471.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 2,
-          "title": "024   Arale's Transformation",
-          "overview": "Dr. Slump ( Japanese : Dr.\u30B9\u30E9\u30F3\u30D7 , Hepburn : Dokut\u0101 Suranpu ) is a Japanese manga series written and illustrated by Akira Toriyama . It was serialized in Shueisha 's sh\u014Dnen manga magazine Weekly Sh\u014Dnen Jump from February 1980 to September 1984, with the chapters collected in 18 tank\u014Dbon volumes. The series follows the humorous adventures of the little girl robot Arale Norimaki , her creator Senbei Norimaki , and the other residents of the bizarre Penguin Village. The manga was adapted into an anime television series by Toei Animation that ran on Fuji TV from 1981 to 1986 for 243 episodes. A rema",
-          "runtimeMinutes": 25,
-          "streamUrl": "https://archive.org/download/drslump/024%20-%20Arale's%20Transformation.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 143955680,
-          "durationSeconds": 1479,
-          "stillUrl": "https://archive.org/download/drslump/drslump.thumbs/146%20-%20Suppaman%20on%20Fire_001471.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 3,
-          "title": "025   A Boy from the City",
-          "overview": "Dr. Slump ( Japanese : Dr.\u30B9\u30E9\u30F3\u30D7 , Hepburn : Dokut\u0101 Suranpu ) is a Japanese manga series written and illustrated by Akira Toriyama . It was serialized in Shueisha 's sh\u014Dnen manga magazine Weekly Sh\u014Dnen Jump from February 1980 to September 1984, with the chapters collected in 18 tank\u014Dbon volumes. The series follows the humorous adventures of the little girl robot Arale Norimaki , her creator Senbei Norimaki , and the other residents of the bizarre Penguin Village. The manga was adapted into an anime television series by Toei Animation that ran on Fuji TV from 1981 to 1986 for 243 episodes. A rema",
-          "runtimeMinutes": 25,
-          "streamUrl": "https://archive.org/download/drslump/025%20-%20A%20Boy%20from%20the%20City.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 140215778,
-          "durationSeconds": 1479,
-          "stillUrl": "https://archive.org/download/drslump/drslump.thumbs/146%20-%20Suppaman%20on%20Fire_001471.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 4,
-          "title": "026   Arale's Big Strategy 1",
-          "overview": "Dr. Slump ( Japanese : Dr.\u30B9\u30E9\u30F3\u30D7 , Hepburn : Dokut\u0101 Suranpu ) is a Japanese manga series written and illustrated by Akira Toriyama . It was serialized in Shueisha 's sh\u014Dnen manga magazine Weekly Sh\u014Dnen Jump from February 1980 to September 1984, with the chapters collected in 18 tank\u014Dbon volumes. The series follows the humorous adventures of the little girl robot Arale Norimaki , her creator Senbei Norimaki , and the other residents of the bizarre Penguin Village. The manga was adapted into an anime television series by Toei Animation that ran on Fuji TV from 1981 to 1986 for 243 episodes. A rema",
-          "runtimeMinutes": 9,
-          "streamUrl": "https://archive.org/download/drslump/026%20-%20Arale's%20Big%20Strategy%201.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 34684037,
-          "durationSeconds": 525,
-          "stillUrl": "https://archive.org/download/drslump/drslump.thumbs/146%20-%20Suppaman%20on%20Fire_001471.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 5,
-          "title": "026   Arale's Big Strategy 2",
-          "overview": "Dr. Slump ( Japanese : Dr.\u30B9\u30E9\u30F3\u30D7 , Hepburn : Dokut\u0101 Suranpu ) is a Japanese manga series written and illustrated by Akira Toriyama . It was serialized in Shueisha 's sh\u014Dnen manga magazine Weekly Sh\u014Dnen Jump from February 1980 to September 1984, with the chapters collected in 18 tank\u014Dbon volumes. The series follows the humorous adventures of the little girl robot Arale Norimaki , her creator Senbei Norimaki , and the other residents of the bizarre Penguin Village. The manga was adapted into an anime television series by Toei Animation that ran on Fuji TV from 1981 to 1986 for 243 episodes. A rema",
-          "runtimeMinutes": 9,
-          "streamUrl": "https://archive.org/download/drslump/026%20-%20Arale's%20Big%20Strategy%202.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 36097160,
-          "durationSeconds": 551,
-          "stillUrl": "https://archive.org/download/drslump/drslump.thumbs/146%20-%20Suppaman%20on%20Fire_001471.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 6,
-          "title": "026   Arale's Big Strategy 3",
-          "overview": "Dr. Slump ( Japanese : Dr.\u30B9\u30E9\u30F3\u30D7 , Hepburn : Dokut\u0101 Suranpu ) is a Japanese manga series written and illustrated by Akira Toriyama . It was serialized in Shueisha 's sh\u014Dnen manga magazine Weekly Sh\u014Dnen Jump from February 1980 to September 1984, with the chapters collected in 18 tank\u014Dbon volumes. The series follows the humorous adventures of the little girl robot Arale Norimaki , her creator Senbei Norimaki , and the other residents of the bizarre Penguin Village. The manga was adapted into an anime television series by Toei Animation that ran on Fuji TV from 1981 to 1986 for 243 episodes. A rema",
-          "runtimeMinutes": 6,
-          "streamUrl": "https://archive.org/download/drslump/026%20-%20Arale's%20Big%20Strategy%203.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 28407890,
-          "durationSeconds": 364,
-          "stillUrl": "https://archive.org/download/drslump/drslump.thumbs/146%20-%20Suppaman%20on%20Fire_001471.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 7,
-          "title": "027   A New Friend",
-          "overview": "Dr. Slump ( Japanese : Dr.\u30B9\u30E9\u30F3\u30D7 , Hepburn : Dokut\u0101 Suranpu ) is a Japanese manga series written and illustrated by Akira Toriyama . It was serialized in Shueisha 's sh\u014Dnen manga magazine Weekly Sh\u014Dnen Jump from February 1980 to September 1984, with the chapters collected in 18 tank\u014Dbon volumes. The series follows the humorous adventures of the little girl robot Arale Norimaki , her creator Senbei Norimaki , and the other residents of the bizarre Penguin Village. The manga was adapted into an anime television series by Toei Animation that ran on Fuji TV from 1981 to 1986 for 243 episodes. A rema",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/drslump/027%20-%20A%20New%20Friend.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 136420427,
-          "durationSeconds": 1398,
-          "stillUrl": "https://archive.org/download/drslump/drslump.thumbs/146%20-%20Suppaman%20on%20Fire_001471.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 8,
-          "title": "031   The Vitality of Youth",
-          "overview": "Dr. Slump ( Japanese : Dr.\u30B9\u30E9\u30F3\u30D7 , Hepburn : Dokut\u0101 Suranpu ) is a Japanese manga series written and illustrated by Akira Toriyama . It was serialized in Shueisha 's sh\u014Dnen manga magazine Weekly Sh\u014Dnen Jump from February 1980 to September 1984, with the chapters collected in 18 tank\u014Dbon volumes. The series follows the humorous adventures of the little girl robot Arale Norimaki , her creator Senbei Norimaki , and the other residents of the bizarre Penguin Village. The manga was adapted into an anime television series by Toei Animation that ran on Fuji TV from 1981 to 1986 for 243 episodes. A rema",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/drslump/031%20-%20The%20Vitality%20of%20Youth.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 405975169,
-          "durationSeconds": 1384,
-          "stillUrl": "https://archive.org/download/drslump/drslump.thumbs/146%20-%20Suppaman%20on%20Fire_001471.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 9,
-          "title": "032   The Vitality of Youth Pt. 2",
-          "overview": "Dr. Slump ( Japanese : Dr.\u30B9\u30E9\u30F3\u30D7 , Hepburn : Dokut\u0101 Suranpu ) is a Japanese manga series written and illustrated by Akira Toriyama . It was serialized in Shueisha 's sh\u014Dnen manga magazine Weekly Sh\u014Dnen Jump from February 1980 to September 1984, with the chapters collected in 18 tank\u014Dbon volumes. The series follows the humorous adventures of the little girl robot Arale Norimaki , her creator Senbei Norimaki , and the other residents of the bizarre Penguin Village. The manga was adapted into an anime television series by Toei Animation that ran on Fuji TV from 1981 to 1986 for 243 episodes. A rema",
-          "runtimeMinutes": 20,
-          "streamUrl": "https://archive.org/download/drslump/032%20-%20The%20Vitality%20of%20Youth%20Pt.%202.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 367386737,
-          "durationSeconds": 1228,
-          "stillUrl": "https://archive.org/download/drslump/drslump.thumbs/146%20-%20Suppaman%20on%20Fire_001471.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 10,
-          "title": "044   Arale Goes to the Big City",
-          "overview": "Dr. Slump ( Japanese : Dr.\u30B9\u30E9\u30F3\u30D7 , Hepburn : Dokut\u0101 Suranpu ) is a Japanese manga series written and illustrated by Akira Toriyama . It was serialized in Shueisha 's sh\u014Dnen manga magazine Weekly Sh\u014Dnen Jump from February 1980 to September 1984, with the chapters collected in 18 tank\u014Dbon volumes. The series follows the humorous adventures of the little girl robot Arale Norimaki , her creator Senbei Norimaki , and the other residents of the bizarre Penguin Village. The manga was adapted into an anime television series by Toei Animation that ran on Fuji TV from 1981 to 1986 for 243 episodes. A rema",
-          "runtimeMinutes": 25,
-          "streamUrl": "https://archive.org/download/drslump/044%20-%20Arale%20Goes%20to%20the%20Big%20City.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 144274321,
-          "durationSeconds": 1477,
-          "stillUrl": "https://archive.org/download/drslump/drslump.thumbs/146%20-%20Suppaman%20on%20Fire_001471.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 11,
-          "title": "046   From Penguin Village with Love",
-          "overview": "Dr. Slump ( Japanese : Dr.\u30B9\u30E9\u30F3\u30D7 , Hepburn : Dokut\u0101 Suranpu ) is a Japanese manga series written and illustrated by Akira Toriyama . It was serialized in Shueisha 's sh\u014Dnen manga magazine Weekly Sh\u014Dnen Jump from February 1980 to September 1984, with the chapters collected in 18 tank\u014Dbon volumes. The series follows the humorous adventures of the little girl robot Arale Norimaki , her creator Senbei Norimaki , and the other residents of the bizarre Penguin Village. The manga was adapted into an anime television series by Toei Animation that ran on Fuji TV from 1981 to 1986 for 243 episodes. A rema",
-          "runtimeMinutes": 25,
-          "streamUrl": "https://archive.org/download/drslump/046%20-%20From%20Penguin%20Village%20with%20Love.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 144777616,
-          "durationSeconds": 1477,
-          "stillUrl": "https://archive.org/download/drslump/drslump.thumbs/146%20-%20Suppaman%20on%20Fire_001471.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 12,
-          "title": "048   Chibiru's Work",
-          "overview": "Dr. Slump ( Japanese : Dr.\u30B9\u30E9\u30F3\u30D7 , Hepburn : Dokut\u0101 Suranpu ) is a Japanese manga series written and illustrated by Akira Toriyama . It was serialized in Shueisha 's sh\u014Dnen manga magazine Weekly Sh\u014Dnen Jump from February 1980 to September 1984, with the chapters collected in 18 tank\u014Dbon volumes. The series follows the humorous adventures of the little girl robot Arale Norimaki , her creator Senbei Norimaki , and the other residents of the bizarre Penguin Village. The manga was adapted into an anime television series by Toei Animation that ran on Fuji TV from 1981 to 1986 for 243 episodes. A rema",
-          "runtimeMinutes": 25,
-          "streamUrl": "https://archive.org/download/drslump/048%20-%20Chibiru's%20Work.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 142608503,
-          "durationSeconds": 1474,
-          "stillUrl": "https://archive.org/download/drslump/drslump.thumbs/146%20-%20Suppaman%20on%20Fire_001471.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 13,
-          "title": "049   Akiko The Robot",
-          "overview": "Dr. Slump ( Japanese : Dr.\u30B9\u30E9\u30F3\u30D7 , Hepburn : Dokut\u0101 Suranpu ) is a Japanese manga series written and illustrated by Akira Toriyama . It was serialized in Shueisha 's sh\u014Dnen manga magazine Weekly Sh\u014Dnen Jump from February 1980 to September 1984, with the chapters collected in 18 tank\u014Dbon volumes. The series follows the humorous adventures of the little girl robot Arale Norimaki , her creator Senbei Norimaki , and the other residents of the bizarre Penguin Village. The manga was adapted into an anime television series by Toei Animation that ran on Fuji TV from 1981 to 1986 for 243 episodes. A rema",
-          "runtimeMinutes": 25,
-          "streamUrl": "https://archive.org/download/drslump/049%20-%20Akiko%20The%20Robot.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 139525341,
-          "durationSeconds": 1475,
-          "stillUrl": "https://archive.org/download/drslump/drslump.thumbs/146%20-%20Suppaman%20on%20Fire_001471.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 14,
-          "title": "050 It's A Date",
-          "overview": "Dr. Slump ( Japanese : Dr.\u30B9\u30E9\u30F3\u30D7 , Hepburn : Dokut\u0101 Suranpu ) is a Japanese manga series written and illustrated by Akira Toriyama . It was serialized in Shueisha 's sh\u014Dnen manga magazine Weekly Sh\u014Dnen Jump from February 1980 to September 1984, with the chapters collected in 18 tank\u014Dbon volumes. The series follows the humorous adventures of the little girl robot Arale Norimaki , her creator Senbei Norimaki , and the other residents of the bizarre Penguin Village. The manga was adapted into an anime television series by Toei Animation that ran on Fuji TV from 1981 to 1986 for 243 episodes. A rema",
-          "runtimeMinutes": 25,
-          "streamUrl": "https://archive.org/download/drslump/050%20It's%20A%20Date.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 144152787,
-          "durationSeconds": 1475,
-          "stillUrl": "https://archive.org/download/drslump/drslump.thumbs/146%20-%20Suppaman%20on%20Fire_001471.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 15,
-          "title": "054   The Children's Festival",
-          "overview": "Dr. Slump ( Japanese : Dr.\u30B9\u30E9\u30F3\u30D7 , Hepburn : Dokut\u0101 Suranpu ) is a Japanese manga series written and illustrated by Akira Toriyama . It was serialized in Shueisha 's sh\u014Dnen manga magazine Weekly Sh\u014Dnen Jump from February 1980 to September 1984, with the chapters collected in 18 tank\u014Dbon volumes. The series follows the humorous adventures of the little girl robot Arale Norimaki , her creator Senbei Norimaki , and the other residents of the bizarre Penguin Village. The manga was adapted into an anime television series by Toei Animation that ran on Fuji TV from 1981 to 1986 for 243 episodes. A rema",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/drslump/054%20-%20The%20Children's%20Festival.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 136599731,
-          "durationSeconds": 1401,
-          "stillUrl": "https://archive.org/download/drslump/drslump.thumbs/146%20-%20Suppaman%20on%20Fire_001471.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 16,
-          "title": "055   The Super Driver",
-          "overview": "Dr. Slump ( Japanese : Dr.\u30B9\u30E9\u30F3\u30D7 , Hepburn : Dokut\u0101 Suranpu ) is a Japanese manga series written and illustrated by Akira Toriyama . It was serialized in Shueisha 's sh\u014Dnen manga magazine Weekly Sh\u014Dnen Jump from February 1980 to September 1984, with the chapters collected in 18 tank\u014Dbon volumes. The series follows the humorous adventures of the little girl robot Arale Norimaki , her creator Senbei Norimaki , and the other residents of the bizarre Penguin Village. The manga was adapted into an anime television series by Toei Animation that ran on Fuji TV from 1981 to 1986 for 243 episodes. A rema",
-          "runtimeMinutes": 25,
-          "streamUrl": "https://archive.org/download/drslump/055%20-%20The%20Super%20Driver.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 140428355,
-          "durationSeconds": 1478,
-          "stillUrl": "https://archive.org/download/drslump/drslump.thumbs/146%20-%20Suppaman%20on%20Fire_001471.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 17,
-          "title": "056   I'm Tough",
-          "overview": "Dr. Slump ( Japanese : Dr.\u30B9\u30E9\u30F3\u30D7 , Hepburn : Dokut\u0101 Suranpu ) is a Japanese manga series written and illustrated by Akira Toriyama . It was serialized in Shueisha 's sh\u014Dnen manga magazine Weekly Sh\u014Dnen Jump from February 1980 to September 1984, with the chapters collected in 18 tank\u014Dbon volumes. The series follows the humorous adventures of the little girl robot Arale Norimaki , her creator Senbei Norimaki , and the other residents of the bizarre Penguin Village. The manga was adapted into an anime television series by Toei Animation that ran on Fuji TV from 1981 to 1986 for 243 episodes. A rema",
-          "runtimeMinutes": 25,
-          "streamUrl": "https://archive.org/download/drslump/056%20-%20I'm%20Tough.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 139965248,
-          "durationSeconds": 1478,
-          "stillUrl": "https://archive.org/download/drslump/drslump.thumbs/146%20-%20Suppaman%20on%20Fire_001471.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 18,
-          "title": "057   Dream House",
-          "overview": "Dr. Slump ( Japanese : Dr.\u30B9\u30E9\u30F3\u30D7 , Hepburn : Dokut\u0101 Suranpu ) is a Japanese manga series written and illustrated by Akira Toriyama . It was serialized in Shueisha 's sh\u014Dnen manga magazine Weekly Sh\u014Dnen Jump from February 1980 to September 1984, with the chapters collected in 18 tank\u014Dbon volumes. The series follows the humorous adventures of the little girl robot Arale Norimaki , her creator Senbei Norimaki , and the other residents of the bizarre Penguin Village. The manga was adapted into an anime television series by Toei Animation that ran on Fuji TV from 1981 to 1986 for 243 episodes. A rema",
-          "runtimeMinutes": 25,
-          "streamUrl": "https://archive.org/download/drslump/057%20-%20Dream%20House.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 140030545,
-          "durationSeconds": 1477,
-          "stillUrl": "https://archive.org/download/drslump/drslump.thumbs/146%20-%20Suppaman%20on%20Fire_001471.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 19,
-          "title": "058   The Hoyoyo Gang Part 2",
-          "overview": "Dr. Slump ( Japanese : Dr.\u30B9\u30E9\u30F3\u30D7 , Hepburn : Dokut\u0101 Suranpu ) is a Japanese manga series written and illustrated by Akira Toriyama . It was serialized in Shueisha 's sh\u014Dnen manga magazine Weekly Sh\u014Dnen Jump from February 1980 to September 1984, with the chapters collected in 18 tank\u014Dbon volumes. The series follows the humorous adventures of the little girl robot Arale Norimaki , her creator Senbei Norimaki , and the other residents of the bizarre Penguin Village. The manga was adapted into an anime television series by Toei Animation that ran on Fuji TV from 1981 to 1986 for 243 episodes. A rema",
-          "runtimeMinutes": 25,
-          "streamUrl": "https://archive.org/download/drslump/058%20-%20The%20Hoyoyo%20Gang%20Part%202.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 140043485,
-          "durationSeconds": 1478,
-          "stillUrl": "https://archive.org/download/drslump/drslump.thumbs/146%20-%20Suppaman%20on%20Fire_001471.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 20,
-          "title": "059   The Time Stop",
-          "overview": "Dr. Slump ( Japanese : Dr.\u30B9\u30E9\u30F3\u30D7 , Hepburn : Dokut\u0101 Suranpu ) is a Japanese manga series written and illustrated by Akira Toriyama . It was serialized in Shueisha 's sh\u014Dnen manga magazine Weekly Sh\u014Dnen Jump from February 1980 to September 1984, with the chapters collected in 18 tank\u014Dbon volumes. The series follows the humorous adventures of the little girl robot Arale Norimaki , her creator Senbei Norimaki , and the other residents of the bizarre Penguin Village. The manga was adapted into an anime television series by Toei Animation that ran on Fuji TV from 1981 to 1986 for 243 episodes. A rema",
-          "runtimeMinutes": 25,
-          "streamUrl": "https://archive.org/download/drslump/059%20-%20The%20Time%20Stop.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 140220411,
-          "durationSeconds": 1480,
-          "stillUrl": "https://archive.org/download/drslump/drslump.thumbs/146%20-%20Suppaman%20on%20Fire_001471.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 21,
-          "title": "060   Suppaman In Danger",
-          "overview": "Dr. Slump ( Japanese : Dr.\u30B9\u30E9\u30F3\u30D7 , Hepburn : Dokut\u0101 Suranpu ) is a Japanese manga series written and illustrated by Akira Toriyama . It was serialized in Shueisha 's sh\u014Dnen manga magazine Weekly Sh\u014Dnen Jump from February 1980 to September 1984, with the chapters collected in 18 tank\u014Dbon volumes. The series follows the humorous adventures of the little girl robot Arale Norimaki , her creator Senbei Norimaki , and the other residents of the bizarre Penguin Village. The manga was adapted into an anime television series by Toei Animation that ran on Fuji TV from 1981 to 1986 for 243 episodes. A rema",
-          "runtimeMinutes": 25,
-          "streamUrl": "https://archive.org/download/drslump/060%20-%20Suppaman%20In%20Danger.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 140325189,
-          "durationSeconds": 1479,
-          "stillUrl": "https://archive.org/download/drslump/drslump.thumbs/146%20-%20Suppaman%20on%20Fire_001471.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 22,
-          "title": "062   The Monster Prince",
-          "overview": "Dr. Slump ( Japanese : Dr.\u30B9\u30E9\u30F3\u30D7 , Hepburn : Dokut\u0101 Suranpu ) is a Japanese manga series written and illustrated by Akira Toriyama . It was serialized in Shueisha 's sh\u014Dnen manga magazine Weekly Sh\u014Dnen Jump from February 1980 to September 1984, with the chapters collected in 18 tank\u014Dbon volumes. The series follows the humorous adventures of the little girl robot Arale Norimaki , her creator Senbei Norimaki , and the other residents of the bizarre Penguin Village. The manga was adapted into an anime television series by Toei Animation that ran on Fuji TV from 1981 to 1986 for 243 episodes. A rema",
-          "runtimeMinutes": 25,
-          "streamUrl": "https://archive.org/download/drslump/062%20-%20The%20Monster%20Prince.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 142159268,
-          "durationSeconds": 1471,
-          "stillUrl": "https://archive.org/download/drslump/drslump.thumbs/146%20-%20Suppaman%20on%20Fire_001471.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 23,
-          "title": "063   The New Tanabata Story",
-          "overview": "Dr. Slump ( Japanese : Dr.\u30B9\u30E9\u30F3\u30D7 , Hepburn : Dokut\u0101 Suranpu ) is a Japanese manga series written and illustrated by Akira Toriyama . It was serialized in Shueisha 's sh\u014Dnen manga magazine Weekly Sh\u014Dnen Jump from February 1980 to September 1984, with the chapters collected in 18 tank\u014Dbon volumes. The series follows the humorous adventures of the little girl robot Arale Norimaki , her creator Senbei Norimaki , and the other residents of the bizarre Penguin Village. The manga was adapted into an anime television series by Toei Animation that ran on Fuji TV from 1981 to 1986 for 243 episodes. A rema",
-          "runtimeMinutes": 25,
-          "streamUrl": "https://archive.org/download/drslump/063%20-%20The%20New%20Tanabata%20Story.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 140034704,
-          "durationSeconds": 1476,
-          "stillUrl": "https://archive.org/download/drslump/drslump.thumbs/146%20-%20Suppaman%20on%20Fire_001471.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 24,
-          "title": "064   Babble Babble Senbei",
-          "overview": "Dr. Slump ( Japanese : Dr.\u30B9\u30E9\u30F3\u30D7 , Hepburn : Dokut\u0101 Suranpu ) is a Japanese manga series written and illustrated by Akira Toriyama . It was serialized in Shueisha 's sh\u014Dnen manga magazine Weekly Sh\u014Dnen Jump from February 1980 to September 1984, with the chapters collected in 18 tank\u014Dbon volumes. The series follows the humorous adventures of the little girl robot Arale Norimaki , her creator Senbei Norimaki , and the other residents of the bizarre Penguin Village. The manga was adapted into an anime television series by Toei Animation that ran on Fuji TV from 1981 to 1986 for 243 episodes. A rema",
-          "runtimeMinutes": 25,
-          "streamUrl": "https://archive.org/download/drslump/064%20-%20Babble%20Babble%20Senbei.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 143431902,
-          "durationSeconds": 1472,
-          "stillUrl": "https://archive.org/download/drslump/drslump.thumbs/146%20-%20Suppaman%20on%20Fire_001471.jpg",
-          "subtitles": []
-        }
-      ]
-    },
-    {
       "externalRef": "ia-series:madtv-s-01-e-04",
       "sourceSite": "Internet Archive TV",
       "title": "Madtv (The Complete Series)",
@@ -22103,100 +18415,6 @@ var SCRAPED_SEED = {
       ]
     },
     {
-      "externalRef": "ia-series:la-ley-y-el-desorden",
-      "sourceSite": "Internet Archive TV",
-      "title": "La Ley Y El Desorden",
-      "overview": "La webserie par\xF3dica de ZilverK La Ley Y El Desorden",
-      "firstAirYear": 2021,
-      "language": "es",
-      "posterUrl": "https://archive.org/download/la-ley-y-el-desorden/la-ley-y-el-desorden.thumbs/5-%20Me%20Case%20Con%20La%20hija%20de%20La%20Patrona_000148.jpg",
-      "backdropUrl": "https://archive.org/download/la-ley-y-el-desorden/la-ley-y-el-desorden.thumbs/5-%20Me%20Case%20Con%20La%20hija%20de%20La%20Patrona_000148.jpg",
-      "rating": 7.8,
-      "genres": [
-        "Drama"
-      ],
-      "episodes": [
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 1,
-          "title": "1  La Ley Y El Desorden",
-          "overview": "La webserie par\xF3dica de ZilverK La Ley Y El Desorden",
-          "runtimeMinutes": 6,
-          "streamUrl": "https://dn720401.ca.archive.org/0/items/la-ley-y-el-desorden/1-%20La%20Ley%20Y%20El%20Desorden.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 74268761,
-          "durationSeconds": 368,
-          "stillUrl": "https://archive.org/download/la-ley-y-el-desorden/la-ley-y-el-desorden.thumbs/5-%20Me%20Case%20Con%20La%20hija%20de%20La%20Patrona_000148.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 2,
-          "title": "2  Me Quebre A La Rata Amarilla",
-          "overview": "La webserie par\xF3dica de ZilverK La Ley Y El Desorden",
-          "runtimeMinutes": 6,
-          "streamUrl": "https://archive.org/download/la-ley-y-el-desorden/2-%20Me%20Quebre%20A%20La%20Rata%20Amarilla.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 64192520,
-          "durationSeconds": 362,
-          "stillUrl": "https://archive.org/download/la-ley-y-el-desorden/la-ley-y-el-desorden.thumbs/5-%20Me%20Case%20Con%20La%20hija%20de%20La%20Patrona_000148.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 3,
-          "title": "3  El Trafico De Sherks",
-          "overview": "La webserie par\xF3dica de ZilverK La Ley Y El Desorden",
-          "runtimeMinutes": 6,
-          "streamUrl": "https://archive.org/download/la-ley-y-el-desorden/3-%20El%20Trafico%20De%20Sherks.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 78231203,
-          "durationSeconds": 387,
-          "stillUrl": "https://archive.org/download/la-ley-y-el-desorden/la-ley-y-el-desorden.thumbs/5-%20Me%20Case%20Con%20La%20hija%20de%20La%20Patrona_000148.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 4,
-          "title": "4  Conociendo A La Reina Del Sur",
-          "overview": "La webserie par\xF3dica de ZilverK La Ley Y El Desorden",
-          "runtimeMinutes": 6,
-          "streamUrl": "https://archive.org/download/la-ley-y-el-desorden/4-%20Conociendo%20A%20La%20Reina%20Del%20Sur.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 70859402,
-          "durationSeconds": 358,
-          "stillUrl": "https://archive.org/download/la-ley-y-el-desorden/la-ley-y-el-desorden.thumbs/5-%20Me%20Case%20Con%20La%20hija%20de%20La%20Patrona_000148.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 5,
-          "title": "5  Me Case Con La hija de La Patrona",
-          "overview": "La webserie par\xF3dica de ZilverK La Ley Y El Desorden",
-          "runtimeMinutes": 8,
-          "streamUrl": "https://archive.org/download/la-ley-y-el-desorden/5-%20Me%20Case%20Con%20La%20hija%20de%20La%20Patrona.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 98562221,
-          "durationSeconds": 484,
-          "stillUrl": "https://archive.org/download/la-ley-y-el-desorden/la-ley-y-el-desorden.thumbs/5-%20Me%20Case%20Con%20La%20hija%20de%20La%20Patrona_000148.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 6,
-          "title": "6  Soy Inocente",
-          "overview": "La webserie par\xF3dica de ZilverK La Ley Y El Desorden",
-          "runtimeMinutes": 11,
-          "streamUrl": "https://archive.org/download/la-ley-y-el-desorden/6-%20Soy%20Inocente.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 178225478,
-          "durationSeconds": 654,
-          "stillUrl": "https://archive.org/download/la-ley-y-el-desorden/la-ley-y-el-desorden.thumbs/5-%20Me%20Case%20Con%20La%20hija%20de%20La%20Patrona_000148.jpg",
-          "subtitles": []
-        }
-      ]
-    },
-    {
       "externalRef": "ia-series:litoral",
       "sourceSite": "Internet Archive TV",
       "title": "Litoral (2008) [Complete Series]",
@@ -22313,649 +18531,6 @@ var SCRAPED_SEED = {
               "url": "https://archive.org/download/litoral/LITORAL%20-%20EPISODIO%20IV%20-%20RAUL%20RUIZ.spa.srt"
             }
           ]
-        }
-      ]
-    },
-    {
-      "externalRef": "ia-series:ozaki_devilishness_jwp1",
-      "sourceSite": "Internet Archive TV",
-      "title": "Mayumi Ozaki Devilishness\u30FB\u9B54\u6027 JWP Vol.1",
-      "overview": "NOTE: The interviews in this DVD have not been translated into English \u300C\u611B\u3055\u308C\u618E\u307E\u308C\u308B\u30D2\u30FC\u30EB\u300D\u3068\u81EA\u3089\u79F0\u3057\u3001\u6B63\u7D71\u6D3E\u30D7\u30ED\u30EC\u30B9\u304B\u3089\u30CF\u30FC\u30C9\u30B3\u30A2\u30DE\u30C3\u30C1\u307E\u3067\u69D8\u3005\u306A\u8A66\u5408\u3067\u591A\u304F\u306E\u30E9\u30A4\u30D0\u30EB\u305F\u3061\u3068\u540D\u52DD\u8CA0\u3092\u7E70\u308A\u3072\u308D\u3052\u3066\u3044\u308B\u9B54\u6027\u306E\u5973 \u5C3E\u5D0E\u9B54\u5F13\u3002 \u5C3E\u5D0E\u9B54\u5F13 \u304C\u30D7\u30ED\u30EC\u30B9\u30E9\u30FC\u3068\u3057\u3066\u958B\u82B1\u3057\u305F JWP \u65D7\u63DA\u3052\u304B\u3089\u5168\u65E5\u672C\u5973\u5B50\u30D7\u30ED\u30EC\u30B9\u3068\u306E\u5BFE\u6297\u6226\u307E\u3067\u306E\u521D DVD \u5316 13 \u8A66\u5408\u3092\u542B 25 \u8A66\u5408\u53CE\u9332 JWP \u6642\u4EE3\u3092\u632F\u308A\u8FD4\u3063\u305F\u30ED\u30F3\u30B0\u30A4\u30F3\u30BF\u30D3\u30E5\u30FC\u3082\u53CE\u9332\u3002 \u30BF\u30A4\u30CA\u30DE\u30A4\u30C8\u95A2\u897F\u3001\u30AD\u30E5\u30FC\u30C6\u30A3\u30FC\u9234\u6728\u3001\u798F\u5CA1\u6676\u3001\u4E95\u4E0A\u8CB4\u5B50\u3001\u5317\u6597\u6676\u7B49\u3068\u306E\u540D\u52DD\u8CA0\u304C\u7526\u308B She calls herself the \u201CBeloved and hated heel\u201D. The devilish woman who fights many of her rivals across various bouts from traditional to hardcore wrestling. Mayumi Ozaki. From the rise of JWP to the war against rival promotion AJW, 13 full matches, 25 edited matches, and long interviews looking back into her time i",
-      "firstAirYear": 2015,
-      "language": "ja",
-      "posterUrl": "https://archive.org/download/ozaki_devilishness_jwp1/ozaki_devilishness_jwp1.thumbs/27%20-%20Mayumi%20Ozaki%20%26%20Devil%20Masami%20vs.%20Hikari%20Fukuoka%20%26%20Suzuka%20Minami%20(1994.7.10)_000212.jpg",
-      "backdropUrl": "https://archive.org/download/ozaki_devilishness_jwp1/ozaki_devilishness_jwp1.thumbs/27%20-%20Mayumi%20Ozaki%20%26%20Devil%20Masami%20vs.%20Hikari%20Fukuoka%20%26%20Suzuka%20Minami%20(1994.7.10)_000212.jpg",
-      "rating": 7.8,
-      "genres": [
-        "Drama"
-      ],
-      "episodes": [
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 1,
-          "title": "00   ALL CHAPTERS",
-          "overview": "NOTE: The interviews in this DVD have not been translated into English \u300C\u611B\u3055\u308C\u618E\u307E\u308C\u308B\u30D2\u30FC\u30EB\u300D\u3068\u81EA\u3089\u79F0\u3057\u3001\u6B63\u7D71\u6D3E\u30D7\u30ED\u30EC\u30B9\u304B\u3089\u30CF\u30FC\u30C9\u30B3\u30A2\u30DE\u30C3\u30C1\u307E\u3067\u69D8\u3005\u306A\u8A66\u5408\u3067\u591A\u304F\u306E\u30E9\u30A4\u30D0\u30EB\u305F\u3061\u3068\u540D\u52DD\u8CA0\u3092\u7E70\u308A\u3072\u308D\u3052\u3066\u3044\u308B\u9B54\u6027\u306E\u5973 \u5C3E\u5D0E\u9B54\u5F13\u3002 \u5C3E\u5D0E\u9B54\u5F13 \u304C\u30D7\u30ED\u30EC\u30B9\u30E9\u30FC\u3068\u3057\u3066\u958B\u82B1\u3057\u305F JWP \u65D7\u63DA\u3052\u304B\u3089\u5168\u65E5\u672C\u5973\u5B50\u30D7\u30ED\u30EC\u30B9\u3068\u306E\u5BFE\u6297\u6226\u307E\u3067\u306E\u521D DVD \u5316 13 \u8A66\u5408\u3092\u542B 25 \u8A66\u5408\u53CE\u9332 JWP \u6642\u4EE3\u3092\u632F\u308A\u8FD4\u3063\u305F\u30ED\u30F3\u30B0\u30A4\u30F3\u30BF\u30D3\u30E5\u30FC\u3082\u53CE\u9332\u3002 \u30BF\u30A4\u30CA\u30DE\u30A4\u30C8\u95A2\u897F\u3001\u30AD\u30E5\u30FC\u30C6\u30A3\u30FC\u9234\u6728\u3001\u798F\u5CA1\u6676\u3001\u4E95\u4E0A\u8CB4\u5B50\u3001\u5317\u6597\u6676\u7B49\u3068\u306E\u540D\u52DD\u8CA0\u304C\u7526\u308B She calls herself the \u201CBeloved and hated heel\u201D. The devilish woman who fights many of her rivals across various bouts from traditional to hardcore wrestling. Mayumi Ozaki. From the rise of JWP to the war against rival promotion AJW, 13 full matches, 25 edited matches, and long interviews looking back into her time i",
-          "runtimeMinutes": 239,
-          "streamUrl": "https://dn710008.ca.archive.org/0/items/ozaki_devilishness_jwp1/00%20-%20ALL_CHAPTERS.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 7958942148,
-          "durationSeconds": 14312,
-          "stillUrl": "https://archive.org/download/ozaki_devilishness_jwp1/ozaki_devilishness_jwp1.thumbs/27%20-%20Mayumi%20Ozaki%20%26%20Devil%20Masami%20vs.%20Hikari%20Fukuoka%20%26%20Suzuka%20Minami%20(1994.7.10)_000212.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 2,
-          "title": "02   Mayumi Ozaki & Cuty Suzuki vs. Dynamite Kansai & Hikari Fukuoka (1992.4.3)",
-          "overview": "NOTE: The interviews in this DVD have not been translated into English \u300C\u611B\u3055\u308C\u618E\u307E\u308C\u308B\u30D2\u30FC\u30EB\u300D\u3068\u81EA\u3089\u79F0\u3057\u3001\u6B63\u7D71\u6D3E\u30D7\u30ED\u30EC\u30B9\u304B\u3089\u30CF\u30FC\u30C9\u30B3\u30A2\u30DE\u30C3\u30C1\u307E\u3067\u69D8\u3005\u306A\u8A66\u5408\u3067\u591A\u304F\u306E\u30E9\u30A4\u30D0\u30EB\u305F\u3061\u3068\u540D\u52DD\u8CA0\u3092\u7E70\u308A\u3072\u308D\u3052\u3066\u3044\u308B\u9B54\u6027\u306E\u5973 \u5C3E\u5D0E\u9B54\u5F13\u3002 \u5C3E\u5D0E\u9B54\u5F13 \u304C\u30D7\u30ED\u30EC\u30B9\u30E9\u30FC\u3068\u3057\u3066\u958B\u82B1\u3057\u305F JWP \u65D7\u63DA\u3052\u304B\u3089\u5168\u65E5\u672C\u5973\u5B50\u30D7\u30ED\u30EC\u30B9\u3068\u306E\u5BFE\u6297\u6226\u307E\u3067\u306E\u521D DVD \u5316 13 \u8A66\u5408\u3092\u542B 25 \u8A66\u5408\u53CE\u9332 JWP \u6642\u4EE3\u3092\u632F\u308A\u8FD4\u3063\u305F\u30ED\u30F3\u30B0\u30A4\u30F3\u30BF\u30D3\u30E5\u30FC\u3082\u53CE\u9332\u3002 \u30BF\u30A4\u30CA\u30DE\u30A4\u30C8\u95A2\u897F\u3001\u30AD\u30E5\u30FC\u30C6\u30A3\u30FC\u9234\u6728\u3001\u798F\u5CA1\u6676\u3001\u4E95\u4E0A\u8CB4\u5B50\u3001\u5317\u6597\u6676\u7B49\u3068\u306E\u540D\u52DD\u8CA0\u304C\u7526\u308B She calls herself the \u201CBeloved and hated heel\u201D. The devilish woman who fights many of her rivals across various bouts from traditional to hardcore wrestling. Mayumi Ozaki. From the rise of JWP to the war against rival promotion AJW, 13 full matches, 25 edited matches, and long interviews looking back into her time i",
-          "runtimeMinutes": 5,
-          "streamUrl": "https://archive.org/download/ozaki_devilishness_jwp1/02%20-%20Mayumi%20Ozaki%20%26%20Cuty%20Suzuki%20vs.%20Dynamite%20Kansai%20%26%20Hikari%20Fukuoka%20(1992.4.3).mp4",
-          "format": "mp4",
-          "fileSizeBytes": 29888354,
-          "durationSeconds": 308,
-          "stillUrl": "https://archive.org/download/ozaki_devilishness_jwp1/ozaki_devilishness_jwp1.thumbs/27%20-%20Mayumi%20Ozaki%20%26%20Devil%20Masami%20vs.%20Hikari%20Fukuoka%20%26%20Suzuka%20Minami%20(1994.7.10)_000212.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 3,
-          "title": "04   Mayumi Ozaki vs. Devil Masami (1992.5.1)",
-          "overview": "NOTE: The interviews in this DVD have not been translated into English \u300C\u611B\u3055\u308C\u618E\u307E\u308C\u308B\u30D2\u30FC\u30EB\u300D\u3068\u81EA\u3089\u79F0\u3057\u3001\u6B63\u7D71\u6D3E\u30D7\u30ED\u30EC\u30B9\u304B\u3089\u30CF\u30FC\u30C9\u30B3\u30A2\u30DE\u30C3\u30C1\u307E\u3067\u69D8\u3005\u306A\u8A66\u5408\u3067\u591A\u304F\u306E\u30E9\u30A4\u30D0\u30EB\u305F\u3061\u3068\u540D\u52DD\u8CA0\u3092\u7E70\u308A\u3072\u308D\u3052\u3066\u3044\u308B\u9B54\u6027\u306E\u5973 \u5C3E\u5D0E\u9B54\u5F13\u3002 \u5C3E\u5D0E\u9B54\u5F13 \u304C\u30D7\u30ED\u30EC\u30B9\u30E9\u30FC\u3068\u3057\u3066\u958B\u82B1\u3057\u305F JWP \u65D7\u63DA\u3052\u304B\u3089\u5168\u65E5\u672C\u5973\u5B50\u30D7\u30ED\u30EC\u30B9\u3068\u306E\u5BFE\u6297\u6226\u307E\u3067\u306E\u521D DVD \u5316 13 \u8A66\u5408\u3092\u542B 25 \u8A66\u5408\u53CE\u9332 JWP \u6642\u4EE3\u3092\u632F\u308A\u8FD4\u3063\u305F\u30ED\u30F3\u30B0\u30A4\u30F3\u30BF\u30D3\u30E5\u30FC\u3082\u53CE\u9332\u3002 \u30BF\u30A4\u30CA\u30DE\u30A4\u30C8\u95A2\u897F\u3001\u30AD\u30E5\u30FC\u30C6\u30A3\u30FC\u9234\u6728\u3001\u798F\u5CA1\u6676\u3001\u4E95\u4E0A\u8CB4\u5B50\u3001\u5317\u6597\u6676\u7B49\u3068\u306E\u540D\u52DD\u8CA0\u304C\u7526\u308B She calls herself the \u201CBeloved and hated heel\u201D. The devilish woman who fights many of her rivals across various bouts from traditional to hardcore wrestling. Mayumi Ozaki. From the rise of JWP to the war against rival promotion AJW, 13 full matches, 25 edited matches, and long interviews looking back into her time i",
-          "runtimeMinutes": 7,
-          "streamUrl": "https://archive.org/download/ozaki_devilishness_jwp1/04%20-%20Mayumi%20Ozaki%20vs.%20Devil%20Masami%20(1992.5.1).mp4",
-          "format": "mp4",
-          "fileSizeBytes": 43484702,
-          "durationSeconds": 445,
-          "stillUrl": "https://archive.org/download/ozaki_devilishness_jwp1/ozaki_devilishness_jwp1.thumbs/27%20-%20Mayumi%20Ozaki%20%26%20Devil%20Masami%20vs.%20Hikari%20Fukuoka%20%26%20Suzuka%20Minami%20(1994.7.10)_000212.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 4,
-          "title": "05   Mayumi Ozaki vs. Plum Mariko (1992.6.12)",
-          "overview": "NOTE: The interviews in this DVD have not been translated into English \u300C\u611B\u3055\u308C\u618E\u307E\u308C\u308B\u30D2\u30FC\u30EB\u300D\u3068\u81EA\u3089\u79F0\u3057\u3001\u6B63\u7D71\u6D3E\u30D7\u30ED\u30EC\u30B9\u304B\u3089\u30CF\u30FC\u30C9\u30B3\u30A2\u30DE\u30C3\u30C1\u307E\u3067\u69D8\u3005\u306A\u8A66\u5408\u3067\u591A\u304F\u306E\u30E9\u30A4\u30D0\u30EB\u305F\u3061\u3068\u540D\u52DD\u8CA0\u3092\u7E70\u308A\u3072\u308D\u3052\u3066\u3044\u308B\u9B54\u6027\u306E\u5973 \u5C3E\u5D0E\u9B54\u5F13\u3002 \u5C3E\u5D0E\u9B54\u5F13 \u304C\u30D7\u30ED\u30EC\u30B9\u30E9\u30FC\u3068\u3057\u3066\u958B\u82B1\u3057\u305F JWP \u65D7\u63DA\u3052\u304B\u3089\u5168\u65E5\u672C\u5973\u5B50\u30D7\u30ED\u30EC\u30B9\u3068\u306E\u5BFE\u6297\u6226\u307E\u3067\u306E\u521D DVD \u5316 13 \u8A66\u5408\u3092\u542B 25 \u8A66\u5408\u53CE\u9332 JWP \u6642\u4EE3\u3092\u632F\u308A\u8FD4\u3063\u305F\u30ED\u30F3\u30B0\u30A4\u30F3\u30BF\u30D3\u30E5\u30FC\u3082\u53CE\u9332\u3002 \u30BF\u30A4\u30CA\u30DE\u30A4\u30C8\u95A2\u897F\u3001\u30AD\u30E5\u30FC\u30C6\u30A3\u30FC\u9234\u6728\u3001\u798F\u5CA1\u6676\u3001\u4E95\u4E0A\u8CB4\u5B50\u3001\u5317\u6597\u6676\u7B49\u3068\u306E\u540D\u52DD\u8CA0\u304C\u7526\u308B She calls herself the \u201CBeloved and hated heel\u201D. The devilish woman who fights many of her rivals across various bouts from traditional to hardcore wrestling. Mayumi Ozaki. From the rise of JWP to the war against rival promotion AJW, 13 full matches, 25 edited matches, and long interviews looking back into her time i",
-          "runtimeMinutes": 4,
-          "streamUrl": "https://archive.org/download/ozaki_devilishness_jwp1/05%20-%20Mayumi%20Ozaki%20vs.%20Plum%20Mariko%20(1992.6.12).mp4",
-          "format": "mp4",
-          "fileSizeBytes": 25354282,
-          "durationSeconds": 262,
-          "stillUrl": "https://archive.org/download/ozaki_devilishness_jwp1/ozaki_devilishness_jwp1.thumbs/27%20-%20Mayumi%20Ozaki%20%26%20Devil%20Masami%20vs.%20Hikari%20Fukuoka%20%26%20Suzuka%20Minami%20(1994.7.10)_000212.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 5,
-          "title": "06   Mayumi Ozaki vs. Dynamite Kansai (1992.7.9)",
-          "overview": "NOTE: The interviews in this DVD have not been translated into English \u300C\u611B\u3055\u308C\u618E\u307E\u308C\u308B\u30D2\u30FC\u30EB\u300D\u3068\u81EA\u3089\u79F0\u3057\u3001\u6B63\u7D71\u6D3E\u30D7\u30ED\u30EC\u30B9\u304B\u3089\u30CF\u30FC\u30C9\u30B3\u30A2\u30DE\u30C3\u30C1\u307E\u3067\u69D8\u3005\u306A\u8A66\u5408\u3067\u591A\u304F\u306E\u30E9\u30A4\u30D0\u30EB\u305F\u3061\u3068\u540D\u52DD\u8CA0\u3092\u7E70\u308A\u3072\u308D\u3052\u3066\u3044\u308B\u9B54\u6027\u306E\u5973 \u5C3E\u5D0E\u9B54\u5F13\u3002 \u5C3E\u5D0E\u9B54\u5F13 \u304C\u30D7\u30ED\u30EC\u30B9\u30E9\u30FC\u3068\u3057\u3066\u958B\u82B1\u3057\u305F JWP \u65D7\u63DA\u3052\u304B\u3089\u5168\u65E5\u672C\u5973\u5B50\u30D7\u30ED\u30EC\u30B9\u3068\u306E\u5BFE\u6297\u6226\u307E\u3067\u306E\u521D DVD \u5316 13 \u8A66\u5408\u3092\u542B 25 \u8A66\u5408\u53CE\u9332 JWP \u6642\u4EE3\u3092\u632F\u308A\u8FD4\u3063\u305F\u30ED\u30F3\u30B0\u30A4\u30F3\u30BF\u30D3\u30E5\u30FC\u3082\u53CE\u9332\u3002 \u30BF\u30A4\u30CA\u30DE\u30A4\u30C8\u95A2\u897F\u3001\u30AD\u30E5\u30FC\u30C6\u30A3\u30FC\u9234\u6728\u3001\u798F\u5CA1\u6676\u3001\u4E95\u4E0A\u8CB4\u5B50\u3001\u5317\u6597\u6676\u7B49\u3068\u306E\u540D\u52DD\u8CA0\u304C\u7526\u308B She calls herself the \u201CBeloved and hated heel\u201D. The devilish woman who fights many of her rivals across various bouts from traditional to hardcore wrestling. Mayumi Ozaki. From the rise of JWP to the war against rival promotion AJW, 13 full matches, 25 edited matches, and long interviews looking back into her time i",
-          "runtimeMinutes": 10,
-          "streamUrl": "https://archive.org/download/ozaki_devilishness_jwp1/06%20-%20Mayumi%20Ozaki%20vs.%20Dynamite%20Kansai%20(1992.7.9).mp4",
-          "format": "mp4",
-          "fileSizeBytes": 57110756,
-          "durationSeconds": 586,
-          "stillUrl": "https://archive.org/download/ozaki_devilishness_jwp1/ozaki_devilishness_jwp1.thumbs/27%20-%20Mayumi%20Ozaki%20%26%20Devil%20Masami%20vs.%20Hikari%20Fukuoka%20%26%20Suzuka%20Minami%20(1994.7.10)_000212.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 6,
-          "title": "09   Mayumi Ozaki & Cuty Suzuki vs. Dynamite Kansai & Sumiko Saito (JWP Tag Team Title Tournament) (1992.8.9)",
-          "overview": "NOTE: The interviews in this DVD have not been translated into English \u300C\u611B\u3055\u308C\u618E\u307E\u308C\u308B\u30D2\u30FC\u30EB\u300D\u3068\u81EA\u3089\u79F0\u3057\u3001\u6B63\u7D71\u6D3E\u30D7\u30ED\u30EC\u30B9\u304B\u3089\u30CF\u30FC\u30C9\u30B3\u30A2\u30DE\u30C3\u30C1\u307E\u3067\u69D8\u3005\u306A\u8A66\u5408\u3067\u591A\u304F\u306E\u30E9\u30A4\u30D0\u30EB\u305F\u3061\u3068\u540D\u52DD\u8CA0\u3092\u7E70\u308A\u3072\u308D\u3052\u3066\u3044\u308B\u9B54\u6027\u306E\u5973 \u5C3E\u5D0E\u9B54\u5F13\u3002 \u5C3E\u5D0E\u9B54\u5F13 \u304C\u30D7\u30ED\u30EC\u30B9\u30E9\u30FC\u3068\u3057\u3066\u958B\u82B1\u3057\u305F JWP \u65D7\u63DA\u3052\u304B\u3089\u5168\u65E5\u672C\u5973\u5B50\u30D7\u30ED\u30EC\u30B9\u3068\u306E\u5BFE\u6297\u6226\u307E\u3067\u306E\u521D DVD \u5316 13 \u8A66\u5408\u3092\u542B 25 \u8A66\u5408\u53CE\u9332 JWP \u6642\u4EE3\u3092\u632F\u308A\u8FD4\u3063\u305F\u30ED\u30F3\u30B0\u30A4\u30F3\u30BF\u30D3\u30E5\u30FC\u3082\u53CE\u9332\u3002 \u30BF\u30A4\u30CA\u30DE\u30A4\u30C8\u95A2\u897F\u3001\u30AD\u30E5\u30FC\u30C6\u30A3\u30FC\u9234\u6728\u3001\u798F\u5CA1\u6676\u3001\u4E95\u4E0A\u8CB4\u5B50\u3001\u5317\u6597\u6676\u7B49\u3068\u306E\u540D\u52DD\u8CA0\u304C\u7526\u308B She calls herself the \u201CBeloved and hated heel\u201D. The devilish woman who fights many of her rivals across various bouts from traditional to hardcore wrestling. Mayumi Ozaki. From the rise of JWP to the war against rival promotion AJW, 13 full matches, 25 edited matches, and long interviews looking back into her time i",
-          "runtimeMinutes": 4,
-          "streamUrl": "https://archive.org/download/ozaki_devilishness_jwp1/09%20-%20Mayumi%20Ozaki%20%26%20Cuty%20Suzuki%20vs.%20Dynamite%20Kansai%20%26%20Sumiko%20Saito%20(JWP%20Tag%20Team%20Title%20Tournament)%20(1992.8.9).mp4",
-          "format": "mp4",
-          "fileSizeBytes": 25638188,
-          "durationSeconds": 263,
-          "stillUrl": "https://archive.org/download/ozaki_devilishness_jwp1/ozaki_devilishness_jwp1.thumbs/27%20-%20Mayumi%20Ozaki%20%26%20Devil%20Masami%20vs.%20Hikari%20Fukuoka%20%26%20Suzuka%20Minami%20(1994.7.10)_000212.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 7,
-          "title": "10   Mayumi Ozaki vs. Cuty Suzuki (1992.9.15)",
-          "overview": "NOTE: The interviews in this DVD have not been translated into English \u300C\u611B\u3055\u308C\u618E\u307E\u308C\u308B\u30D2\u30FC\u30EB\u300D\u3068\u81EA\u3089\u79F0\u3057\u3001\u6B63\u7D71\u6D3E\u30D7\u30ED\u30EC\u30B9\u304B\u3089\u30CF\u30FC\u30C9\u30B3\u30A2\u30DE\u30C3\u30C1\u307E\u3067\u69D8\u3005\u306A\u8A66\u5408\u3067\u591A\u304F\u306E\u30E9\u30A4\u30D0\u30EB\u305F\u3061\u3068\u540D\u52DD\u8CA0\u3092\u7E70\u308A\u3072\u308D\u3052\u3066\u3044\u308B\u9B54\u6027\u306E\u5973 \u5C3E\u5D0E\u9B54\u5F13\u3002 \u5C3E\u5D0E\u9B54\u5F13 \u304C\u30D7\u30ED\u30EC\u30B9\u30E9\u30FC\u3068\u3057\u3066\u958B\u82B1\u3057\u305F JWP \u65D7\u63DA\u3052\u304B\u3089\u5168\u65E5\u672C\u5973\u5B50\u30D7\u30ED\u30EC\u30B9\u3068\u306E\u5BFE\u6297\u6226\u307E\u3067\u306E\u521D DVD \u5316 13 \u8A66\u5408\u3092\u542B 25 \u8A66\u5408\u53CE\u9332 JWP \u6642\u4EE3\u3092\u632F\u308A\u8FD4\u3063\u305F\u30ED\u30F3\u30B0\u30A4\u30F3\u30BF\u30D3\u30E5\u30FC\u3082\u53CE\u9332\u3002 \u30BF\u30A4\u30CA\u30DE\u30A4\u30C8\u95A2\u897F\u3001\u30AD\u30E5\u30FC\u30C6\u30A3\u30FC\u9234\u6728\u3001\u798F\u5CA1\u6676\u3001\u4E95\u4E0A\u8CB4\u5B50\u3001\u5317\u6597\u6676\u7B49\u3068\u306E\u540D\u52DD\u8CA0\u304C\u7526\u308B She calls herself the \u201CBeloved and hated heel\u201D. The devilish woman who fights many of her rivals across various bouts from traditional to hardcore wrestling. Mayumi Ozaki. From the rise of JWP to the war against rival promotion AJW, 13 full matches, 25 edited matches, and long interviews looking back into her time i",
-          "runtimeMinutes": 7,
-          "streamUrl": "https://archive.org/download/ozaki_devilishness_jwp1/10%20-%20Mayumi%20Ozaki%20vs.%20Cuty%20Suzuki%20(1992.9.15).mp4",
-          "format": "mp4",
-          "fileSizeBytes": 237558040,
-          "durationSeconds": 414,
-          "stillUrl": "https://archive.org/download/ozaki_devilishness_jwp1/ozaki_devilishness_jwp1.thumbs/27%20-%20Mayumi%20Ozaki%20%26%20Devil%20Masami%20vs.%20Hikari%20Fukuoka%20%26%20Suzuka%20Minami%20(1994.7.10)_000212.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 8,
-          "title": "11   Mayumi Ozaki & Candy Okutsu vs. Plum Mariko & Sumiko Saito (1992.10.22)",
-          "overview": "NOTE: The interviews in this DVD have not been translated into English \u300C\u611B\u3055\u308C\u618E\u307E\u308C\u308B\u30D2\u30FC\u30EB\u300D\u3068\u81EA\u3089\u79F0\u3057\u3001\u6B63\u7D71\u6D3E\u30D7\u30ED\u30EC\u30B9\u304B\u3089\u30CF\u30FC\u30C9\u30B3\u30A2\u30DE\u30C3\u30C1\u307E\u3067\u69D8\u3005\u306A\u8A66\u5408\u3067\u591A\u304F\u306E\u30E9\u30A4\u30D0\u30EB\u305F\u3061\u3068\u540D\u52DD\u8CA0\u3092\u7E70\u308A\u3072\u308D\u3052\u3066\u3044\u308B\u9B54\u6027\u306E\u5973 \u5C3E\u5D0E\u9B54\u5F13\u3002 \u5C3E\u5D0E\u9B54\u5F13 \u304C\u30D7\u30ED\u30EC\u30B9\u30E9\u30FC\u3068\u3057\u3066\u958B\u82B1\u3057\u305F JWP \u65D7\u63DA\u3052\u304B\u3089\u5168\u65E5\u672C\u5973\u5B50\u30D7\u30ED\u30EC\u30B9\u3068\u306E\u5BFE\u6297\u6226\u307E\u3067\u306E\u521D DVD \u5316 13 \u8A66\u5408\u3092\u542B 25 \u8A66\u5408\u53CE\u9332 JWP \u6642\u4EE3\u3092\u632F\u308A\u8FD4\u3063\u305F\u30ED\u30F3\u30B0\u30A4\u30F3\u30BF\u30D3\u30E5\u30FC\u3082\u53CE\u9332\u3002 \u30BF\u30A4\u30CA\u30DE\u30A4\u30C8\u95A2\u897F\u3001\u30AD\u30E5\u30FC\u30C6\u30A3\u30FC\u9234\u6728\u3001\u798F\u5CA1\u6676\u3001\u4E95\u4E0A\u8CB4\u5B50\u3001\u5317\u6597\u6676\u7B49\u3068\u306E\u540D\u52DD\u8CA0\u304C\u7526\u308B She calls herself the \u201CBeloved and hated heel\u201D. The devilish woman who fights many of her rivals across various bouts from traditional to hardcore wrestling. Mayumi Ozaki. From the rise of JWP to the war against rival promotion AJW, 13 full matches, 25 edited matches, and long interviews looking back into her time i",
-          "runtimeMinutes": 7,
-          "streamUrl": "https://archive.org/download/ozaki_devilishness_jwp1/11%20-%20Mayumi%20Ozaki%20%26%20Candy%20Okutsu%20vs.%20Plum%20Mariko%20%26%20Sumiko%20Saito%20(1992.10.22).mp4",
-          "format": "mp4",
-          "fileSizeBytes": 225400873,
-          "durationSeconds": 396,
-          "stillUrl": "https://archive.org/download/ozaki_devilishness_jwp1/ozaki_devilishness_jwp1.thumbs/27%20-%20Mayumi%20Ozaki%20%26%20Devil%20Masami%20vs.%20Hikari%20Fukuoka%20%26%20Suzuka%20Minami%20(1994.7.10)_000212.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 9,
-          "title": "13   Mayumi Ozaki & Dynamite Kansai vs. Yumiko Hotta & Takako Inoue (1993.1.15)",
-          "overview": "NOTE: The interviews in this DVD have not been translated into English \u300C\u611B\u3055\u308C\u618E\u307E\u308C\u308B\u30D2\u30FC\u30EB\u300D\u3068\u81EA\u3089\u79F0\u3057\u3001\u6B63\u7D71\u6D3E\u30D7\u30ED\u30EC\u30B9\u304B\u3089\u30CF\u30FC\u30C9\u30B3\u30A2\u30DE\u30C3\u30C1\u307E\u3067\u69D8\u3005\u306A\u8A66\u5408\u3067\u591A\u304F\u306E\u30E9\u30A4\u30D0\u30EB\u305F\u3061\u3068\u540D\u52DD\u8CA0\u3092\u7E70\u308A\u3072\u308D\u3052\u3066\u3044\u308B\u9B54\u6027\u306E\u5973 \u5C3E\u5D0E\u9B54\u5F13\u3002 \u5C3E\u5D0E\u9B54\u5F13 \u304C\u30D7\u30ED\u30EC\u30B9\u30E9\u30FC\u3068\u3057\u3066\u958B\u82B1\u3057\u305F JWP \u65D7\u63DA\u3052\u304B\u3089\u5168\u65E5\u672C\u5973\u5B50\u30D7\u30ED\u30EC\u30B9\u3068\u306E\u5BFE\u6297\u6226\u307E\u3067\u306E\u521D DVD \u5316 13 \u8A66\u5408\u3092\u542B 25 \u8A66\u5408\u53CE\u9332 JWP \u6642\u4EE3\u3092\u632F\u308A\u8FD4\u3063\u305F\u30ED\u30F3\u30B0\u30A4\u30F3\u30BF\u30D3\u30E5\u30FC\u3082\u53CE\u9332\u3002 \u30BF\u30A4\u30CA\u30DE\u30A4\u30C8\u95A2\u897F\u3001\u30AD\u30E5\u30FC\u30C6\u30A3\u30FC\u9234\u6728\u3001\u798F\u5CA1\u6676\u3001\u4E95\u4E0A\u8CB4\u5B50\u3001\u5317\u6597\u6676\u7B49\u3068\u306E\u540D\u52DD\u8CA0\u304C\u7526\u308B She calls herself the \u201CBeloved and hated heel\u201D. The devilish woman who fights many of her rivals across various bouts from traditional to hardcore wrestling. Mayumi Ozaki. From the rise of JWP to the war against rival promotion AJW, 13 full matches, 25 edited matches, and long interviews looking back into her time i",
-          "runtimeMinutes": 8,
-          "streamUrl": "https://archive.org/download/ozaki_devilishness_jwp1/13%20-%20Mayumi%20Ozaki%20%26%20Dynamite%20Kansai%20vs.%20Yumiko%20Hotta%20%26%20Takako%20Inoue%20(1993.1.15).mp4",
-          "format": "mp4",
-          "fileSizeBytes": 48510151,
-          "durationSeconds": 498,
-          "stillUrl": "https://archive.org/download/ozaki_devilishness_jwp1/ozaki_devilishness_jwp1.thumbs/27%20-%20Mayumi%20Ozaki%20%26%20Devil%20Masami%20vs.%20Hikari%20Fukuoka%20%26%20Suzuka%20Minami%20(1994.7.10)_000212.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 10,
-          "title": "14   Mayumi Ozaki & Cuty Suzuki vs. Dynamite Kansai & Devil Masami (JWP Tag Team Titles) (1993.3.21)",
-          "overview": "NOTE: The interviews in this DVD have not been translated into English \u300C\u611B\u3055\u308C\u618E\u307E\u308C\u308B\u30D2\u30FC\u30EB\u300D\u3068\u81EA\u3089\u79F0\u3057\u3001\u6B63\u7D71\u6D3E\u30D7\u30ED\u30EC\u30B9\u304B\u3089\u30CF\u30FC\u30C9\u30B3\u30A2\u30DE\u30C3\u30C1\u307E\u3067\u69D8\u3005\u306A\u8A66\u5408\u3067\u591A\u304F\u306E\u30E9\u30A4\u30D0\u30EB\u305F\u3061\u3068\u540D\u52DD\u8CA0\u3092\u7E70\u308A\u3072\u308D\u3052\u3066\u3044\u308B\u9B54\u6027\u306E\u5973 \u5C3E\u5D0E\u9B54\u5F13\u3002 \u5C3E\u5D0E\u9B54\u5F13 \u304C\u30D7\u30ED\u30EC\u30B9\u30E9\u30FC\u3068\u3057\u3066\u958B\u82B1\u3057\u305F JWP \u65D7\u63DA\u3052\u304B\u3089\u5168\u65E5\u672C\u5973\u5B50\u30D7\u30ED\u30EC\u30B9\u3068\u306E\u5BFE\u6297\u6226\u307E\u3067\u306E\u521D DVD \u5316 13 \u8A66\u5408\u3092\u542B 25 \u8A66\u5408\u53CE\u9332 JWP \u6642\u4EE3\u3092\u632F\u308A\u8FD4\u3063\u305F\u30ED\u30F3\u30B0\u30A4\u30F3\u30BF\u30D3\u30E5\u30FC\u3082\u53CE\u9332\u3002 \u30BF\u30A4\u30CA\u30DE\u30A4\u30C8\u95A2\u897F\u3001\u30AD\u30E5\u30FC\u30C6\u30A3\u30FC\u9234\u6728\u3001\u798F\u5CA1\u6676\u3001\u4E95\u4E0A\u8CB4\u5B50\u3001\u5317\u6597\u6676\u7B49\u3068\u306E\u540D\u52DD\u8CA0\u304C\u7526\u308B She calls herself the \u201CBeloved and hated heel\u201D. The devilish woman who fights many of her rivals across various bouts from traditional to hardcore wrestling. Mayumi Ozaki. From the rise of JWP to the war against rival promotion AJW, 13 full matches, 25 edited matches, and long interviews looking back into her time i",
-          "runtimeMinutes": 10,
-          "streamUrl": "https://archive.org/download/ozaki_devilishness_jwp1/14%20-%20Mayumi%20Ozaki%20%26%20Cuty%20Suzuki%20vs.%20Dynamite%20Kansai%20%26%20Devil%20Masami%20(JWP%20Tag%20Team%20Titles)%20(1993.3.21).mp4",
-          "format": "mp4",
-          "fileSizeBytes": 58907678,
-          "durationSeconds": 603,
-          "stillUrl": "https://archive.org/download/ozaki_devilishness_jwp1/ozaki_devilishness_jwp1.thumbs/27%20-%20Mayumi%20Ozaki%20%26%20Devil%20Masami%20vs.%20Hikari%20Fukuoka%20%26%20Suzuka%20Minami%20(1994.7.10)_000212.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 11,
-          "title": "15   Mayumi Ozaki & Cuty Suzuki vs. Takako Inoue & Sakie Hasegawa (1993.4.10)",
-          "overview": "NOTE: The interviews in this DVD have not been translated into English \u300C\u611B\u3055\u308C\u618E\u307E\u308C\u308B\u30D2\u30FC\u30EB\u300D\u3068\u81EA\u3089\u79F0\u3057\u3001\u6B63\u7D71\u6D3E\u30D7\u30ED\u30EC\u30B9\u304B\u3089\u30CF\u30FC\u30C9\u30B3\u30A2\u30DE\u30C3\u30C1\u307E\u3067\u69D8\u3005\u306A\u8A66\u5408\u3067\u591A\u304F\u306E\u30E9\u30A4\u30D0\u30EB\u305F\u3061\u3068\u540D\u52DD\u8CA0\u3092\u7E70\u308A\u3072\u308D\u3052\u3066\u3044\u308B\u9B54\u6027\u306E\u5973 \u5C3E\u5D0E\u9B54\u5F13\u3002 \u5C3E\u5D0E\u9B54\u5F13 \u304C\u30D7\u30ED\u30EC\u30B9\u30E9\u30FC\u3068\u3057\u3066\u958B\u82B1\u3057\u305F JWP \u65D7\u63DA\u3052\u304B\u3089\u5168\u65E5\u672C\u5973\u5B50\u30D7\u30ED\u30EC\u30B9\u3068\u306E\u5BFE\u6297\u6226\u307E\u3067\u306E\u521D DVD \u5316 13 \u8A66\u5408\u3092\u542B 25 \u8A66\u5408\u53CE\u9332 JWP \u6642\u4EE3\u3092\u632F\u308A\u8FD4\u3063\u305F\u30ED\u30F3\u30B0\u30A4\u30F3\u30BF\u30D3\u30E5\u30FC\u3082\u53CE\u9332\u3002 \u30BF\u30A4\u30CA\u30DE\u30A4\u30C8\u95A2\u897F\u3001\u30AD\u30E5\u30FC\u30C6\u30A3\u30FC\u9234\u6728\u3001\u798F\u5CA1\u6676\u3001\u4E95\u4E0A\u8CB4\u5B50\u3001\u5317\u6597\u6676\u7B49\u3068\u306E\u540D\u52DD\u8CA0\u304C\u7526\u308B She calls herself the \u201CBeloved and hated heel\u201D. The devilish woman who fights many of her rivals across various bouts from traditional to hardcore wrestling. Mayumi Ozaki. From the rise of JWP to the war against rival promotion AJW, 13 full matches, 25 edited matches, and long interviews looking back into her time i",
-          "runtimeMinutes": 7,
-          "streamUrl": "https://archive.org/download/ozaki_devilishness_jwp1/15%20-%20Mayumi%20Ozaki%20%26%20Cuty%20Suzuki%20vs.%20Takako%20Inoue%20%26%20Sakie%20Hasegawa%20(1993.4.10).mp4",
-          "format": "mp4",
-          "fileSizeBytes": 41290360,
-          "durationSeconds": 423,
-          "stillUrl": "https://archive.org/download/ozaki_devilishness_jwp1/ozaki_devilishness_jwp1.thumbs/27%20-%20Mayumi%20Ozaki%20%26%20Devil%20Masami%20vs.%20Hikari%20Fukuoka%20%26%20Suzuka%20Minami%20(1994.7.10)_000212.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 12,
-          "title": "16   Mayumi Ozaki vs. Candy Okutsu (1993.4.18)",
-          "overview": "NOTE: The interviews in this DVD have not been translated into English \u300C\u611B\u3055\u308C\u618E\u307E\u308C\u308B\u30D2\u30FC\u30EB\u300D\u3068\u81EA\u3089\u79F0\u3057\u3001\u6B63\u7D71\u6D3E\u30D7\u30ED\u30EC\u30B9\u304B\u3089\u30CF\u30FC\u30C9\u30B3\u30A2\u30DE\u30C3\u30C1\u307E\u3067\u69D8\u3005\u306A\u8A66\u5408\u3067\u591A\u304F\u306E\u30E9\u30A4\u30D0\u30EB\u305F\u3061\u3068\u540D\u52DD\u8CA0\u3092\u7E70\u308A\u3072\u308D\u3052\u3066\u3044\u308B\u9B54\u6027\u306E\u5973 \u5C3E\u5D0E\u9B54\u5F13\u3002 \u5C3E\u5D0E\u9B54\u5F13 \u304C\u30D7\u30ED\u30EC\u30B9\u30E9\u30FC\u3068\u3057\u3066\u958B\u82B1\u3057\u305F JWP \u65D7\u63DA\u3052\u304B\u3089\u5168\u65E5\u672C\u5973\u5B50\u30D7\u30ED\u30EC\u30B9\u3068\u306E\u5BFE\u6297\u6226\u307E\u3067\u306E\u521D DVD \u5316 13 \u8A66\u5408\u3092\u542B 25 \u8A66\u5408\u53CE\u9332 JWP \u6642\u4EE3\u3092\u632F\u308A\u8FD4\u3063\u305F\u30ED\u30F3\u30B0\u30A4\u30F3\u30BF\u30D3\u30E5\u30FC\u3082\u53CE\u9332\u3002 \u30BF\u30A4\u30CA\u30DE\u30A4\u30C8\u95A2\u897F\u3001\u30AD\u30E5\u30FC\u30C6\u30A3\u30FC\u9234\u6728\u3001\u798F\u5CA1\u6676\u3001\u4E95\u4E0A\u8CB4\u5B50\u3001\u5317\u6597\u6676\u7B49\u3068\u306E\u540D\u52DD\u8CA0\u304C\u7526\u308B She calls herself the \u201CBeloved and hated heel\u201D. The devilish woman who fights many of her rivals across various bouts from traditional to hardcore wrestling. Mayumi Ozaki. From the rise of JWP to the war against rival promotion AJW, 13 full matches, 25 edited matches, and long interviews looking back into her time i",
-          "runtimeMinutes": 7,
-          "streamUrl": "https://archive.org/download/ozaki_devilishness_jwp1/16%20-%20Mayumi%20Ozaki%20vs.%20Candy%20Okutsu%20(1993.4.18).mp4",
-          "format": "mp4",
-          "fileSizeBytes": 42696862,
-          "durationSeconds": 438,
-          "stillUrl": "https://archive.org/download/ozaki_devilishness_jwp1/ozaki_devilishness_jwp1.thumbs/27%20-%20Mayumi%20Ozaki%20%26%20Devil%20Masami%20vs.%20Hikari%20Fukuoka%20%26%20Suzuka%20Minami%20(1994.7.10)_000212.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 13,
-          "title": "18   Mayumi Ozaki vs. Takako Inoue (1993.6.20)",
-          "overview": "NOTE: The interviews in this DVD have not been translated into English \u300C\u611B\u3055\u308C\u618E\u307E\u308C\u308B\u30D2\u30FC\u30EB\u300D\u3068\u81EA\u3089\u79F0\u3057\u3001\u6B63\u7D71\u6D3E\u30D7\u30ED\u30EC\u30B9\u304B\u3089\u30CF\u30FC\u30C9\u30B3\u30A2\u30DE\u30C3\u30C1\u307E\u3067\u69D8\u3005\u306A\u8A66\u5408\u3067\u591A\u304F\u306E\u30E9\u30A4\u30D0\u30EB\u305F\u3061\u3068\u540D\u52DD\u8CA0\u3092\u7E70\u308A\u3072\u308D\u3052\u3066\u3044\u308B\u9B54\u6027\u306E\u5973 \u5C3E\u5D0E\u9B54\u5F13\u3002 \u5C3E\u5D0E\u9B54\u5F13 \u304C\u30D7\u30ED\u30EC\u30B9\u30E9\u30FC\u3068\u3057\u3066\u958B\u82B1\u3057\u305F JWP \u65D7\u63DA\u3052\u304B\u3089\u5168\u65E5\u672C\u5973\u5B50\u30D7\u30ED\u30EC\u30B9\u3068\u306E\u5BFE\u6297\u6226\u307E\u3067\u306E\u521D DVD \u5316 13 \u8A66\u5408\u3092\u542B 25 \u8A66\u5408\u53CE\u9332 JWP \u6642\u4EE3\u3092\u632F\u308A\u8FD4\u3063\u305F\u30ED\u30F3\u30B0\u30A4\u30F3\u30BF\u30D3\u30E5\u30FC\u3082\u53CE\u9332\u3002 \u30BF\u30A4\u30CA\u30DE\u30A4\u30C8\u95A2\u897F\u3001\u30AD\u30E5\u30FC\u30C6\u30A3\u30FC\u9234\u6728\u3001\u798F\u5CA1\u6676\u3001\u4E95\u4E0A\u8CB4\u5B50\u3001\u5317\u6597\u6676\u7B49\u3068\u306E\u540D\u52DD\u8CA0\u304C\u7526\u308B She calls herself the \u201CBeloved and hated heel\u201D. The devilish woman who fights many of her rivals across various bouts from traditional to hardcore wrestling. Mayumi Ozaki. From the rise of JWP to the war against rival promotion AJW, 13 full matches, 25 edited matches, and long interviews looking back into her time i",
-          "runtimeMinutes": 29,
-          "streamUrl": "https://archive.org/download/ozaki_devilishness_jwp1/18%20-%20Mayumi%20Ozaki%20vs.%20Takako%20Inoue%20(1993.6.20).mp4",
-          "format": "mp4",
-          "fileSizeBytes": 171431548,
-          "durationSeconds": 1758,
-          "stillUrl": "https://archive.org/download/ozaki_devilishness_jwp1/ozaki_devilishness_jwp1.thumbs/27%20-%20Mayumi%20Ozaki%20%26%20Devil%20Masami%20vs.%20Hikari%20Fukuoka%20%26%20Suzuka%20Minami%20(1994.7.10)_000212.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 14,
-          "title": "20   Mayumi Ozaki & Cuty Suzuki & Dynamite Kansai & Hikari Fukuoka vs. Aja Kong & Kyoko Inoue & Takako Inoue & Sakie Hasegawa (1993.7.31)",
-          "overview": "NOTE: The interviews in this DVD have not been translated into English \u300C\u611B\u3055\u308C\u618E\u307E\u308C\u308B\u30D2\u30FC\u30EB\u300D\u3068\u81EA\u3089\u79F0\u3057\u3001\u6B63\u7D71\u6D3E\u30D7\u30ED\u30EC\u30B9\u304B\u3089\u30CF\u30FC\u30C9\u30B3\u30A2\u30DE\u30C3\u30C1\u307E\u3067\u69D8\u3005\u306A\u8A66\u5408\u3067\u591A\u304F\u306E\u30E9\u30A4\u30D0\u30EB\u305F\u3061\u3068\u540D\u52DD\u8CA0\u3092\u7E70\u308A\u3072\u308D\u3052\u3066\u3044\u308B\u9B54\u6027\u306E\u5973 \u5C3E\u5D0E\u9B54\u5F13\u3002 \u5C3E\u5D0E\u9B54\u5F13 \u304C\u30D7\u30ED\u30EC\u30B9\u30E9\u30FC\u3068\u3057\u3066\u958B\u82B1\u3057\u305F JWP \u65D7\u63DA\u3052\u304B\u3089\u5168\u65E5\u672C\u5973\u5B50\u30D7\u30ED\u30EC\u30B9\u3068\u306E\u5BFE\u6297\u6226\u307E\u3067\u306E\u521D DVD \u5316 13 \u8A66\u5408\u3092\u542B 25 \u8A66\u5408\u53CE\u9332 JWP \u6642\u4EE3\u3092\u632F\u308A\u8FD4\u3063\u305F\u30ED\u30F3\u30B0\u30A4\u30F3\u30BF\u30D3\u30E5\u30FC\u3082\u53CE\u9332\u3002 \u30BF\u30A4\u30CA\u30DE\u30A4\u30C8\u95A2\u897F\u3001\u30AD\u30E5\u30FC\u30C6\u30A3\u30FC\u9234\u6728\u3001\u798F\u5CA1\u6676\u3001\u4E95\u4E0A\u8CB4\u5B50\u3001\u5317\u6597\u6676\u7B49\u3068\u306E\u540D\u52DD\u8CA0\u304C\u7526\u308B She calls herself the \u201CBeloved and hated heel\u201D. The devilish woman who fights many of her rivals across various bouts from traditional to hardcore wrestling. Mayumi Ozaki. From the rise of JWP to the war against rival promotion AJW, 13 full matches, 25 edited matches, and long interviews looking back into her time i",
-          "runtimeMinutes": 9,
-          "streamUrl": "https://archive.org/download/ozaki_devilishness_jwp1/20%20-%20Mayumi%20Ozaki%20%26%20Cuty%20Suzuki%20%26%20Dynamite%20Kansai%20%26%20Hikari%20Fukuoka%20vs.%20Aja%20Kong%20%26%20Kyoko%20Inoue%20%26%20Takako%20Inoue%20%26%20Sakie%20Hasegawa%20(1993.7.31).mp4",
-          "format": "mp4",
-          "fileSizeBytes": 53456657,
-          "durationSeconds": 549,
-          "stillUrl": "https://archive.org/download/ozaki_devilishness_jwp1/ozaki_devilishness_jwp1.thumbs/27%20-%20Mayumi%20Ozaki%20%26%20Devil%20Masami%20vs.%20Hikari%20Fukuoka%20%26%20Suzuka%20Minami%20(1994.7.10)_000212.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 15,
-          "title": "23   Mayumi Ozaki vs. Akira Hokuto (1993.11.18)",
-          "overview": "NOTE: The interviews in this DVD have not been translated into English \u300C\u611B\u3055\u308C\u618E\u307E\u308C\u308B\u30D2\u30FC\u30EB\u300D\u3068\u81EA\u3089\u79F0\u3057\u3001\u6B63\u7D71\u6D3E\u30D7\u30ED\u30EC\u30B9\u304B\u3089\u30CF\u30FC\u30C9\u30B3\u30A2\u30DE\u30C3\u30C1\u307E\u3067\u69D8\u3005\u306A\u8A66\u5408\u3067\u591A\u304F\u306E\u30E9\u30A4\u30D0\u30EB\u305F\u3061\u3068\u540D\u52DD\u8CA0\u3092\u7E70\u308A\u3072\u308D\u3052\u3066\u3044\u308B\u9B54\u6027\u306E\u5973 \u5C3E\u5D0E\u9B54\u5F13\u3002 \u5C3E\u5D0E\u9B54\u5F13 \u304C\u30D7\u30ED\u30EC\u30B9\u30E9\u30FC\u3068\u3057\u3066\u958B\u82B1\u3057\u305F JWP \u65D7\u63DA\u3052\u304B\u3089\u5168\u65E5\u672C\u5973\u5B50\u30D7\u30ED\u30EC\u30B9\u3068\u306E\u5BFE\u6297\u6226\u307E\u3067\u306E\u521D DVD \u5316 13 \u8A66\u5408\u3092\u542B 25 \u8A66\u5408\u53CE\u9332 JWP \u6642\u4EE3\u3092\u632F\u308A\u8FD4\u3063\u305F\u30ED\u30F3\u30B0\u30A4\u30F3\u30BF\u30D3\u30E5\u30FC\u3082\u53CE\u9332\u3002 \u30BF\u30A4\u30CA\u30DE\u30A4\u30C8\u95A2\u897F\u3001\u30AD\u30E5\u30FC\u30C6\u30A3\u30FC\u9234\u6728\u3001\u798F\u5CA1\u6676\u3001\u4E95\u4E0A\u8CB4\u5B50\u3001\u5317\u6597\u6676\u7B49\u3068\u306E\u540D\u52DD\u8CA0\u304C\u7526\u308B She calls herself the \u201CBeloved and hated heel\u201D. The devilish woman who fights many of her rivals across various bouts from traditional to hardcore wrestling. Mayumi Ozaki. From the rise of JWP to the war against rival promotion AJW, 13 full matches, 25 edited matches, and long interviews looking back into her time i",
-          "runtimeMinutes": 21,
-          "streamUrl": "https://archive.org/download/ozaki_devilishness_jwp1/23%20-%20Mayumi%20Ozaki%20vs.%20Akira%20Hokuto%20(1993.11.18).mp4",
-          "format": "mp4",
-          "fileSizeBytes": 125010330,
-          "durationSeconds": 1283,
-          "stillUrl": "https://archive.org/download/ozaki_devilishness_jwp1/ozaki_devilishness_jwp1.thumbs/27%20-%20Mayumi%20Ozaki%20%26%20Devil%20Masami%20vs.%20Hikari%20Fukuoka%20%26%20Suzuka%20Minami%20(1994.7.10)_000212.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 16,
-          "title": "24   Mayumi Ozaki vs. Devil Masami (1993.12.12)",
-          "overview": "NOTE: The interviews in this DVD have not been translated into English \u300C\u611B\u3055\u308C\u618E\u307E\u308C\u308B\u30D2\u30FC\u30EB\u300D\u3068\u81EA\u3089\u79F0\u3057\u3001\u6B63\u7D71\u6D3E\u30D7\u30ED\u30EC\u30B9\u304B\u3089\u30CF\u30FC\u30C9\u30B3\u30A2\u30DE\u30C3\u30C1\u307E\u3067\u69D8\u3005\u306A\u8A66\u5408\u3067\u591A\u304F\u306E\u30E9\u30A4\u30D0\u30EB\u305F\u3061\u3068\u540D\u52DD\u8CA0\u3092\u7E70\u308A\u3072\u308D\u3052\u3066\u3044\u308B\u9B54\u6027\u306E\u5973 \u5C3E\u5D0E\u9B54\u5F13\u3002 \u5C3E\u5D0E\u9B54\u5F13 \u304C\u30D7\u30ED\u30EC\u30B9\u30E9\u30FC\u3068\u3057\u3066\u958B\u82B1\u3057\u305F JWP \u65D7\u63DA\u3052\u304B\u3089\u5168\u65E5\u672C\u5973\u5B50\u30D7\u30ED\u30EC\u30B9\u3068\u306E\u5BFE\u6297\u6226\u307E\u3067\u306E\u521D DVD \u5316 13 \u8A66\u5408\u3092\u542B 25 \u8A66\u5408\u53CE\u9332 JWP \u6642\u4EE3\u3092\u632F\u308A\u8FD4\u3063\u305F\u30ED\u30F3\u30B0\u30A4\u30F3\u30BF\u30D3\u30E5\u30FC\u3082\u53CE\u9332\u3002 \u30BF\u30A4\u30CA\u30DE\u30A4\u30C8\u95A2\u897F\u3001\u30AD\u30E5\u30FC\u30C6\u30A3\u30FC\u9234\u6728\u3001\u798F\u5CA1\u6676\u3001\u4E95\u4E0A\u8CB4\u5B50\u3001\u5317\u6597\u6676\u7B49\u3068\u306E\u540D\u52DD\u8CA0\u304C\u7526\u308B She calls herself the \u201CBeloved and hated heel\u201D. The devilish woman who fights many of her rivals across various bouts from traditional to hardcore wrestling. Mayumi Ozaki. From the rise of JWP to the war against rival promotion AJW, 13 full matches, 25 edited matches, and long interviews looking back into her time i",
-          "runtimeMinutes": 16,
-          "streamUrl": "https://archive.org/download/ozaki_devilishness_jwp1/24%20-%20Mayumi%20Ozaki%20vs.%20Devil%20Masami%20(1993.12.12).mp4",
-          "format": "mp4",
-          "fileSizeBytes": 95062821,
-          "durationSeconds": 974,
-          "stillUrl": "https://archive.org/download/ozaki_devilishness_jwp1/ozaki_devilishness_jwp1.thumbs/27%20-%20Mayumi%20Ozaki%20%26%20Devil%20Masami%20vs.%20Hikari%20Fukuoka%20%26%20Suzuka%20Minami%20(1994.7.10)_000212.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 17,
-          "title": "26   Mayumi Ozaki vs. Hikari Fukuoka (1994.6.19)",
-          "overview": "NOTE: The interviews in this DVD have not been translated into English \u300C\u611B\u3055\u308C\u618E\u307E\u308C\u308B\u30D2\u30FC\u30EB\u300D\u3068\u81EA\u3089\u79F0\u3057\u3001\u6B63\u7D71\u6D3E\u30D7\u30ED\u30EC\u30B9\u304B\u3089\u30CF\u30FC\u30C9\u30B3\u30A2\u30DE\u30C3\u30C1\u307E\u3067\u69D8\u3005\u306A\u8A66\u5408\u3067\u591A\u304F\u306E\u30E9\u30A4\u30D0\u30EB\u305F\u3061\u3068\u540D\u52DD\u8CA0\u3092\u7E70\u308A\u3072\u308D\u3052\u3066\u3044\u308B\u9B54\u6027\u306E\u5973 \u5C3E\u5D0E\u9B54\u5F13\u3002 \u5C3E\u5D0E\u9B54\u5F13 \u304C\u30D7\u30ED\u30EC\u30B9\u30E9\u30FC\u3068\u3057\u3066\u958B\u82B1\u3057\u305F JWP \u65D7\u63DA\u3052\u304B\u3089\u5168\u65E5\u672C\u5973\u5B50\u30D7\u30ED\u30EC\u30B9\u3068\u306E\u5BFE\u6297\u6226\u307E\u3067\u306E\u521D DVD \u5316 13 \u8A66\u5408\u3092\u542B 25 \u8A66\u5408\u53CE\u9332 JWP \u6642\u4EE3\u3092\u632F\u308A\u8FD4\u3063\u305F\u30ED\u30F3\u30B0\u30A4\u30F3\u30BF\u30D3\u30E5\u30FC\u3082\u53CE\u9332\u3002 \u30BF\u30A4\u30CA\u30DE\u30A4\u30C8\u95A2\u897F\u3001\u30AD\u30E5\u30FC\u30C6\u30A3\u30FC\u9234\u6728\u3001\u798F\u5CA1\u6676\u3001\u4E95\u4E0A\u8CB4\u5B50\u3001\u5317\u6597\u6676\u7B49\u3068\u306E\u540D\u52DD\u8CA0\u304C\u7526\u308B She calls herself the \u201CBeloved and hated heel\u201D. The devilish woman who fights many of her rivals across various bouts from traditional to hardcore wrestling. Mayumi Ozaki. From the rise of JWP to the war against rival promotion AJW, 13 full matches, 25 edited matches, and long interviews looking back into her time i",
-          "runtimeMinutes": 13,
-          "streamUrl": "https://archive.org/download/ozaki_devilishness_jwp1/26%20-%20Mayumi%20Ozaki%20vs.%20Hikari%20Fukuoka%20(1994.6.19).mp4",
-          "format": "mp4",
-          "fileSizeBytes": 78849343,
-          "durationSeconds": 810,
-          "stillUrl": "https://archive.org/download/ozaki_devilishness_jwp1/ozaki_devilishness_jwp1.thumbs/27%20-%20Mayumi%20Ozaki%20%26%20Devil%20Masami%20vs.%20Hikari%20Fukuoka%20%26%20Suzuka%20Minami%20(1994.7.10)_000212.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 18,
-          "title": "27   Mayumi Ozaki & Devil Masami vs. Hikari Fukuoka & Suzuka Minami (1994.7.10)",
-          "overview": "NOTE: The interviews in this DVD have not been translated into English \u300C\u611B\u3055\u308C\u618E\u307E\u308C\u308B\u30D2\u30FC\u30EB\u300D\u3068\u81EA\u3089\u79F0\u3057\u3001\u6B63\u7D71\u6D3E\u30D7\u30ED\u30EC\u30B9\u304B\u3089\u30CF\u30FC\u30C9\u30B3\u30A2\u30DE\u30C3\u30C1\u307E\u3067\u69D8\u3005\u306A\u8A66\u5408\u3067\u591A\u304F\u306E\u30E9\u30A4\u30D0\u30EB\u305F\u3061\u3068\u540D\u52DD\u8CA0\u3092\u7E70\u308A\u3072\u308D\u3052\u3066\u3044\u308B\u9B54\u6027\u306E\u5973 \u5C3E\u5D0E\u9B54\u5F13\u3002 \u5C3E\u5D0E\u9B54\u5F13 \u304C\u30D7\u30ED\u30EC\u30B9\u30E9\u30FC\u3068\u3057\u3066\u958B\u82B1\u3057\u305F JWP \u65D7\u63DA\u3052\u304B\u3089\u5168\u65E5\u672C\u5973\u5B50\u30D7\u30ED\u30EC\u30B9\u3068\u306E\u5BFE\u6297\u6226\u307E\u3067\u306E\u521D DVD \u5316 13 \u8A66\u5408\u3092\u542B 25 \u8A66\u5408\u53CE\u9332 JWP \u6642\u4EE3\u3092\u632F\u308A\u8FD4\u3063\u305F\u30ED\u30F3\u30B0\u30A4\u30F3\u30BF\u30D3\u30E5\u30FC\u3082\u53CE\u9332\u3002 \u30BF\u30A4\u30CA\u30DE\u30A4\u30C8\u95A2\u897F\u3001\u30AD\u30E5\u30FC\u30C6\u30A3\u30FC\u9234\u6728\u3001\u798F\u5CA1\u6676\u3001\u4E95\u4E0A\u8CB4\u5B50\u3001\u5317\u6597\u6676\u7B49\u3068\u306E\u540D\u52DD\u8CA0\u304C\u7526\u308B She calls herself the \u201CBeloved and hated heel\u201D. The devilish woman who fights many of her rivals across various bouts from traditional to hardcore wrestling. Mayumi Ozaki. From the rise of JWP to the war against rival promotion AJW, 13 full matches, 25 edited matches, and long interviews looking back into her time i",
-          "runtimeMinutes": 10,
-          "streamUrl": "https://archive.org/download/ozaki_devilishness_jwp1/27%20-%20Mayumi%20Ozaki%20%26%20Devil%20Masami%20vs.%20Hikari%20Fukuoka%20%26%20Suzuka%20Minami%20(1994.7.10).mp4",
-          "format": "mp4",
-          "fileSizeBytes": 57133331,
-          "durationSeconds": 585,
-          "stillUrl": "https://archive.org/download/ozaki_devilishness_jwp1/ozaki_devilishness_jwp1.thumbs/27%20-%20Mayumi%20Ozaki%20%26%20Devil%20Masami%20vs.%20Hikari%20Fukuoka%20%26%20Suzuka%20Minami%20(1994.7.10)_000212.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 19,
-          "title": "28   Mayumi Ozaki vs. Cuty Suzuki (1994.8.8)",
-          "overview": "NOTE: The interviews in this DVD have not been translated into English \u300C\u611B\u3055\u308C\u618E\u307E\u308C\u308B\u30D2\u30FC\u30EB\u300D\u3068\u81EA\u3089\u79F0\u3057\u3001\u6B63\u7D71\u6D3E\u30D7\u30ED\u30EC\u30B9\u304B\u3089\u30CF\u30FC\u30C9\u30B3\u30A2\u30DE\u30C3\u30C1\u307E\u3067\u69D8\u3005\u306A\u8A66\u5408\u3067\u591A\u304F\u306E\u30E9\u30A4\u30D0\u30EB\u305F\u3061\u3068\u540D\u52DD\u8CA0\u3092\u7E70\u308A\u3072\u308D\u3052\u3066\u3044\u308B\u9B54\u6027\u306E\u5973 \u5C3E\u5D0E\u9B54\u5F13\u3002 \u5C3E\u5D0E\u9B54\u5F13 \u304C\u30D7\u30ED\u30EC\u30B9\u30E9\u30FC\u3068\u3057\u3066\u958B\u82B1\u3057\u305F JWP \u65D7\u63DA\u3052\u304B\u3089\u5168\u65E5\u672C\u5973\u5B50\u30D7\u30ED\u30EC\u30B9\u3068\u306E\u5BFE\u6297\u6226\u307E\u3067\u306E\u521D DVD \u5316 13 \u8A66\u5408\u3092\u542B 25 \u8A66\u5408\u53CE\u9332 JWP \u6642\u4EE3\u3092\u632F\u308A\u8FD4\u3063\u305F\u30ED\u30F3\u30B0\u30A4\u30F3\u30BF\u30D3\u30E5\u30FC\u3082\u53CE\u9332\u3002 \u30BF\u30A4\u30CA\u30DE\u30A4\u30C8\u95A2\u897F\u3001\u30AD\u30E5\u30FC\u30C6\u30A3\u30FC\u9234\u6728\u3001\u798F\u5CA1\u6676\u3001\u4E95\u4E0A\u8CB4\u5B50\u3001\u5317\u6597\u6676\u7B49\u3068\u306E\u540D\u52DD\u8CA0\u304C\u7526\u308B She calls herself the \u201CBeloved and hated heel\u201D. The devilish woman who fights many of her rivals across various bouts from traditional to hardcore wrestling. Mayumi Ozaki. From the rise of JWP to the war against rival promotion AJW, 13 full matches, 25 edited matches, and long interviews looking back into her time i",
-          "runtimeMinutes": 11,
-          "streamUrl": "https://archive.org/download/ozaki_devilishness_jwp1/28%20-%20Mayumi%20Ozaki%20vs.%20Cuty%20Suzuki%20(1994.8.8).mp4",
-          "format": "mp4",
-          "fileSizeBytes": 65247894,
-          "durationSeconds": 670,
-          "stillUrl": "https://archive.org/download/ozaki_devilishness_jwp1/ozaki_devilishness_jwp1.thumbs/27%20-%20Mayumi%20Ozaki%20%26%20Devil%20Masami%20vs.%20Hikari%20Fukuoka%20%26%20Suzuka%20Minami%20(1994.7.10)_000212.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 20,
-          "title": "29   Mayumi Ozaki vs. Candy Okutsu (1994.9.18)",
-          "overview": "NOTE: The interviews in this DVD have not been translated into English \u300C\u611B\u3055\u308C\u618E\u307E\u308C\u308B\u30D2\u30FC\u30EB\u300D\u3068\u81EA\u3089\u79F0\u3057\u3001\u6B63\u7D71\u6D3E\u30D7\u30ED\u30EC\u30B9\u304B\u3089\u30CF\u30FC\u30C9\u30B3\u30A2\u30DE\u30C3\u30C1\u307E\u3067\u69D8\u3005\u306A\u8A66\u5408\u3067\u591A\u304F\u306E\u30E9\u30A4\u30D0\u30EB\u305F\u3061\u3068\u540D\u52DD\u8CA0\u3092\u7E70\u308A\u3072\u308D\u3052\u3066\u3044\u308B\u9B54\u6027\u306E\u5973 \u5C3E\u5D0E\u9B54\u5F13\u3002 \u5C3E\u5D0E\u9B54\u5F13 \u304C\u30D7\u30ED\u30EC\u30B9\u30E9\u30FC\u3068\u3057\u3066\u958B\u82B1\u3057\u305F JWP \u65D7\u63DA\u3052\u304B\u3089\u5168\u65E5\u672C\u5973\u5B50\u30D7\u30ED\u30EC\u30B9\u3068\u306E\u5BFE\u6297\u6226\u307E\u3067\u306E\u521D DVD \u5316 13 \u8A66\u5408\u3092\u542B 25 \u8A66\u5408\u53CE\u9332 JWP \u6642\u4EE3\u3092\u632F\u308A\u8FD4\u3063\u305F\u30ED\u30F3\u30B0\u30A4\u30F3\u30BF\u30D3\u30E5\u30FC\u3082\u53CE\u9332\u3002 \u30BF\u30A4\u30CA\u30DE\u30A4\u30C8\u95A2\u897F\u3001\u30AD\u30E5\u30FC\u30C6\u30A3\u30FC\u9234\u6728\u3001\u798F\u5CA1\u6676\u3001\u4E95\u4E0A\u8CB4\u5B50\u3001\u5317\u6597\u6676\u7B49\u3068\u306E\u540D\u52DD\u8CA0\u304C\u7526\u308B She calls herself the \u201CBeloved and hated heel\u201D. The devilish woman who fights many of her rivals across various bouts from traditional to hardcore wrestling. Mayumi Ozaki. From the rise of JWP to the war against rival promotion AJW, 13 full matches, 25 edited matches, and long interviews looking back into her time i",
-          "runtimeMinutes": 5,
-          "streamUrl": "https://archive.org/download/ozaki_devilishness_jwp1/29%20-%20Mayumi%20Ozaki%20vs.%20Candy%20Okutsu%20(1994.9.18).mp4",
-          "format": "mp4",
-          "fileSizeBytes": 29666726,
-          "durationSeconds": 304,
-          "stillUrl": "https://archive.org/download/ozaki_devilishness_jwp1/ozaki_devilishness_jwp1.thumbs/27%20-%20Mayumi%20Ozaki%20%26%20Devil%20Masami%20vs.%20Hikari%20Fukuoka%20%26%20Suzuka%20Minami%20(1994.7.10)_000212.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 21,
-          "title": "30   Mayumi Ozaki vs. Hikari Fukuoka (1994.9.25)",
-          "overview": "NOTE: The interviews in this DVD have not been translated into English \u300C\u611B\u3055\u308C\u618E\u307E\u308C\u308B\u30D2\u30FC\u30EB\u300D\u3068\u81EA\u3089\u79F0\u3057\u3001\u6B63\u7D71\u6D3E\u30D7\u30ED\u30EC\u30B9\u304B\u3089\u30CF\u30FC\u30C9\u30B3\u30A2\u30DE\u30C3\u30C1\u307E\u3067\u69D8\u3005\u306A\u8A66\u5408\u3067\u591A\u304F\u306E\u30E9\u30A4\u30D0\u30EB\u305F\u3061\u3068\u540D\u52DD\u8CA0\u3092\u7E70\u308A\u3072\u308D\u3052\u3066\u3044\u308B\u9B54\u6027\u306E\u5973 \u5C3E\u5D0E\u9B54\u5F13\u3002 \u5C3E\u5D0E\u9B54\u5F13 \u304C\u30D7\u30ED\u30EC\u30B9\u30E9\u30FC\u3068\u3057\u3066\u958B\u82B1\u3057\u305F JWP \u65D7\u63DA\u3052\u304B\u3089\u5168\u65E5\u672C\u5973\u5B50\u30D7\u30ED\u30EC\u30B9\u3068\u306E\u5BFE\u6297\u6226\u307E\u3067\u306E\u521D DVD \u5316 13 \u8A66\u5408\u3092\u542B 25 \u8A66\u5408\u53CE\u9332 JWP \u6642\u4EE3\u3092\u632F\u308A\u8FD4\u3063\u305F\u30ED\u30F3\u30B0\u30A4\u30F3\u30BF\u30D3\u30E5\u30FC\u3082\u53CE\u9332\u3002 \u30BF\u30A4\u30CA\u30DE\u30A4\u30C8\u95A2\u897F\u3001\u30AD\u30E5\u30FC\u30C6\u30A3\u30FC\u9234\u6728\u3001\u798F\u5CA1\u6676\u3001\u4E95\u4E0A\u8CB4\u5B50\u3001\u5317\u6597\u6676\u7B49\u3068\u306E\u540D\u52DD\u8CA0\u304C\u7526\u308B She calls herself the \u201CBeloved and hated heel\u201D. The devilish woman who fights many of her rivals across various bouts from traditional to hardcore wrestling. Mayumi Ozaki. From the rise of JWP to the war against rival promotion AJW, 13 full matches, 25 edited matches, and long interviews looking back into her time i",
-          "runtimeMinutes": 7,
-          "streamUrl": "https://archive.org/download/ozaki_devilishness_jwp1/30%20-%20Mayumi%20Ozaki%20vs.%20Hikari%20Fukuoka%20(1994.9.25).mp4",
-          "format": "mp4",
-          "fileSizeBytes": 38490912,
-          "durationSeconds": 397,
-          "stillUrl": "https://archive.org/download/ozaki_devilishness_jwp1/ozaki_devilishness_jwp1.thumbs/27%20-%20Mayumi%20Ozaki%20%26%20Devil%20Masami%20vs.%20Hikari%20Fukuoka%20%26%20Suzuka%20Minami%20(1994.7.10)_000212.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 22,
-          "title": "32   Mayumi Ozaki vs. KAORU (1994.10.20)",
-          "overview": "NOTE: The interviews in this DVD have not been translated into English \u300C\u611B\u3055\u308C\u618E\u307E\u308C\u308B\u30D2\u30FC\u30EB\u300D\u3068\u81EA\u3089\u79F0\u3057\u3001\u6B63\u7D71\u6D3E\u30D7\u30ED\u30EC\u30B9\u304B\u3089\u30CF\u30FC\u30C9\u30B3\u30A2\u30DE\u30C3\u30C1\u307E\u3067\u69D8\u3005\u306A\u8A66\u5408\u3067\u591A\u304F\u306E\u30E9\u30A4\u30D0\u30EB\u305F\u3061\u3068\u540D\u52DD\u8CA0\u3092\u7E70\u308A\u3072\u308D\u3052\u3066\u3044\u308B\u9B54\u6027\u306E\u5973 \u5C3E\u5D0E\u9B54\u5F13\u3002 \u5C3E\u5D0E\u9B54\u5F13 \u304C\u30D7\u30ED\u30EC\u30B9\u30E9\u30FC\u3068\u3057\u3066\u958B\u82B1\u3057\u305F JWP \u65D7\u63DA\u3052\u304B\u3089\u5168\u65E5\u672C\u5973\u5B50\u30D7\u30ED\u30EC\u30B9\u3068\u306E\u5BFE\u6297\u6226\u307E\u3067\u306E\u521D DVD \u5316 13 \u8A66\u5408\u3092\u542B 25 \u8A66\u5408\u53CE\u9332 JWP \u6642\u4EE3\u3092\u632F\u308A\u8FD4\u3063\u305F\u30ED\u30F3\u30B0\u30A4\u30F3\u30BF\u30D3\u30E5\u30FC\u3082\u53CE\u9332\u3002 \u30BF\u30A4\u30CA\u30DE\u30A4\u30C8\u95A2\u897F\u3001\u30AD\u30E5\u30FC\u30C6\u30A3\u30FC\u9234\u6728\u3001\u798F\u5CA1\u6676\u3001\u4E95\u4E0A\u8CB4\u5B50\u3001\u5317\u6597\u6676\u7B49\u3068\u306E\u540D\u52DD\u8CA0\u304C\u7526\u308B She calls herself the \u201CBeloved and hated heel\u201D. The devilish woman who fights many of her rivals across various bouts from traditional to hardcore wrestling. Mayumi Ozaki. From the rise of JWP to the war against rival promotion AJW, 13 full matches, 25 edited matches, and long interviews looking back into her time i",
-          "runtimeMinutes": 5,
-          "streamUrl": "https://archive.org/download/ozaki_devilishness_jwp1/32%20-%20Mayumi%20Ozaki%20vs.%20KAORU%20(1994.10.20).mp4",
-          "format": "mp4",
-          "fileSizeBytes": 27642061,
-          "durationSeconds": 285,
-          "stillUrl": "https://archive.org/download/ozaki_devilishness_jwp1/ozaki_devilishness_jwp1.thumbs/27%20-%20Mayumi%20Ozaki%20%26%20Devil%20Masami%20vs.%20Hikari%20Fukuoka%20%26%20Suzuka%20Minami%20(1994.7.10)_000212.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 23,
-          "title": "34   Mayumi Ozaki & Hikari Fukuoka vs. Mima Shimoda & Etsuko Mita (JWP Tag Titles) (1995.1.8)",
-          "overview": "NOTE: The interviews in this DVD have not been translated into English \u300C\u611B\u3055\u308C\u618E\u307E\u308C\u308B\u30D2\u30FC\u30EB\u300D\u3068\u81EA\u3089\u79F0\u3057\u3001\u6B63\u7D71\u6D3E\u30D7\u30ED\u30EC\u30B9\u304B\u3089\u30CF\u30FC\u30C9\u30B3\u30A2\u30DE\u30C3\u30C1\u307E\u3067\u69D8\u3005\u306A\u8A66\u5408\u3067\u591A\u304F\u306E\u30E9\u30A4\u30D0\u30EB\u305F\u3061\u3068\u540D\u52DD\u8CA0\u3092\u7E70\u308A\u3072\u308D\u3052\u3066\u3044\u308B\u9B54\u6027\u306E\u5973 \u5C3E\u5D0E\u9B54\u5F13\u3002 \u5C3E\u5D0E\u9B54\u5F13 \u304C\u30D7\u30ED\u30EC\u30B9\u30E9\u30FC\u3068\u3057\u3066\u958B\u82B1\u3057\u305F JWP \u65D7\u63DA\u3052\u304B\u3089\u5168\u65E5\u672C\u5973\u5B50\u30D7\u30ED\u30EC\u30B9\u3068\u306E\u5BFE\u6297\u6226\u307E\u3067\u306E\u521D DVD \u5316 13 \u8A66\u5408\u3092\u542B 25 \u8A66\u5408\u53CE\u9332 JWP \u6642\u4EE3\u3092\u632F\u308A\u8FD4\u3063\u305F\u30ED\u30F3\u30B0\u30A4\u30F3\u30BF\u30D3\u30E5\u30FC\u3082\u53CE\u9332\u3002 \u30BF\u30A4\u30CA\u30DE\u30A4\u30C8\u95A2\u897F\u3001\u30AD\u30E5\u30FC\u30C6\u30A3\u30FC\u9234\u6728\u3001\u798F\u5CA1\u6676\u3001\u4E95\u4E0A\u8CB4\u5B50\u3001\u5317\u6597\u6676\u7B49\u3068\u306E\u540D\u52DD\u8CA0\u304C\u7526\u308B She calls herself the \u201CBeloved and hated heel\u201D. The devilish woman who fights many of her rivals across various bouts from traditional to hardcore wrestling. Mayumi Ozaki. From the rise of JWP to the war against rival promotion AJW, 13 full matches, 25 edited matches, and long interviews looking back into her time i",
-          "runtimeMinutes": 10,
-          "streamUrl": "https://archive.org/download/ozaki_devilishness_jwp1/34%20-%20Mayumi%20Ozaki%20%26%20Hikari%20Fukuoka%20vs.%20Mima%20Shimoda%20%26%20Etsuko%20Mita%20(JWP%20Tag%20Titles)%20(1995.1.8).mp4",
-          "format": "mp4",
-          "fileSizeBytes": 61253220,
-          "durationSeconds": 629,
-          "stillUrl": "https://archive.org/download/ozaki_devilishness_jwp1/ozaki_devilishness_jwp1.thumbs/27%20-%20Mayumi%20Ozaki%20%26%20Devil%20Masami%20vs.%20Hikari%20Fukuoka%20%26%20Suzuka%20Minami%20(1994.7.10)_000212.jpg",
-          "subtitles": []
-        }
-      ]
-    },
-    {
-      "externalRef": "ia-series:fuun-lionmaru-raw",
-      "sourceSite": "Internet Archive TV",
-      "title": "Fuun Lion-Maru: The Complete Series [Raw Collection]",
-      "overview": "Here is the raw episodes of Fuun Lion-Maru.",
-      "firstAirYear": 2025,
-      "language": "ja",
-      "posterUrl": "https://archive.org/download/fuun-lionmaru-raw/fuun-lionmaru-raw.thumbs/Fuun%20Lionmaru%2020_000493.jpg",
-      "backdropUrl": "https://archive.org/download/fuun-lionmaru-raw/fuun-lionmaru-raw.thumbs/Fuun%20Lionmaru%2020_000493.jpg",
-      "rating": 7.8,
-      "genres": [
-        "Drama"
-      ],
-      "episodes": [
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 1,
-          "title": "Fuun Lionmaru 01",
-          "overview": "Here is the raw episodes of Fuun Lion-Maru.",
-          "runtimeMinutes": 25,
-          "streamUrl": "https://ia601500.us.archive.org/21/items/fuun-lionmaru-raw/Fuun%20Lionmaru%2001.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 144854265,
-          "durationSeconds": 1502,
-          "stillUrl": "https://archive.org/download/fuun-lionmaru-raw/fuun-lionmaru-raw.thumbs/Fuun%20Lionmaru%2020_000493.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 2,
-          "title": "Fuun Lionmaru 02",
-          "overview": "Here is the raw episodes of Fuun Lion-Maru.",
-          "runtimeMinutes": 25,
-          "streamUrl": "https://archive.org/download/fuun-lionmaru-raw/Fuun%20Lionmaru%2002.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 144842460,
-          "durationSeconds": 1502,
-          "stillUrl": "https://archive.org/download/fuun-lionmaru-raw/fuun-lionmaru-raw.thumbs/Fuun%20Lionmaru%2020_000493.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 3,
-          "title": "Fuun Lionmaru 03",
-          "overview": "Here is the raw episodes of Fuun Lion-Maru.",
-          "runtimeMinutes": 25,
-          "streamUrl": "https://archive.org/download/fuun-lionmaru-raw/Fuun%20Lionmaru%2003.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 144699396,
-          "durationSeconds": 1502,
-          "stillUrl": "https://archive.org/download/fuun-lionmaru-raw/fuun-lionmaru-raw.thumbs/Fuun%20Lionmaru%2020_000493.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 4,
-          "title": "Fuun Lionmaru 04",
-          "overview": "Here is the raw episodes of Fuun Lion-Maru.",
-          "runtimeMinutes": 24,
-          "streamUrl": "https://archive.org/download/fuun-lionmaru-raw/Fuun%20Lionmaru%2004.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 139869555,
-          "durationSeconds": 1447,
-          "stillUrl": "https://archive.org/download/fuun-lionmaru-raw/fuun-lionmaru-raw.thumbs/Fuun%20Lionmaru%2020_000493.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 5,
-          "title": "Fuun Lionmaru 05",
-          "overview": "Here is the raw episodes of Fuun Lion-Maru.",
-          "runtimeMinutes": 25,
-          "streamUrl": "https://archive.org/download/fuun-lionmaru-raw/Fuun%20Lionmaru%2005.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 141781732,
-          "durationSeconds": 1473,
-          "stillUrl": "https://archive.org/download/fuun-lionmaru-raw/fuun-lionmaru-raw.thumbs/Fuun%20Lionmaru%2020_000493.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 6,
-          "title": "Fuun Lionmaru 06",
-          "overview": "Here is the raw episodes of Fuun Lion-Maru.",
-          "runtimeMinutes": 25,
-          "streamUrl": "https://archive.org/download/fuun-lionmaru-raw/Fuun%20Lionmaru%2006.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 144705469,
-          "durationSeconds": 1503,
-          "stillUrl": "https://archive.org/download/fuun-lionmaru-raw/fuun-lionmaru-raw.thumbs/Fuun%20Lionmaru%2020_000493.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 7,
-          "title": "Fuun Lionmaru 07",
-          "overview": "Here is the raw episodes of Fuun Lion-Maru.",
-          "runtimeMinutes": 25,
-          "streamUrl": "https://archive.org/download/fuun-lionmaru-raw/Fuun%20Lionmaru%2007.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 145104117,
-          "durationSeconds": 1503,
-          "stillUrl": "https://archive.org/download/fuun-lionmaru-raw/fuun-lionmaru-raw.thumbs/Fuun%20Lionmaru%2020_000493.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 8,
-          "title": "Fuun Lionmaru 08",
-          "overview": "Here is the raw episodes of Fuun Lion-Maru.",
-          "runtimeMinutes": 25,
-          "streamUrl": "https://archive.org/download/fuun-lionmaru-raw/Fuun%20Lionmaru%2008.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 145444233,
-          "durationSeconds": 1503,
-          "stillUrl": "https://archive.org/download/fuun-lionmaru-raw/fuun-lionmaru-raw.thumbs/Fuun%20Lionmaru%2020_000493.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 9,
-          "title": "Fuun Lionmaru 09",
-          "overview": "Here is the raw episodes of Fuun Lion-Maru.",
-          "runtimeMinutes": 25,
-          "streamUrl": "https://archive.org/download/fuun-lionmaru-raw/Fuun%20Lionmaru%2009.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 144945166,
-          "durationSeconds": 1503,
-          "stillUrl": "https://archive.org/download/fuun-lionmaru-raw/fuun-lionmaru-raw.thumbs/Fuun%20Lionmaru%2020_000493.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 10,
-          "title": "Fuun Lionmaru 10",
-          "overview": "Here is the raw episodes of Fuun Lion-Maru.",
-          "runtimeMinutes": 25,
-          "streamUrl": "https://archive.org/download/fuun-lionmaru-raw/Fuun%20Lionmaru%2010.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 145285893,
-          "durationSeconds": 1503,
-          "stillUrl": "https://archive.org/download/fuun-lionmaru-raw/fuun-lionmaru-raw.thumbs/Fuun%20Lionmaru%2020_000493.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 11,
-          "title": "Fuun Lionmaru 11",
-          "overview": "Here is the raw episodes of Fuun Lion-Maru.",
-          "runtimeMinutes": 25,
-          "streamUrl": "https://archive.org/download/fuun-lionmaru-raw/Fuun%20Lionmaru%2011.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 144941772,
-          "durationSeconds": 1503,
-          "stillUrl": "https://archive.org/download/fuun-lionmaru-raw/fuun-lionmaru-raw.thumbs/Fuun%20Lionmaru%2020_000493.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 12,
-          "title": "Fuun Lionmaru 12",
-          "overview": "Here is the raw episodes of Fuun Lion-Maru.",
-          "runtimeMinutes": 25,
-          "streamUrl": "https://archive.org/download/fuun-lionmaru-raw/Fuun%20Lionmaru%2012.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 144914609,
-          "durationSeconds": 1503,
-          "stillUrl": "https://archive.org/download/fuun-lionmaru-raw/fuun-lionmaru-raw.thumbs/Fuun%20Lionmaru%2020_000493.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 13,
-          "title": "Fuun Lionmaru 13",
-          "overview": "Here is the raw episodes of Fuun Lion-Maru.",
-          "runtimeMinutes": 25,
-          "streamUrl": "https://archive.org/download/fuun-lionmaru-raw/Fuun%20Lionmaru%2013.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 145031354,
-          "durationSeconds": 1503,
-          "stillUrl": "https://archive.org/download/fuun-lionmaru-raw/fuun-lionmaru-raw.thumbs/Fuun%20Lionmaru%2020_000493.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 14,
-          "title": "Fuun Lionmaru 14",
-          "overview": "Here is the raw episodes of Fuun Lion-Maru.",
-          "runtimeMinutes": 25,
-          "streamUrl": "https://archive.org/download/fuun-lionmaru-raw/Fuun%20Lionmaru%2014.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 144956151,
-          "durationSeconds": 1503,
-          "stillUrl": "https://archive.org/download/fuun-lionmaru-raw/fuun-lionmaru-raw.thumbs/Fuun%20Lionmaru%2020_000493.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 15,
-          "title": "Fuun Lionmaru 15",
-          "overview": "Here is the raw episodes of Fuun Lion-Maru.",
-          "runtimeMinutes": 25,
-          "streamUrl": "https://archive.org/download/fuun-lionmaru-raw/Fuun%20Lionmaru%2015.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 144986061,
-          "durationSeconds": 1503,
-          "stillUrl": "https://archive.org/download/fuun-lionmaru-raw/fuun-lionmaru-raw.thumbs/Fuun%20Lionmaru%2020_000493.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 16,
-          "title": "Fuun Lionmaru 16",
-          "overview": "Here is the raw episodes of Fuun Lion-Maru.",
-          "runtimeMinutes": 25,
-          "streamUrl": "https://archive.org/download/fuun-lionmaru-raw/Fuun%20Lionmaru%2016.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 144753721,
-          "durationSeconds": 1503,
-          "stillUrl": "https://archive.org/download/fuun-lionmaru-raw/fuun-lionmaru-raw.thumbs/Fuun%20Lionmaru%2020_000493.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 17,
-          "title": "Fuun Lionmaru 17",
-          "overview": "Here is the raw episodes of Fuun Lion-Maru.",
-          "runtimeMinutes": 25,
-          "streamUrl": "https://archive.org/download/fuun-lionmaru-raw/Fuun%20Lionmaru%2017.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 145024585,
-          "durationSeconds": 1503,
-          "stillUrl": "https://archive.org/download/fuun-lionmaru-raw/fuun-lionmaru-raw.thumbs/Fuun%20Lionmaru%2020_000493.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 18,
-          "title": "Fuun Lionmaru 18",
-          "overview": "Here is the raw episodes of Fuun Lion-Maru.",
-          "runtimeMinutes": 25,
-          "streamUrl": "https://archive.org/download/fuun-lionmaru-raw/Fuun%20Lionmaru%2018.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 145126540,
-          "durationSeconds": 1503,
-          "stillUrl": "https://archive.org/download/fuun-lionmaru-raw/fuun-lionmaru-raw.thumbs/Fuun%20Lionmaru%2020_000493.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 19,
-          "title": "Fuun Lionmaru 19",
-          "overview": "Here is the raw episodes of Fuun Lion-Maru.",
-          "runtimeMinutes": 25,
-          "streamUrl": "https://archive.org/download/fuun-lionmaru-raw/Fuun%20Lionmaru%2019.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 145016735,
-          "durationSeconds": 1503,
-          "stillUrl": "https://archive.org/download/fuun-lionmaru-raw/fuun-lionmaru-raw.thumbs/Fuun%20Lionmaru%2020_000493.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 20,
-          "title": "Fuun Lionmaru 20",
-          "overview": "Here is the raw episodes of Fuun Lion-Maru.",
-          "runtimeMinutes": 25,
-          "streamUrl": "https://archive.org/download/fuun-lionmaru-raw/Fuun%20Lionmaru%2020.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 145158976,
-          "durationSeconds": 1503,
-          "stillUrl": "https://archive.org/download/fuun-lionmaru-raw/fuun-lionmaru-raw.thumbs/Fuun%20Lionmaru%2020_000493.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 21,
-          "title": "Fuun Lionmaru 21",
-          "overview": "Here is the raw episodes of Fuun Lion-Maru.",
-          "runtimeMinutes": 25,
-          "streamUrl": "https://archive.org/download/fuun-lionmaru-raw/Fuun%20Lionmaru%2021.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 145000666,
-          "durationSeconds": 1503,
-          "stillUrl": "https://archive.org/download/fuun-lionmaru-raw/fuun-lionmaru-raw.thumbs/Fuun%20Lionmaru%2020_000493.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 22,
-          "title": "Fuun Lionmaru 22",
-          "overview": "Here is the raw episodes of Fuun Lion-Maru.",
-          "runtimeMinutes": 24,
-          "streamUrl": "https://archive.org/download/fuun-lionmaru-raw/Fuun%20Lionmaru%2022.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 142160477,
-          "durationSeconds": 1469,
-          "stillUrl": "https://archive.org/download/fuun-lionmaru-raw/fuun-lionmaru-raw.thumbs/Fuun%20Lionmaru%2020_000493.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 23,
-          "title": "Fuun Lionmaru 23",
-          "overview": "Here is the raw episodes of Fuun Lion-Maru.",
-          "runtimeMinutes": 25,
-          "streamUrl": "https://archive.org/download/fuun-lionmaru-raw/Fuun%20Lionmaru%2023.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 144930810,
-          "durationSeconds": 1503,
-          "stillUrl": "https://archive.org/download/fuun-lionmaru-raw/fuun-lionmaru-raw.thumbs/Fuun%20Lionmaru%2020_000493.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 24,
-          "title": "Fuun Lionmaru 24",
-          "overview": "Here is the raw episodes of Fuun Lion-Maru.",
-          "runtimeMinutes": 25,
-          "streamUrl": "https://archive.org/download/fuun-lionmaru-raw/Fuun%20Lionmaru%2024.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 145067214,
-          "durationSeconds": 1503,
-          "stillUrl": "https://archive.org/download/fuun-lionmaru-raw/fuun-lionmaru-raw.thumbs/Fuun%20Lionmaru%2020_000493.jpg",
-          "subtitles": []
         }
       ]
     },
@@ -23452,334 +19027,6 @@ var SCRAPED_SEED = {
               "url": "https://archive.org/download/starsky-hutch-season-2/S02%20E24%20Murder%20On%20Stage%2017%20Part%20I.autogenerated.vtt"
             }
           ]
-        }
-      ]
-    },
-    {
-      "externalRef": "ia-series:twilight-zone-la-quatrieme-dimension-s-1-e-00-the-time-element-ep-pilote-vost-fr-1958",
-      "sourceSite": "Internet Archive TV",
-      "title": "The Twilight Zone \u2606 La Quatri\xE8me Dimension \u2606 V.F. \u2606 1959-1964",
-      "overview": "The Twilight Zone \u2606 La Quatri\xE8me Dimension \u2606 V.F. \u2606 1959-1964 La Quatri\xE8me Dimension ( The Twilight Zone ) est une s\xE9rie t\xE9l\xE9vis\xE9e am\xE9ricaine de science-fiction, en 138 \xE9pisodes de 25 minutes et 18 \xE9pisodes de 50 minutes, cr\xE9\xE9e par Rod Serling et diffus\xE9e entre le 2 octobre 1959 et le 19 juin 1964 sur le r\xE9seau CBS , occupant le cr\xE9neau horaire d\u2019 Alfred Hitchcock pr\xE9sente pass\xE9 sur une chaine concurrente. Cette s\xE9rie est consid\xE9r\xE9e comme l'un des plus beaux exemples de cr\xE9ativit\xE9 de la t\xE9l\xE9vision am\xE9ricaine, toujours c\xE9l\xE9br\xE9e des d\xE9cennies apr\xE8s sa cr\xE9ation. Saisons 1 \xE0 5 Saison 1 (1959-1960)",
-      "firstAirYear": 1959,
-      "language": "fr",
-      "posterUrl": "https://archive.org/download/twilight-zone-la-quatrieme-dimension-s-1-e-00-the-time-element-ep-pilote-vost-fr-1958/Twilight%20Zone%20%E2%98%86%20La%20Quatri%C3%A8me%20Dimension%20-%20(1959-1964).jpg",
-      "backdropUrl": "https://archive.org/download/twilight-zone-la-quatrieme-dimension-s-1-e-00-the-time-element-ep-pilote-vost-fr-1958/twilight-zone-la-quatrieme-dimension-s-1-e-00-the-time-element-ep-pilote-vost-fr-1958.thumbs/Twilight%20Zone%20-%20(La%20Quatri%C3%A8me%20Dimension)%20-%20S3E07%20-%20Vengeance%20d'Outre-Tombe%20(Grave)_001480.jpg",
-      "rating": 7.8,
-      "genres": [
-        "Drama"
-      ],
-      "episodes": [
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 0,
-          "title": "Twilight Zone   (La Quatri\xE8me Dimension)   S1E00   The Time Element   Ep Pilote   VOstFR 1958",
-          "overview": "The Twilight Zone \u2606 La Quatri\xE8me Dimension \u2606 V.F. \u2606 1959-1964 La Quatri\xE8me Dimension ( The Twilight Zone ) est une s\xE9rie t\xE9l\xE9vis\xE9e am\xE9ricaine de science-fiction, en 138 \xE9pisodes de 25 minutes et 18 \xE9pisodes de 50 minutes, cr\xE9\xE9e par Rod Serling et diffus\xE9e entre le 2 octobre 1959 et le 19 juin 1964 sur le r\xE9seau CBS , occupant le cr\xE9neau horaire d\u2019 Alfred Hitchcock pr\xE9sente pass\xE9 sur une chaine concurrente. Cette s\xE9rie est consid\xE9r\xE9e comme l'un des plus beaux exemples de cr\xE9ativit\xE9 de la t\xE9l\xE9vision am\xE9ricaine, toujours c\xE9l\xE9br\xE9e des d\xE9cennies apr\xE8s sa cr\xE9ation. Saisons 1 \xE0 5 Saison 1 (1959-1960)",
-          "runtimeMinutes": 52,
-          "streamUrl": "https://dn721907.ca.archive.org/0/items/twilight-zone-la-quatrieme-dimension-s-1-e-00-the-time-element-ep-pilote-vost-fr-1958/Twilight%20Zone%20-%20(La%20Quatri%C3%A8me%20Dimension)%20-%20S1E00%20-%20The%20Time%20Element%20-%20Ep%20Pilote%20-%20VOstFR%201958.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 325043800,
-          "durationSeconds": 3122,
-          "stillUrl": "https://archive.org/download/twilight-zone-la-quatrieme-dimension-s-1-e-00-the-time-element-ep-pilote-vost-fr-1958/twilight-zone-la-quatrieme-dimension-s-1-e-00-the-time-element-ep-pilote-vost-fr-1958.thumbs/Twilight%20Zone%20-%20(La%20Quatri%C3%A8me%20Dimension)%20-%20S3E07%20-%20Vengeance%20d'Outre-Tombe%20(Grave)_001480.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 1,
-          "title": "Twilight Zone   (La Quatri\xE8me Dimension)   S1E01   Solitude (Where is Everybody)",
-          "overview": "The Twilight Zone \u2606 La Quatri\xE8me Dimension \u2606 V.F. \u2606 1959-1964 La Quatri\xE8me Dimension ( The Twilight Zone ) est une s\xE9rie t\xE9l\xE9vis\xE9e am\xE9ricaine de science-fiction, en 138 \xE9pisodes de 25 minutes et 18 \xE9pisodes de 50 minutes, cr\xE9\xE9e par Rod Serling et diffus\xE9e entre le 2 octobre 1959 et le 19 juin 1964 sur le r\xE9seau CBS , occupant le cr\xE9neau horaire d\u2019 Alfred Hitchcock pr\xE9sente pass\xE9 sur une chaine concurrente. Cette s\xE9rie est consid\xE9r\xE9e comme l'un des plus beaux exemples de cr\xE9ativit\xE9 de la t\xE9l\xE9vision am\xE9ricaine, toujours c\xE9l\xE9br\xE9e des d\xE9cennies apr\xE8s sa cr\xE9ation. Saisons 1 \xE0 5 Saison 1 (1959-1960)",
-          "runtimeMinutes": 25,
-          "streamUrl": "https://archive.org/download/twilight-zone-la-quatrieme-dimension-s-1-e-00-the-time-element-ep-pilote-vost-fr-1958/Twilight%20Zone%20-%20(La%20Quatri%C3%A8me%20Dimension)%20-%20S1E01%20-%20Solitude%20(Where%20is%20Everybody).mp4",
-          "format": "mp4",
-          "fileSizeBytes": 250149338,
-          "durationSeconds": 1500,
-          "stillUrl": "https://archive.org/download/twilight-zone-la-quatrieme-dimension-s-1-e-00-the-time-element-ep-pilote-vost-fr-1958/twilight-zone-la-quatrieme-dimension-s-1-e-00-the-time-element-ep-pilote-vost-fr-1958.thumbs/Twilight%20Zone%20-%20(La%20Quatri%C3%A8me%20Dimension)%20-%20S3E07%20-%20Vengeance%20d'Outre-Tombe%20(Grave)_001480.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 2,
-          "title": "Twilight Zone   (La Quatri\xE8me Dimension)   S1E02   Pour Les Anges (One For The Angels)",
-          "overview": "The Twilight Zone \u2606 La Quatri\xE8me Dimension \u2606 V.F. \u2606 1959-1964 La Quatri\xE8me Dimension ( The Twilight Zone ) est une s\xE9rie t\xE9l\xE9vis\xE9e am\xE9ricaine de science-fiction, en 138 \xE9pisodes de 25 minutes et 18 \xE9pisodes de 50 minutes, cr\xE9\xE9e par Rod Serling et diffus\xE9e entre le 2 octobre 1959 et le 19 juin 1964 sur le r\xE9seau CBS , occupant le cr\xE9neau horaire d\u2019 Alfred Hitchcock pr\xE9sente pass\xE9 sur une chaine concurrente. Cette s\xE9rie est consid\xE9r\xE9e comme l'un des plus beaux exemples de cr\xE9ativit\xE9 de la t\xE9l\xE9vision am\xE9ricaine, toujours c\xE9l\xE9br\xE9e des d\xE9cennies apr\xE8s sa cr\xE9ation. Saisons 1 \xE0 5 Saison 1 (1959-1960)",
-          "runtimeMinutes": 25,
-          "streamUrl": "https://archive.org/download/twilight-zone-la-quatrieme-dimension-s-1-e-00-the-time-element-ep-pilote-vost-fr-1958/Twilight%20Zone%20-%20(La%20Quatri%C3%A8me%20Dimension)%20-%20S1E02%20-%20Pour%20Les%20Anges%20(One%20For%20The%20Angels).mp4",
-          "format": "mp4",
-          "fileSizeBytes": 191585583,
-          "durationSeconds": 1502,
-          "stillUrl": "https://archive.org/download/twilight-zone-la-quatrieme-dimension-s-1-e-00-the-time-element-ep-pilote-vost-fr-1958/twilight-zone-la-quatrieme-dimension-s-1-e-00-the-time-element-ep-pilote-vost-fr-1958.thumbs/Twilight%20Zone%20-%20(La%20Quatri%C3%A8me%20Dimension)%20-%20S3E07%20-%20Vengeance%20d'Outre-Tombe%20(Grave)_001480.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 3,
-          "title": "Twilight Zone   (La Quatri\xE8me Dimension)   S1E03   La Seconde Chance (Mr. Denton on Doomsday)",
-          "overview": "The Twilight Zone \u2606 La Quatri\xE8me Dimension \u2606 V.F. \u2606 1959-1964 La Quatri\xE8me Dimension ( The Twilight Zone ) est une s\xE9rie t\xE9l\xE9vis\xE9e am\xE9ricaine de science-fiction, en 138 \xE9pisodes de 25 minutes et 18 \xE9pisodes de 50 minutes, cr\xE9\xE9e par Rod Serling et diffus\xE9e entre le 2 octobre 1959 et le 19 juin 1964 sur le r\xE9seau CBS , occupant le cr\xE9neau horaire d\u2019 Alfred Hitchcock pr\xE9sente pass\xE9 sur une chaine concurrente. Cette s\xE9rie est consid\xE9r\xE9e comme l'un des plus beaux exemples de cr\xE9ativit\xE9 de la t\xE9l\xE9vision am\xE9ricaine, toujours c\xE9l\xE9br\xE9e des d\xE9cennies apr\xE8s sa cr\xE9ation. Saisons 1 \xE0 5 Saison 1 (1959-1960)",
-          "runtimeMinutes": 25,
-          "streamUrl": "https://archive.org/download/twilight-zone-la-quatrieme-dimension-s-1-e-00-the-time-element-ep-pilote-vost-fr-1958/Twilight%20Zone%20-%20(La%20Quatri%C3%A8me%20Dimension)%20-%20S1E03%20-%20La%20Seconde%20Chance%20(Mr.%20Denton%20on%20Doomsday).mp4",
-          "format": "mp4",
-          "fileSizeBytes": 153288026,
-          "durationSeconds": 1471,
-          "stillUrl": "https://archive.org/download/twilight-zone-la-quatrieme-dimension-s-1-e-00-the-time-element-ep-pilote-vost-fr-1958/twilight-zone-la-quatrieme-dimension-s-1-e-00-the-time-element-ep-pilote-vost-fr-1958.thumbs/Twilight%20Zone%20-%20(La%20Quatri%C3%A8me%20Dimension)%20-%20S3E07%20-%20Vengeance%20d'Outre-Tombe%20(Grave)_001480.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 4,
-          "title": "Twilight Zone   (La Quatri\xE8me Dimension)   S1E04   Du Succ\xE8s au D\xE9clin (The Sixteen Millimeter Shrine)",
-          "overview": "The Twilight Zone \u2606 La Quatri\xE8me Dimension \u2606 V.F. \u2606 1959-1964 La Quatri\xE8me Dimension ( The Twilight Zone ) est une s\xE9rie t\xE9l\xE9vis\xE9e am\xE9ricaine de science-fiction, en 138 \xE9pisodes de 25 minutes et 18 \xE9pisodes de 50 minutes, cr\xE9\xE9e par Rod Serling et diffus\xE9e entre le 2 octobre 1959 et le 19 juin 1964 sur le r\xE9seau CBS , occupant le cr\xE9neau horaire d\u2019 Alfred Hitchcock pr\xE9sente pass\xE9 sur une chaine concurrente. Cette s\xE9rie est consid\xE9r\xE9e comme l'un des plus beaux exemples de cr\xE9ativit\xE9 de la t\xE9l\xE9vision am\xE9ricaine, toujours c\xE9l\xE9br\xE9e des d\xE9cennies apr\xE8s sa cr\xE9ation. Saisons 1 \xE0 5 Saison 1 (1959-1960)",
-          "runtimeMinutes": 25,
-          "streamUrl": "https://archive.org/download/twilight-zone-la-quatrieme-dimension-s-1-e-00-the-time-element-ep-pilote-vost-fr-1958/Twilight%20Zone%20-%20(La%20Quatri%C3%A8me%20Dimension)%20-%20S1E04%20-%20Du%20Succ%C3%A8s%20au%20D%C3%A9clin%20(The%20Sixteen-Millimeter%20Shrine).mp4",
-          "format": "mp4",
-          "fileSizeBytes": 203681709,
-          "durationSeconds": 1512,
-          "stillUrl": "https://archive.org/download/twilight-zone-la-quatrieme-dimension-s-1-e-00-the-time-element-ep-pilote-vost-fr-1958/twilight-zone-la-quatrieme-dimension-s-1-e-00-the-time-element-ep-pilote-vost-fr-1958.thumbs/Twilight%20Zone%20-%20(La%20Quatri%C3%A8me%20Dimension)%20-%20S3E07%20-%20Vengeance%20d'Outre-Tombe%20(Grave)_001480.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 5,
-          "title": "Twilight Zone   (La Quatri\xE8me Dimension)   S1E05   Souvenirs d'Enfance (Walking Distance)",
-          "overview": "The Twilight Zone \u2606 La Quatri\xE8me Dimension \u2606 V.F. \u2606 1959-1964 La Quatri\xE8me Dimension ( The Twilight Zone ) est une s\xE9rie t\xE9l\xE9vis\xE9e am\xE9ricaine de science-fiction, en 138 \xE9pisodes de 25 minutes et 18 \xE9pisodes de 50 minutes, cr\xE9\xE9e par Rod Serling et diffus\xE9e entre le 2 octobre 1959 et le 19 juin 1964 sur le r\xE9seau CBS , occupant le cr\xE9neau horaire d\u2019 Alfred Hitchcock pr\xE9sente pass\xE9 sur une chaine concurrente. Cette s\xE9rie est consid\xE9r\xE9e comme l'un des plus beaux exemples de cr\xE9ativit\xE9 de la t\xE9l\xE9vision am\xE9ricaine, toujours c\xE9l\xE9br\xE9e des d\xE9cennies apr\xE8s sa cr\xE9ation. Saisons 1 \xE0 5 Saison 1 (1959-1960)",
-          "runtimeMinutes": 25,
-          "streamUrl": "https://archive.org/download/twilight-zone-la-quatrieme-dimension-s-1-e-00-the-time-element-ep-pilote-vost-fr-1958/Twilight%20Zone%20-%20(La%20Quatri%C3%A8me%20Dimension)%20-%20S1E05%20-%20Souvenirs%20d'Enfance%20(Walking%20Distance).mp4",
-          "format": "mp4",
-          "fileSizeBytes": 287923994,
-          "durationSeconds": 1500,
-          "stillUrl": "https://archive.org/download/twilight-zone-la-quatrieme-dimension-s-1-e-00-the-time-element-ep-pilote-vost-fr-1958/twilight-zone-la-quatrieme-dimension-s-1-e-00-the-time-element-ep-pilote-vost-fr-1958.thumbs/Twilight%20Zone%20-%20(La%20Quatri%C3%A8me%20Dimension)%20-%20S3E07%20-%20Vengeance%20d'Outre-Tombe%20(Grave)_001480.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 6,
-          "title": "Twilight Zone   (La Quatri\xE8me Dimension)   S1E06   Immortel Moi Jamais (Escape Clause)",
-          "overview": "The Twilight Zone \u2606 La Quatri\xE8me Dimension \u2606 V.F. \u2606 1959-1964 La Quatri\xE8me Dimension ( The Twilight Zone ) est une s\xE9rie t\xE9l\xE9vis\xE9e am\xE9ricaine de science-fiction, en 138 \xE9pisodes de 25 minutes et 18 \xE9pisodes de 50 minutes, cr\xE9\xE9e par Rod Serling et diffus\xE9e entre le 2 octobre 1959 et le 19 juin 1964 sur le r\xE9seau CBS , occupant le cr\xE9neau horaire d\u2019 Alfred Hitchcock pr\xE9sente pass\xE9 sur une chaine concurrente. Cette s\xE9rie est consid\xE9r\xE9e comme l'un des plus beaux exemples de cr\xE9ativit\xE9 de la t\xE9l\xE9vision am\xE9ricaine, toujours c\xE9l\xE9br\xE9e des d\xE9cennies apr\xE8s sa cr\xE9ation. Saisons 1 \xE0 5 Saison 1 (1959-1960)",
-          "runtimeMinutes": 25,
-          "streamUrl": "https://archive.org/download/twilight-zone-la-quatrieme-dimension-s-1-e-00-the-time-element-ep-pilote-vost-fr-1958/Twilight%20Zone%20-%20(La%20Quatri%C3%A8me%20Dimension)%20-%20S1E06%20-%20Immortel%20Moi%20Jamais%20(Escape%20Clause).mp4",
-          "format": "mp4",
-          "fileSizeBytes": 156386809,
-          "durationSeconds": 1503,
-          "stillUrl": "https://archive.org/download/twilight-zone-la-quatrieme-dimension-s-1-e-00-the-time-element-ep-pilote-vost-fr-1958/twilight-zone-la-quatrieme-dimension-s-1-e-00-the-time-element-ep-pilote-vost-fr-1958.thumbs/Twilight%20Zone%20-%20(La%20Quatri%C3%A8me%20Dimension)%20-%20S3E07%20-%20Vengeance%20d'Outre-Tombe%20(Grave)_001480.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 7,
-          "title": "Twilight Zone   (La Quatri\xE8me Dimension)   S1E07   Le Solitaire (The Lonely)",
-          "overview": "The Twilight Zone \u2606 La Quatri\xE8me Dimension \u2606 V.F. \u2606 1959-1964 La Quatri\xE8me Dimension ( The Twilight Zone ) est une s\xE9rie t\xE9l\xE9vis\xE9e am\xE9ricaine de science-fiction, en 138 \xE9pisodes de 25 minutes et 18 \xE9pisodes de 50 minutes, cr\xE9\xE9e par Rod Serling et diffus\xE9e entre le 2 octobre 1959 et le 19 juin 1964 sur le r\xE9seau CBS , occupant le cr\xE9neau horaire d\u2019 Alfred Hitchcock pr\xE9sente pass\xE9 sur une chaine concurrente. Cette s\xE9rie est consid\xE9r\xE9e comme l'un des plus beaux exemples de cr\xE9ativit\xE9 de la t\xE9l\xE9vision am\xE9ricaine, toujours c\xE9l\xE9br\xE9e des d\xE9cennies apr\xE8s sa cr\xE9ation. Saisons 1 \xE0 5 Saison 1 (1959-1960)",
-          "runtimeMinutes": 25,
-          "streamUrl": "https://archive.org/download/twilight-zone-la-quatrieme-dimension-s-1-e-00-the-time-element-ep-pilote-vost-fr-1958/Twilight%20Zone%20-%20(La%20Quatri%C3%A8me%20Dimension)%20-%20S1E07%20-%20Le%20Solitaire%20(The%20Lonely).mp4",
-          "format": "mp4",
-          "fileSizeBytes": 190747236,
-          "durationSeconds": 1512,
-          "stillUrl": "https://archive.org/download/twilight-zone-la-quatrieme-dimension-s-1-e-00-the-time-element-ep-pilote-vost-fr-1958/twilight-zone-la-quatrieme-dimension-s-1-e-00-the-time-element-ep-pilote-vost-fr-1958.thumbs/Twilight%20Zone%20-%20(La%20Quatri%C3%A8me%20Dimension)%20-%20S3E07%20-%20Vengeance%20d'Outre-Tombe%20(Grave)_001480.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 8,
-          "title": "Twilight Zone   (La Quatri\xE8me Dimension)   S1E08   Question de Temps (Time Enough at Last)",
-          "overview": "The Twilight Zone \u2606 La Quatri\xE8me Dimension \u2606 V.F. \u2606 1959-1964 La Quatri\xE8me Dimension ( The Twilight Zone ) est une s\xE9rie t\xE9l\xE9vis\xE9e am\xE9ricaine de science-fiction, en 138 \xE9pisodes de 25 minutes et 18 \xE9pisodes de 50 minutes, cr\xE9\xE9e par Rod Serling et diffus\xE9e entre le 2 octobre 1959 et le 19 juin 1964 sur le r\xE9seau CBS , occupant le cr\xE9neau horaire d\u2019 Alfred Hitchcock pr\xE9sente pass\xE9 sur une chaine concurrente. Cette s\xE9rie est consid\xE9r\xE9e comme l'un des plus beaux exemples de cr\xE9ativit\xE9 de la t\xE9l\xE9vision am\xE9ricaine, toujours c\xE9l\xE9br\xE9e des d\xE9cennies apr\xE8s sa cr\xE9ation. Saisons 1 \xE0 5 Saison 1 (1959-1960)",
-          "runtimeMinutes": 25,
-          "streamUrl": "https://archive.org/download/twilight-zone-la-quatrieme-dimension-s-1-e-00-the-time-element-ep-pilote-vost-fr-1958/Twilight%20Zone%20-%20(La%20Quatri%C3%A8me%20Dimension)%20-%20S1E08%20-%20Question%20de%20Temps%20(Time%20Enough%20at%20Last).mp4",
-          "format": "mp4",
-          "fileSizeBytes": 195157410,
-          "durationSeconds": 1502,
-          "stillUrl": "https://archive.org/download/twilight-zone-la-quatrieme-dimension-s-1-e-00-the-time-element-ep-pilote-vost-fr-1958/twilight-zone-la-quatrieme-dimension-s-1-e-00-the-time-element-ep-pilote-vost-fr-1958.thumbs/Twilight%20Zone%20-%20(La%20Quatri%C3%A8me%20Dimension)%20-%20S3E07%20-%20Vengeance%20d'Outre-Tombe%20(Grave)_001480.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 9,
-          "title": "Twilight Zone   (La Quatri\xE8me Dimension)   S1E09   La Poursuite du R\xEAve",
-          "overview": "The Twilight Zone \u2606 La Quatri\xE8me Dimension \u2606 V.F. \u2606 1959-1964 La Quatri\xE8me Dimension ( The Twilight Zone ) est une s\xE9rie t\xE9l\xE9vis\xE9e am\xE9ricaine de science-fiction, en 138 \xE9pisodes de 25 minutes et 18 \xE9pisodes de 50 minutes, cr\xE9\xE9e par Rod Serling et diffus\xE9e entre le 2 octobre 1959 et le 19 juin 1964 sur le r\xE9seau CBS , occupant le cr\xE9neau horaire d\u2019 Alfred Hitchcock pr\xE9sente pass\xE9 sur une chaine concurrente. Cette s\xE9rie est consid\xE9r\xE9e comme l'un des plus beaux exemples de cr\xE9ativit\xE9 de la t\xE9l\xE9vision am\xE9ricaine, toujours c\xE9l\xE9br\xE9e des d\xE9cennies apr\xE8s sa cr\xE9ation. Saisons 1 \xE0 5 Saison 1 (1959-1960)",
-          "runtimeMinutes": 25,
-          "streamUrl": "https://archive.org/download/twilight-zone-la-quatrieme-dimension-s-1-e-00-the-time-element-ep-pilote-vost-fr-1958/Twilight%20Zone%20-%20(La%20Quatri%C3%A8me%20Dimension)%20-%20S1E09%20-%20La%20Poursuite%20du%20R%C3%AAve.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 202593440,
-          "durationSeconds": 1511,
-          "stillUrl": "https://archive.org/download/twilight-zone-la-quatrieme-dimension-s-1-e-00-the-time-element-ep-pilote-vost-fr-1958/twilight-zone-la-quatrieme-dimension-s-1-e-00-the-time-element-ep-pilote-vost-fr-1958.thumbs/Twilight%20Zone%20-%20(La%20Quatri%C3%A8me%20Dimension)%20-%20S3E07%20-%20Vengeance%20d'Outre-Tombe%20(Grave)_001480.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 10,
-          "title": "Twilight Zone   (La Quatri\xE8me Dimension)   S1E10   La Nuit du Jugement (Judgment Night)",
-          "overview": "The Twilight Zone \u2606 La Quatri\xE8me Dimension \u2606 V.F. \u2606 1959-1964 La Quatri\xE8me Dimension ( The Twilight Zone ) est une s\xE9rie t\xE9l\xE9vis\xE9e am\xE9ricaine de science-fiction, en 138 \xE9pisodes de 25 minutes et 18 \xE9pisodes de 50 minutes, cr\xE9\xE9e par Rod Serling et diffus\xE9e entre le 2 octobre 1959 et le 19 juin 1964 sur le r\xE9seau CBS , occupant le cr\xE9neau horaire d\u2019 Alfred Hitchcock pr\xE9sente pass\xE9 sur une chaine concurrente. Cette s\xE9rie est consid\xE9r\xE9e comme l'un des plus beaux exemples de cr\xE9ativit\xE9 de la t\xE9l\xE9vision am\xE9ricaine, toujours c\xE9l\xE9br\xE9e des d\xE9cennies apr\xE8s sa cr\xE9ation. Saisons 1 \xE0 5 Saison 1 (1959-1960)",
-          "runtimeMinutes": 25,
-          "streamUrl": "https://archive.org/download/twilight-zone-la-quatrieme-dimension-s-1-e-00-the-time-element-ep-pilote-vost-fr-1958/Twilight%20Zone%20-%20(La%20Quatri%C3%A8me%20Dimension)%20-%20S1E10%20-%20La%20Nuit%20du%20Jugement%20(Judgment%20Night).mp4",
-          "format": "mp4",
-          "fileSizeBytes": 206351923,
-          "durationSeconds": 1528,
-          "stillUrl": "https://archive.org/download/twilight-zone-la-quatrieme-dimension-s-1-e-00-the-time-element-ep-pilote-vost-fr-1958/twilight-zone-la-quatrieme-dimension-s-1-e-00-the-time-element-ep-pilote-vost-fr-1958.thumbs/Twilight%20Zone%20-%20(La%20Quatri%C3%A8me%20Dimension)%20-%20S3E07%20-%20Vengeance%20d'Outre-Tombe%20(Grave)_001480.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 11,
-          "title": "Twilight Zone   (La Quatri\xE8me Dimension)   S1E11   Les Trois Fant\xF4mes (And When the Sky Was Opened)",
-          "overview": "The Twilight Zone \u2606 La Quatri\xE8me Dimension \u2606 V.F. \u2606 1959-1964 La Quatri\xE8me Dimension ( The Twilight Zone ) est une s\xE9rie t\xE9l\xE9vis\xE9e am\xE9ricaine de science-fiction, en 138 \xE9pisodes de 25 minutes et 18 \xE9pisodes de 50 minutes, cr\xE9\xE9e par Rod Serling et diffus\xE9e entre le 2 octobre 1959 et le 19 juin 1964 sur le r\xE9seau CBS , occupant le cr\xE9neau horaire d\u2019 Alfred Hitchcock pr\xE9sente pass\xE9 sur une chaine concurrente. Cette s\xE9rie est consid\xE9r\xE9e comme l'un des plus beaux exemples de cr\xE9ativit\xE9 de la t\xE9l\xE9vision am\xE9ricaine, toujours c\xE9l\xE9br\xE9e des d\xE9cennies apr\xE8s sa cr\xE9ation. Saisons 1 \xE0 5 Saison 1 (1959-1960)",
-          "runtimeMinutes": 25,
-          "streamUrl": "https://archive.org/download/twilight-zone-la-quatrieme-dimension-s-1-e-00-the-time-element-ep-pilote-vost-fr-1958/Twilight%20Zone%20-%20(La%20Quatri%C3%A8me%20Dimension)%20-%20S1E11%20-%20Les%20Trois%20Fant%C3%B4mes%20(And%20When%20the%20Sky%20Was%20Opened).mp4",
-          "format": "mp4",
-          "fileSizeBytes": 191353465,
-          "durationSeconds": 1503,
-          "stillUrl": "https://archive.org/download/twilight-zone-la-quatrieme-dimension-s-1-e-00-the-time-element-ep-pilote-vost-fr-1958/twilight-zone-la-quatrieme-dimension-s-1-e-00-the-time-element-ep-pilote-vost-fr-1958.thumbs/Twilight%20Zone%20-%20(La%20Quatri%C3%A8me%20Dimension)%20-%20S3E07%20-%20Vengeance%20d'Outre-Tombe%20(Grave)_001480.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 12,
-          "title": "Twilight Zone   (La Quatri\xE8me Dimension)   S1E12   Je Sais Ce Qu'il Vous Faut (What You Need)",
-          "overview": "The Twilight Zone \u2606 La Quatri\xE8me Dimension \u2606 V.F. \u2606 1959-1964 La Quatri\xE8me Dimension ( The Twilight Zone ) est une s\xE9rie t\xE9l\xE9vis\xE9e am\xE9ricaine de science-fiction, en 138 \xE9pisodes de 25 minutes et 18 \xE9pisodes de 50 minutes, cr\xE9\xE9e par Rod Serling et diffus\xE9e entre le 2 octobre 1959 et le 19 juin 1964 sur le r\xE9seau CBS , occupant le cr\xE9neau horaire d\u2019 Alfred Hitchcock pr\xE9sente pass\xE9 sur une chaine concurrente. Cette s\xE9rie est consid\xE9r\xE9e comme l'un des plus beaux exemples de cr\xE9ativit\xE9 de la t\xE9l\xE9vision am\xE9ricaine, toujours c\xE9l\xE9br\xE9e des d\xE9cennies apr\xE8s sa cr\xE9ation. Saisons 1 \xE0 5 Saison 1 (1959-1960)",
-          "runtimeMinutes": 25,
-          "streamUrl": "https://archive.org/download/twilight-zone-la-quatrieme-dimension-s-1-e-00-the-time-element-ep-pilote-vost-fr-1958/Twilight%20Zone%20-%20(La%20Quatri%C3%A8me%20Dimension)%20-%20S1E12%20-%20Je%20Sais%20Ce%20Qu'il%20Vous%20Faut%20(What%20You%20Need).mp4",
-          "format": "mp4",
-          "fileSizeBytes": 198158584,
-          "durationSeconds": 1509,
-          "stillUrl": "https://archive.org/download/twilight-zone-la-quatrieme-dimension-s-1-e-00-the-time-element-ep-pilote-vost-fr-1958/twilight-zone-la-quatrieme-dimension-s-1-e-00-the-time-element-ep-pilote-vost-fr-1958.thumbs/Twilight%20Zone%20-%20(La%20Quatri%C3%A8me%20Dimension)%20-%20S3E07%20-%20Vengeance%20d'Outre-Tombe%20(Grave)_001480.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 13,
-          "title": "Twilight Zone   (La Quatri\xE8me Dimension)   S1E13   Quatre d'entre nous sont mourants (The Four of Us Are Dying)",
-          "overview": "The Twilight Zone \u2606 La Quatri\xE8me Dimension \u2606 V.F. \u2606 1959-1964 La Quatri\xE8me Dimension ( The Twilight Zone ) est une s\xE9rie t\xE9l\xE9vis\xE9e am\xE9ricaine de science-fiction, en 138 \xE9pisodes de 25 minutes et 18 \xE9pisodes de 50 minutes, cr\xE9\xE9e par Rod Serling et diffus\xE9e entre le 2 octobre 1959 et le 19 juin 1964 sur le r\xE9seau CBS , occupant le cr\xE9neau horaire d\u2019 Alfred Hitchcock pr\xE9sente pass\xE9 sur une chaine concurrente. Cette s\xE9rie est consid\xE9r\xE9e comme l'un des plus beaux exemples de cr\xE9ativit\xE9 de la t\xE9l\xE9vision am\xE9ricaine, toujours c\xE9l\xE9br\xE9e des d\xE9cennies apr\xE8s sa cr\xE9ation. Saisons 1 \xE0 5 Saison 1 (1959-1960)",
-          "runtimeMinutes": 25,
-          "streamUrl": "https://archive.org/download/twilight-zone-la-quatrieme-dimension-s-1-e-00-the-time-element-ep-pilote-vost-fr-1958/Twilight%20Zone%20-%20(La%20Quatri%C3%A8me%20Dimension)%20-%20S1E13%20-%20Quatre%20d'entre%20nous%20sont%20mourants%20(The%20Four%20of%20Us%20Are%20Dying).mp4",
-          "format": "mp4",
-          "fileSizeBytes": 199335118,
-          "durationSeconds": 1506,
-          "stillUrl": "https://archive.org/download/twilight-zone-la-quatrieme-dimension-s-1-e-00-the-time-element-ep-pilote-vost-fr-1958/twilight-zone-la-quatrieme-dimension-s-1-e-00-the-time-element-ep-pilote-vost-fr-1958.thumbs/Twilight%20Zone%20-%20(La%20Quatri%C3%A8me%20Dimension)%20-%20S3E07%20-%20Vengeance%20d'Outre-Tombe%20(Grave)_001480.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 14,
-          "title": "Twilight Zone   (La Quatri\xE8me Dimension)   S1E14   Troisieme A Partir Du Soleil (Third From The Sun)",
-          "overview": "The Twilight Zone \u2606 La Quatri\xE8me Dimension \u2606 V.F. \u2606 1959-1964 La Quatri\xE8me Dimension ( The Twilight Zone ) est une s\xE9rie t\xE9l\xE9vis\xE9e am\xE9ricaine de science-fiction, en 138 \xE9pisodes de 25 minutes et 18 \xE9pisodes de 50 minutes, cr\xE9\xE9e par Rod Serling et diffus\xE9e entre le 2 octobre 1959 et le 19 juin 1964 sur le r\xE9seau CBS , occupant le cr\xE9neau horaire d\u2019 Alfred Hitchcock pr\xE9sente pass\xE9 sur une chaine concurrente. Cette s\xE9rie est consid\xE9r\xE9e comme l'un des plus beaux exemples de cr\xE9ativit\xE9 de la t\xE9l\xE9vision am\xE9ricaine, toujours c\xE9l\xE9br\xE9e des d\xE9cennies apr\xE8s sa cr\xE9ation. Saisons 1 \xE0 5 Saison 1 (1959-1960)",
-          "runtimeMinutes": 25,
-          "streamUrl": "https://archive.org/download/twilight-zone-la-quatrieme-dimension-s-1-e-00-the-time-element-ep-pilote-vost-fr-1958/Twilight%20Zone%20-%20(La%20Quatri%C3%A8me%20Dimension)%20-%20S1E14%20-%20Troisieme%20A%20Partir%20Du%20Soleil%20(Third%20From%20The%20Sun).mp4",
-          "format": "mp4",
-          "fileSizeBytes": 191812362,
-          "durationSeconds": 1509,
-          "stillUrl": "https://archive.org/download/twilight-zone-la-quatrieme-dimension-s-1-e-00-the-time-element-ep-pilote-vost-fr-1958/twilight-zone-la-quatrieme-dimension-s-1-e-00-the-time-element-ep-pilote-vost-fr-1958.thumbs/Twilight%20Zone%20-%20(La%20Quatri%C3%A8me%20Dimension)%20-%20S3E07%20-%20Vengeance%20d'Outre-Tombe%20(Grave)_001480.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 15,
-          "title": "Twilight Zone   (La Quatri\xE8me Dimension)   S1E15   La Fl\xE8che Dans Le Ciel (I Shot an Arrow Into the Air)",
-          "overview": "The Twilight Zone \u2606 La Quatri\xE8me Dimension \u2606 V.F. \u2606 1959-1964 La Quatri\xE8me Dimension ( The Twilight Zone ) est une s\xE9rie t\xE9l\xE9vis\xE9e am\xE9ricaine de science-fiction, en 138 \xE9pisodes de 25 minutes et 18 \xE9pisodes de 50 minutes, cr\xE9\xE9e par Rod Serling et diffus\xE9e entre le 2 octobre 1959 et le 19 juin 1964 sur le r\xE9seau CBS , occupant le cr\xE9neau horaire d\u2019 Alfred Hitchcock pr\xE9sente pass\xE9 sur une chaine concurrente. Cette s\xE9rie est consid\xE9r\xE9e comme l'un des plus beaux exemples de cr\xE9ativit\xE9 de la t\xE9l\xE9vision am\xE9ricaine, toujours c\xE9l\xE9br\xE9e des d\xE9cennies apr\xE8s sa cr\xE9ation. Saisons 1 \xE0 5 Saison 1 (1959-1960)",
-          "runtimeMinutes": 25,
-          "streamUrl": "https://archive.org/download/twilight-zone-la-quatrieme-dimension-s-1-e-00-the-time-element-ep-pilote-vost-fr-1958/Twilight%20Zone%20-%20(La%20Quatri%C3%A8me%20Dimension)%20-%20S1E15%20-%20La%20Fl%C3%A8che%20Dans%20Le%20Ciel%20(I%20Shot%20an%20Arrow%20Into%20the%20Air).mp4",
-          "format": "mp4",
-          "fileSizeBytes": 142090907,
-          "durationSeconds": 1505,
-          "stillUrl": "https://archive.org/download/twilight-zone-la-quatrieme-dimension-s-1-e-00-the-time-element-ep-pilote-vost-fr-1958/twilight-zone-la-quatrieme-dimension-s-1-e-00-the-time-element-ep-pilote-vost-fr-1958.thumbs/Twilight%20Zone%20-%20(La%20Quatri%C3%A8me%20Dimension)%20-%20S3E07%20-%20Vengeance%20d'Outre-Tombe%20(Grave)_001480.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 16,
-          "title": "Twilight Zone   (La Quatri\xE8me Dimension)   S1E16   L'Auto Stoppeur (The Hitch Hiker)",
-          "overview": "The Twilight Zone \u2606 La Quatri\xE8me Dimension \u2606 V.F. \u2606 1959-1964 La Quatri\xE8me Dimension ( The Twilight Zone ) est une s\xE9rie t\xE9l\xE9vis\xE9e am\xE9ricaine de science-fiction, en 138 \xE9pisodes de 25 minutes et 18 \xE9pisodes de 50 minutes, cr\xE9\xE9e par Rod Serling et diffus\xE9e entre le 2 octobre 1959 et le 19 juin 1964 sur le r\xE9seau CBS , occupant le cr\xE9neau horaire d\u2019 Alfred Hitchcock pr\xE9sente pass\xE9 sur une chaine concurrente. Cette s\xE9rie est consid\xE9r\xE9e comme l'un des plus beaux exemples de cr\xE9ativit\xE9 de la t\xE9l\xE9vision am\xE9ricaine, toujours c\xE9l\xE9br\xE9e des d\xE9cennies apr\xE8s sa cr\xE9ation. Saisons 1 \xE0 5 Saison 1 (1959-1960)",
-          "runtimeMinutes": 25,
-          "streamUrl": "https://archive.org/download/twilight-zone-la-quatrieme-dimension-s-1-e-00-the-time-element-ep-pilote-vost-fr-1958/Twilight%20Zone%20-%20(La%20Quatri%C3%A8me%20Dimension)%20-%20S1E16%20-%20L'Auto%20Stoppeur%20(The%20Hitch-Hiker).mp4",
-          "format": "mp4",
-          "fileSizeBytes": 220191122,
-          "durationSeconds": 1508,
-          "stillUrl": "https://archive.org/download/twilight-zone-la-quatrieme-dimension-s-1-e-00-the-time-element-ep-pilote-vost-fr-1958/twilight-zone-la-quatrieme-dimension-s-1-e-00-the-time-element-ep-pilote-vost-fr-1958.thumbs/Twilight%20Zone%20-%20(La%20Quatri%C3%A8me%20Dimension)%20-%20S3E07%20-%20Vengeance%20d'Outre-Tombe%20(Grave)_001480.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 17,
-          "title": "Twilight Zone   (La Quatri\xE8me Dimension)   S1E17   La Fievre du Jeu (The Fever)",
-          "overview": "The Twilight Zone \u2606 La Quatri\xE8me Dimension \u2606 V.F. \u2606 1959-1964 La Quatri\xE8me Dimension ( The Twilight Zone ) est une s\xE9rie t\xE9l\xE9vis\xE9e am\xE9ricaine de science-fiction, en 138 \xE9pisodes de 25 minutes et 18 \xE9pisodes de 50 minutes, cr\xE9\xE9e par Rod Serling et diffus\xE9e entre le 2 octobre 1959 et le 19 juin 1964 sur le r\xE9seau CBS , occupant le cr\xE9neau horaire d\u2019 Alfred Hitchcock pr\xE9sente pass\xE9 sur une chaine concurrente. Cette s\xE9rie est consid\xE9r\xE9e comme l'un des plus beaux exemples de cr\xE9ativit\xE9 de la t\xE9l\xE9vision am\xE9ricaine, toujours c\xE9l\xE9br\xE9e des d\xE9cennies apr\xE8s sa cr\xE9ation. Saisons 1 \xE0 5 Saison 1 (1959-1960)",
-          "runtimeMinutes": 25,
-          "streamUrl": "https://archive.org/download/twilight-zone-la-quatrieme-dimension-s-1-e-00-the-time-element-ep-pilote-vost-fr-1958/Twilight%20Zone%20-%20(La%20Quatri%C3%A8me%20Dimension)%20-%20S1E17%20-%20La%20Fievre%20du%20Jeu%20(The%20Fever).mp4",
-          "format": "mp4",
-          "fileSizeBytes": 205441542,
-          "durationSeconds": 1495,
-          "stillUrl": "https://archive.org/download/twilight-zone-la-quatrieme-dimension-s-1-e-00-the-time-element-ep-pilote-vost-fr-1958/twilight-zone-la-quatrieme-dimension-s-1-e-00-the-time-element-ep-pilote-vost-fr-1958.thumbs/Twilight%20Zone%20-%20(La%20Quatri%C3%A8me%20Dimension)%20-%20S3E07%20-%20Vengeance%20d'Outre-Tombe%20(Grave)_001480.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 18,
-          "title": "Twilight Zone   (La Quatri\xE8me Dimension)   S1E18   Le L\xE2che (The Last Flight)",
-          "overview": "The Twilight Zone \u2606 La Quatri\xE8me Dimension \u2606 V.F. \u2606 1959-1964 La Quatri\xE8me Dimension ( The Twilight Zone ) est une s\xE9rie t\xE9l\xE9vis\xE9e am\xE9ricaine de science-fiction, en 138 \xE9pisodes de 25 minutes et 18 \xE9pisodes de 50 minutes, cr\xE9\xE9e par Rod Serling et diffus\xE9e entre le 2 octobre 1959 et le 19 juin 1964 sur le r\xE9seau CBS , occupant le cr\xE9neau horaire d\u2019 Alfred Hitchcock pr\xE9sente pass\xE9 sur une chaine concurrente. Cette s\xE9rie est consid\xE9r\xE9e comme l'un des plus beaux exemples de cr\xE9ativit\xE9 de la t\xE9l\xE9vision am\xE9ricaine, toujours c\xE9l\xE9br\xE9e des d\xE9cennies apr\xE8s sa cr\xE9ation. Saisons 1 \xE0 5 Saison 1 (1959-1960)",
-          "runtimeMinutes": 25,
-          "streamUrl": "https://archive.org/download/twilight-zone-la-quatrieme-dimension-s-1-e-00-the-time-element-ep-pilote-vost-fr-1958/Twilight%20Zone%20-%20(La%20Quatri%C3%A8me%20Dimension)%20-%20S1E18%20-%20Le%20L%C3%A2che%20(The%20Last%20Flight).mp4",
-          "format": "mp4",
-          "fileSizeBytes": 270624553,
-          "durationSeconds": 1508,
-          "stillUrl": "https://archive.org/download/twilight-zone-la-quatrieme-dimension-s-1-e-00-the-time-element-ep-pilote-vost-fr-1958/twilight-zone-la-quatrieme-dimension-s-1-e-00-the-time-element-ep-pilote-vost-fr-1958.thumbs/Twilight%20Zone%20-%20(La%20Quatri%C3%A8me%20Dimension)%20-%20S3E07%20-%20Vengeance%20d'Outre-Tombe%20(Grave)_001480.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 19,
-          "title": "Twilight Zone   (La Quatri\xE8me Dimension)   S1E19   Infanterie Platon",
-          "overview": "The Twilight Zone \u2606 La Quatri\xE8me Dimension \u2606 V.F. \u2606 1959-1964 La Quatri\xE8me Dimension ( The Twilight Zone ) est une s\xE9rie t\xE9l\xE9vis\xE9e am\xE9ricaine de science-fiction, en 138 \xE9pisodes de 25 minutes et 18 \xE9pisodes de 50 minutes, cr\xE9\xE9e par Rod Serling et diffus\xE9e entre le 2 octobre 1959 et le 19 juin 1964 sur le r\xE9seau CBS , occupant le cr\xE9neau horaire d\u2019 Alfred Hitchcock pr\xE9sente pass\xE9 sur une chaine concurrente. Cette s\xE9rie est consid\xE9r\xE9e comme l'un des plus beaux exemples de cr\xE9ativit\xE9 de la t\xE9l\xE9vision am\xE9ricaine, toujours c\xE9l\xE9br\xE9e des d\xE9cennies apr\xE8s sa cr\xE9ation. Saisons 1 \xE0 5 Saison 1 (1959-1960)",
-          "runtimeMinutes": 25,
-          "streamUrl": "https://archive.org/download/twilight-zone-la-quatrieme-dimension-s-1-e-00-the-time-element-ep-pilote-vost-fr-1958/Twilight%20Zone%20-%20(La%20Quatri%C3%A8me%20Dimension)%20-%20S1E19%20-%20Infanterie%20Platon.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 184908642,
-          "durationSeconds": 1515,
-          "stillUrl": "https://archive.org/download/twilight-zone-la-quatrieme-dimension-s-1-e-00-the-time-element-ep-pilote-vost-fr-1958/twilight-zone-la-quatrieme-dimension-s-1-e-00-the-time-element-ep-pilote-vost-fr-1958.thumbs/Twilight%20Zone%20-%20(La%20Quatri%C3%A8me%20Dimension)%20-%20S3E07%20-%20Vengeance%20d'Outre-Tombe%20(Grave)_001480.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 20,
-          "title": "Twilight Zone   (La Quatri\xE8me Dimension)   S1E20   Requiem (Elegy)",
-          "overview": "The Twilight Zone \u2606 La Quatri\xE8me Dimension \u2606 V.F. \u2606 1959-1964 La Quatri\xE8me Dimension ( The Twilight Zone ) est une s\xE9rie t\xE9l\xE9vis\xE9e am\xE9ricaine de science-fiction, en 138 \xE9pisodes de 25 minutes et 18 \xE9pisodes de 50 minutes, cr\xE9\xE9e par Rod Serling et diffus\xE9e entre le 2 octobre 1959 et le 19 juin 1964 sur le r\xE9seau CBS , occupant le cr\xE9neau horaire d\u2019 Alfred Hitchcock pr\xE9sente pass\xE9 sur une chaine concurrente. Cette s\xE9rie est consid\xE9r\xE9e comme l'un des plus beaux exemples de cr\xE9ativit\xE9 de la t\xE9l\xE9vision am\xE9ricaine, toujours c\xE9l\xE9br\xE9e des d\xE9cennies apr\xE8s sa cr\xE9ation. Saisons 1 \xE0 5 Saison 1 (1959-1960)",
-          "runtimeMinutes": 24,
-          "streamUrl": "https://archive.org/download/twilight-zone-la-quatrieme-dimension-s-1-e-00-the-time-element-ep-pilote-vost-fr-1958/Twilight%20Zone%20-%20(La%20Quatri%C3%A8me%20Dimension)%20-%20S1E20%20-%20Requiem%20(Elegy).mp4",
-          "format": "mp4",
-          "fileSizeBytes": 198879509,
-          "durationSeconds": 1425,
-          "stillUrl": "https://archive.org/download/twilight-zone-la-quatrieme-dimension-s-1-e-00-the-time-element-ep-pilote-vost-fr-1958/twilight-zone-la-quatrieme-dimension-s-1-e-00-the-time-element-ep-pilote-vost-fr-1958.thumbs/Twilight%20Zone%20-%20(La%20Quatri%C3%A8me%20Dimension)%20-%20S3E07%20-%20Vengeance%20d'Outre-Tombe%20(Grave)_001480.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 21,
-          "title": "Twilight Zone   (La Quatri\xE8me Dimension)   S1E21   Image Dans Un Miroir (Mirror Image)",
-          "overview": "The Twilight Zone \u2606 La Quatri\xE8me Dimension \u2606 V.F. \u2606 1959-1964 La Quatri\xE8me Dimension ( The Twilight Zone ) est une s\xE9rie t\xE9l\xE9vis\xE9e am\xE9ricaine de science-fiction, en 138 \xE9pisodes de 25 minutes et 18 \xE9pisodes de 50 minutes, cr\xE9\xE9e par Rod Serling et diffus\xE9e entre le 2 octobre 1959 et le 19 juin 1964 sur le r\xE9seau CBS , occupant le cr\xE9neau horaire d\u2019 Alfred Hitchcock pr\xE9sente pass\xE9 sur une chaine concurrente. Cette s\xE9rie est consid\xE9r\xE9e comme l'un des plus beaux exemples de cr\xE9ativit\xE9 de la t\xE9l\xE9vision am\xE9ricaine, toujours c\xE9l\xE9br\xE9e des d\xE9cennies apr\xE8s sa cr\xE9ation. Saisons 1 \xE0 5 Saison 1 (1959-1960)",
-          "runtimeMinutes": 25,
-          "streamUrl": "https://archive.org/download/twilight-zone-la-quatrieme-dimension-s-1-e-00-the-time-element-ep-pilote-vost-fr-1958/Twilight%20Zone%20-%20(La%20Quatri%C3%A8me%20Dimension)%20-%20S1E21%20-%20Image%20Dans%20Un%20Miroir%20(Mirror%20Image).mp4",
-          "format": "mp4",
-          "fileSizeBytes": 173551261,
-          "durationSeconds": 1505,
-          "stillUrl": "https://archive.org/download/twilight-zone-la-quatrieme-dimension-s-1-e-00-the-time-element-ep-pilote-vost-fr-1958/twilight-zone-la-quatrieme-dimension-s-1-e-00-the-time-element-ep-pilote-vost-fr-1958.thumbs/Twilight%20Zone%20-%20(La%20Quatri%C3%A8me%20Dimension)%20-%20S3E07%20-%20Vengeance%20d'Outre-Tombe%20(Grave)_001480.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 22,
-          "title": "Twilight Zone   (La Quatri\xE8me Dimension)   S1E22   Les Monstres de Mapple Street",
-          "overview": "The Twilight Zone \u2606 La Quatri\xE8me Dimension \u2606 V.F. \u2606 1959-1964 La Quatri\xE8me Dimension ( The Twilight Zone ) est une s\xE9rie t\xE9l\xE9vis\xE9e am\xE9ricaine de science-fiction, en 138 \xE9pisodes de 25 minutes et 18 \xE9pisodes de 50 minutes, cr\xE9\xE9e par Rod Serling et diffus\xE9e entre le 2 octobre 1959 et le 19 juin 1964 sur le r\xE9seau CBS , occupant le cr\xE9neau horaire d\u2019 Alfred Hitchcock pr\xE9sente pass\xE9 sur une chaine concurrente. Cette s\xE9rie est consid\xE9r\xE9e comme l'un des plus beaux exemples de cr\xE9ativit\xE9 de la t\xE9l\xE9vision am\xE9ricaine, toujours c\xE9l\xE9br\xE9e des d\xE9cennies apr\xE8s sa cr\xE9ation. Saisons 1 \xE0 5 Saison 1 (1959-1960)",
-          "runtimeMinutes": 25,
-          "streamUrl": "https://archive.org/download/twilight-zone-la-quatrieme-dimension-s-1-e-00-the-time-element-ep-pilote-vost-fr-1958/Twilight%20Zone%20-%20(La%20Quatri%C3%A8me%20Dimension)%20-%20S1E22%20-%20Les%20Monstres%20de%20Mapple%20Street.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 254669610,
-          "durationSeconds": 1505,
-          "stillUrl": "https://archive.org/download/twilight-zone-la-quatrieme-dimension-s-1-e-00-the-time-element-ep-pilote-vost-fr-1958/twilight-zone-la-quatrieme-dimension-s-1-e-00-the-time-element-ep-pilote-vost-fr-1958.thumbs/Twilight%20Zone%20-%20(La%20Quatri%C3%A8me%20Dimension)%20-%20S3E07%20-%20Vengeance%20d'Outre-Tombe%20(Grave)_001480.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 23,
-          "title": "Twilight Zone   (La Quatri\xE8me Dimension)   S1E23   Un Monde Different (A World Of Difference)",
-          "overview": "The Twilight Zone \u2606 La Quatri\xE8me Dimension \u2606 V.F. \u2606 1959-1964 La Quatri\xE8me Dimension ( The Twilight Zone ) est une s\xE9rie t\xE9l\xE9vis\xE9e am\xE9ricaine de science-fiction, en 138 \xE9pisodes de 25 minutes et 18 \xE9pisodes de 50 minutes, cr\xE9\xE9e par Rod Serling et diffus\xE9e entre le 2 octobre 1959 et le 19 juin 1964 sur le r\xE9seau CBS , occupant le cr\xE9neau horaire d\u2019 Alfred Hitchcock pr\xE9sente pass\xE9 sur une chaine concurrente. Cette s\xE9rie est consid\xE9r\xE9e comme l'un des plus beaux exemples de cr\xE9ativit\xE9 de la t\xE9l\xE9vision am\xE9ricaine, toujours c\xE9l\xE9br\xE9e des d\xE9cennies apr\xE8s sa cr\xE9ation. Saisons 1 \xE0 5 Saison 1 (1959-1960)",
-          "runtimeMinutes": 25,
-          "streamUrl": "https://archive.org/download/twilight-zone-la-quatrieme-dimension-s-1-e-00-the-time-element-ep-pilote-vost-fr-1958/Twilight%20Zone%20-%20(La%20Quatri%C3%A8me%20Dimension)%20-%20S1E23%20-%20Un%20Monde%20Different%20(A%20World%20Of%20Difference).mp4",
-          "format": "mp4",
-          "fileSizeBytes": 174860191,
-          "durationSeconds": 1496,
-          "stillUrl": "https://archive.org/download/twilight-zone-la-quatrieme-dimension-s-1-e-00-the-time-element-ep-pilote-vost-fr-1958/twilight-zone-la-quatrieme-dimension-s-1-e-00-the-time-element-ep-pilote-vost-fr-1958.thumbs/Twilight%20Zone%20-%20(La%20Quatri%C3%A8me%20Dimension)%20-%20S3E07%20-%20Vengeance%20d'Outre-Tombe%20(Grave)_001480.jpg",
-          "subtitles": []
         }
       ]
     },
@@ -26236,1058 +21483,6 @@ var SCRAPED_SEED = {
       ]
     },
     {
-      "externalRef": "ia-series:blood-plus-complete-series",
-      "sourceSite": "Internet Archive TV",
-      "title": "Blood plus complete series English subtitle",
-      "overview": "Chiroptera are immortal creatures that feed off blood and can change their form and disguise themselves as human beings. Red Shield has being fighting to exterminate them for years, but needs help. In modern-day Okinawa Japan, Saya Otonashi is a high-school girl living peacefully with her family eve n though she has no memory of her life except for the past year. It is her power and her destiny to stop the violent Chiroptera if she remembers how to fight only she can help the Red Shield. This series is great definitely a watch",
-      "firstAirYear": 2006,
-      "language": "ja",
-      "posterUrl": "https://archive.org/download/blood-plus-complete-series/blood-plus-complete-series.thumbs/%5B(%60w%C2%B4)%5D_Blood%2B_-_22_%5BDVD_10bit%5D%5BAE3F4CB4%5D_001181.jpg",
-      "backdropUrl": "https://archive.org/download/blood-plus-complete-series/blood-plus-complete-series.thumbs/%5B(%60w%C2%B4)%5D_Blood%2B_-_22_%5BDVD_10bit%5D%5BAE3F4CB4%5D_001181.jpg",
-      "rating": 7.8,
-      "genres": [
-        "Drama"
-      ],
-      "episodes": [
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 1,
-          "title": "[(`w\xB4)] Blood+ 01 [DVD 10bit][B85E267E]",
-          "overview": "Chiroptera are immortal creatures that feed off blood and can change their form and disguise themselves as human beings. Red Shield has being fighting to exterminate them for years, but needs help. In modern-day Okinawa Japan, Saya Otonashi is a high-school girl living peacefully with her family eve n though she has no memory of her life except for the past year. It is her power and her destiny to stop the violent Chiroptera if she remembers how to fight only she can help the Red Shield. This series is great definitely a watch",
-          "runtimeMinutes": 24,
-          "streamUrl": "https://dn720406.ca.archive.org/0/items/blood-plus-complete-series/%5B(%60w%C2%B4)%5D_Blood%2B_-_01_%5BDVD_10bit%5D%5BB85E267E%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 144313718,
-          "durationSeconds": 1436,
-          "stillUrl": "https://archive.org/download/blood-plus-complete-series/blood-plus-complete-series.thumbs/%5B(%60w%C2%B4)%5D_Blood%2B_-_22_%5BDVD_10bit%5D%5BAE3F4CB4%5D_001181.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 2,
-          "title": "[(`w\xB4)] Blood+ 02 [DVD 10bit][D9946CAE]",
-          "overview": "Chiroptera are immortal creatures that feed off blood and can change their form and disguise themselves as human beings. Red Shield has being fighting to exterminate them for years, but needs help. In modern-day Okinawa Japan, Saya Otonashi is a high-school girl living peacefully with her family eve n though she has no memory of her life except for the past year. It is her power and her destiny to stop the violent Chiroptera if she remembers how to fight only she can help the Red Shield. This series is great definitely a watch",
-          "runtimeMinutes": 24,
-          "streamUrl": "https://archive.org/download/blood-plus-complete-series/%5B(%60w%C2%B4)%5D_Blood%2B_-_02_%5BDVD_10bit%5D%5BD9946CAE%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 144692794,
-          "durationSeconds": 1436,
-          "stillUrl": "https://archive.org/download/blood-plus-complete-series/blood-plus-complete-series.thumbs/%5B(%60w%C2%B4)%5D_Blood%2B_-_22_%5BDVD_10bit%5D%5BAE3F4CB4%5D_001181.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 3,
-          "title": "[(`w\xB4)] Blood+ 03 [DVD 10bit][F1FCFDED]",
-          "overview": "Chiroptera are immortal creatures that feed off blood and can change their form and disguise themselves as human beings. Red Shield has being fighting to exterminate them for years, but needs help. In modern-day Okinawa Japan, Saya Otonashi is a high-school girl living peacefully with her family eve n though she has no memory of her life except for the past year. It is her power and her destiny to stop the violent Chiroptera if she remembers how to fight only she can help the Red Shield. This series is great definitely a watch",
-          "runtimeMinutes": 24,
-          "streamUrl": "https://archive.org/download/blood-plus-complete-series/%5B(%60w%C2%B4)%5D_Blood%2B_-_03_%5BDVD_10bit%5D%5BF1FCFDED%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 144169083,
-          "durationSeconds": 1436,
-          "stillUrl": "https://archive.org/download/blood-plus-complete-series/blood-plus-complete-series.thumbs/%5B(%60w%C2%B4)%5D_Blood%2B_-_22_%5BDVD_10bit%5D%5BAE3F4CB4%5D_001181.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 4,
-          "title": "[(`w\xB4)] Blood+ 04 [DVD 10bit][8F696204]",
-          "overview": "Chiroptera are immortal creatures that feed off blood and can change their form and disguise themselves as human beings. Red Shield has being fighting to exterminate them for years, but needs help. In modern-day Okinawa Japan, Saya Otonashi is a high-school girl living peacefully with her family eve n though she has no memory of her life except for the past year. It is her power and her destiny to stop the violent Chiroptera if she remembers how to fight only she can help the Red Shield. This series is great definitely a watch",
-          "runtimeMinutes": 24,
-          "streamUrl": "https://archive.org/download/blood-plus-complete-series/%5B(%60w%C2%B4)%5D_Blood%2B_-_04_%5BDVD_10bit%5D%5B8F696204%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 145265741,
-          "durationSeconds": 1436,
-          "stillUrl": "https://archive.org/download/blood-plus-complete-series/blood-plus-complete-series.thumbs/%5B(%60w%C2%B4)%5D_Blood%2B_-_22_%5BDVD_10bit%5D%5BAE3F4CB4%5D_001181.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 5,
-          "title": "[(`w\xB4)] Blood+ 05 [DVD 10bit][0ACF923E]",
-          "overview": "Chiroptera are immortal creatures that feed off blood and can change their form and disguise themselves as human beings. Red Shield has being fighting to exterminate them for years, but needs help. In modern-day Okinawa Japan, Saya Otonashi is a high-school girl living peacefully with her family eve n though she has no memory of her life except for the past year. It is her power and her destiny to stop the violent Chiroptera if she remembers how to fight only she can help the Red Shield. This series is great definitely a watch",
-          "runtimeMinutes": 24,
-          "streamUrl": "https://archive.org/download/blood-plus-complete-series/%5B(%60w%C2%B4)%5D_Blood%2B_-_05_%5BDVD_10bit%5D%5B0ACF923E%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 145516671,
-          "durationSeconds": 1436,
-          "stillUrl": "https://archive.org/download/blood-plus-complete-series/blood-plus-complete-series.thumbs/%5B(%60w%C2%B4)%5D_Blood%2B_-_22_%5BDVD_10bit%5D%5BAE3F4CB4%5D_001181.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 6,
-          "title": "[(`w\xB4)] Blood+ 06 [DVD 10bit][24124476]",
-          "overview": "Chiroptera are immortal creatures that feed off blood and can change their form and disguise themselves as human beings. Red Shield has being fighting to exterminate them for years, but needs help. In modern-day Okinawa Japan, Saya Otonashi is a high-school girl living peacefully with her family eve n though she has no memory of her life except for the past year. It is her power and her destiny to stop the violent Chiroptera if she remembers how to fight only she can help the Red Shield. This series is great definitely a watch",
-          "runtimeMinutes": 24,
-          "streamUrl": "https://archive.org/download/blood-plus-complete-series/%5B(%60w%C2%B4)%5D_Blood%2B_-_06_%5BDVD_10bit%5D%5B24124476%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 144902539,
-          "durationSeconds": 1436,
-          "stillUrl": "https://archive.org/download/blood-plus-complete-series/blood-plus-complete-series.thumbs/%5B(%60w%C2%B4)%5D_Blood%2B_-_22_%5BDVD_10bit%5D%5BAE3F4CB4%5D_001181.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 7,
-          "title": "[(`w\xB4)] Blood+ 07 [DVD 10bit][35DDF1E1]",
-          "overview": "Chiroptera are immortal creatures that feed off blood and can change their form and disguise themselves as human beings. Red Shield has being fighting to exterminate them for years, but needs help. In modern-day Okinawa Japan, Saya Otonashi is a high-school girl living peacefully with her family eve n though she has no memory of her life except for the past year. It is her power and her destiny to stop the violent Chiroptera if she remembers how to fight only she can help the Red Shield. This series is great definitely a watch",
-          "runtimeMinutes": 24,
-          "streamUrl": "https://archive.org/download/blood-plus-complete-series/%5B(%60w%C2%B4)%5D_Blood%2B_-_07_%5BDVD_10bit%5D%5B35DDF1E1%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 144630302,
-          "durationSeconds": 1436,
-          "stillUrl": "https://archive.org/download/blood-plus-complete-series/blood-plus-complete-series.thumbs/%5B(%60w%C2%B4)%5D_Blood%2B_-_22_%5BDVD_10bit%5D%5BAE3F4CB4%5D_001181.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 8,
-          "title": "[(`w\xB4)] Blood+ 08 [DVD 10bit][31E6E2D3]",
-          "overview": "Chiroptera are immortal creatures that feed off blood and can change their form and disguise themselves as human beings. Red Shield has being fighting to exterminate them for years, but needs help. In modern-day Okinawa Japan, Saya Otonashi is a high-school girl living peacefully with her family eve n though she has no memory of her life except for the past year. It is her power and her destiny to stop the violent Chiroptera if she remembers how to fight only she can help the Red Shield. This series is great definitely a watch",
-          "runtimeMinutes": 24,
-          "streamUrl": "https://archive.org/download/blood-plus-complete-series/%5B(%60w%C2%B4)%5D_Blood%2B_-_08_%5BDVD_10bit%5D%5B31E6E2D3%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 143868634,
-          "durationSeconds": 1436,
-          "stillUrl": "https://archive.org/download/blood-plus-complete-series/blood-plus-complete-series.thumbs/%5B(%60w%C2%B4)%5D_Blood%2B_-_22_%5BDVD_10bit%5D%5BAE3F4CB4%5D_001181.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 9,
-          "title": "[(`w\xB4)] Blood+ 09 [DVD 10bit][86B2F697]",
-          "overview": "Chiroptera are immortal creatures that feed off blood and can change their form and disguise themselves as human beings. Red Shield has being fighting to exterminate them for years, but needs help. In modern-day Okinawa Japan, Saya Otonashi is a high-school girl living peacefully with her family eve n though she has no memory of her life except for the past year. It is her power and her destiny to stop the violent Chiroptera if she remembers how to fight only she can help the Red Shield. This series is great definitely a watch",
-          "runtimeMinutes": 24,
-          "streamUrl": "https://archive.org/download/blood-plus-complete-series/%5B(%60w%C2%B4)%5D_Blood%2B_-_09_%5BDVD_10bit%5D%5B86B2F697%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 144643733,
-          "durationSeconds": 1436,
-          "stillUrl": "https://archive.org/download/blood-plus-complete-series/blood-plus-complete-series.thumbs/%5B(%60w%C2%B4)%5D_Blood%2B_-_22_%5BDVD_10bit%5D%5BAE3F4CB4%5D_001181.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 10,
-          "title": "[(`w\xB4)] Blood+ 10 [DVD 10bit][1B4D5BE6]",
-          "overview": "Chiroptera are immortal creatures that feed off blood and can change their form and disguise themselves as human beings. Red Shield has being fighting to exterminate them for years, but needs help. In modern-day Okinawa Japan, Saya Otonashi is a high-school girl living peacefully with her family eve n though she has no memory of her life except for the past year. It is her power and her destiny to stop the violent Chiroptera if she remembers how to fight only she can help the Red Shield. This series is great definitely a watch",
-          "runtimeMinutes": 24,
-          "streamUrl": "https://archive.org/download/blood-plus-complete-series/%5B(%60w%C2%B4)%5D_Blood%2B_-_10_%5BDVD_10bit%5D%5B1B4D5BE6%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 142314216,
-          "durationSeconds": 1436,
-          "stillUrl": "https://archive.org/download/blood-plus-complete-series/blood-plus-complete-series.thumbs/%5B(%60w%C2%B4)%5D_Blood%2B_-_22_%5BDVD_10bit%5D%5BAE3F4CB4%5D_001181.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 11,
-          "title": "[(`w\xB4)] Blood+ 11 [DVD 10bit][3A92DD46]",
-          "overview": "Chiroptera are immortal creatures that feed off blood and can change their form and disguise themselves as human beings. Red Shield has being fighting to exterminate them for years, but needs help. In modern-day Okinawa Japan, Saya Otonashi is a high-school girl living peacefully with her family eve n though she has no memory of her life except for the past year. It is her power and her destiny to stop the violent Chiroptera if she remembers how to fight only she can help the Red Shield. This series is great definitely a watch",
-          "runtimeMinutes": 24,
-          "streamUrl": "https://archive.org/download/blood-plus-complete-series/%5B(%60w%C2%B4)%5D_Blood%2B_-_11_%5BDVD_10bit%5D%5B3A92DD46%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 144965208,
-          "durationSeconds": 1436,
-          "stillUrl": "https://archive.org/download/blood-plus-complete-series/blood-plus-complete-series.thumbs/%5B(%60w%C2%B4)%5D_Blood%2B_-_22_%5BDVD_10bit%5D%5BAE3F4CB4%5D_001181.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 12,
-          "title": "[(`w\xB4)] Blood+ 12 [DVD 10bit][EFDEA391]",
-          "overview": "Chiroptera are immortal creatures that feed off blood and can change their form and disguise themselves as human beings. Red Shield has being fighting to exterminate them for years, but needs help. In modern-day Okinawa Japan, Saya Otonashi is a high-school girl living peacefully with her family eve n though she has no memory of her life except for the past year. It is her power and her destiny to stop the violent Chiroptera if she remembers how to fight only she can help the Red Shield. This series is great definitely a watch",
-          "runtimeMinutes": 24,
-          "streamUrl": "https://archive.org/download/blood-plus-complete-series/%5B(%60w%C2%B4)%5D_Blood%2B_-_12_%5BDVD_10bit%5D%5BEFDEA391%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 145771300,
-          "durationSeconds": 1436,
-          "stillUrl": "https://archive.org/download/blood-plus-complete-series/blood-plus-complete-series.thumbs/%5B(%60w%C2%B4)%5D_Blood%2B_-_22_%5BDVD_10bit%5D%5BAE3F4CB4%5D_001181.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 13,
-          "title": "[(`w\xB4)] Blood+ 13 [DVD 10bit][73D199A1]",
-          "overview": "Chiroptera are immortal creatures that feed off blood and can change their form and disguise themselves as human beings. Red Shield has being fighting to exterminate them for years, but needs help. In modern-day Okinawa Japan, Saya Otonashi is a high-school girl living peacefully with her family eve n though she has no memory of her life except for the past year. It is her power and her destiny to stop the violent Chiroptera if she remembers how to fight only she can help the Red Shield. This series is great definitely a watch",
-          "runtimeMinutes": 24,
-          "streamUrl": "https://archive.org/download/blood-plus-complete-series/%5B(%60w%C2%B4)%5D_Blood%2B_-_13_%5BDVD_10bit%5D%5B73D199A1%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 144814784,
-          "durationSeconds": 1436,
-          "stillUrl": "https://archive.org/download/blood-plus-complete-series/blood-plus-complete-series.thumbs/%5B(%60w%C2%B4)%5D_Blood%2B_-_22_%5BDVD_10bit%5D%5BAE3F4CB4%5D_001181.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 14,
-          "title": "[(`w\xB4)] Blood+ 14 [DVD 10bit][6BB907C0]",
-          "overview": "Chiroptera are immortal creatures that feed off blood and can change their form and disguise themselves as human beings. Red Shield has being fighting to exterminate them for years, but needs help. In modern-day Okinawa Japan, Saya Otonashi is a high-school girl living peacefully with her family eve n though she has no memory of her life except for the past year. It is her power and her destiny to stop the violent Chiroptera if she remembers how to fight only she can help the Red Shield. This series is great definitely a watch",
-          "runtimeMinutes": 24,
-          "streamUrl": "https://archive.org/download/blood-plus-complete-series/%5B(%60w%C2%B4)%5D_Blood%2B_-_14_%5BDVD_10bit%5D%5B6BB907C0%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 144386777,
-          "durationSeconds": 1440,
-          "stillUrl": "https://archive.org/download/blood-plus-complete-series/blood-plus-complete-series.thumbs/%5B(%60w%C2%B4)%5D_Blood%2B_-_22_%5BDVD_10bit%5D%5BAE3F4CB4%5D_001181.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 15,
-          "title": "[(`w\xB4)] Blood+ 15 [DVD 10bit][8994C65A]",
-          "overview": "Chiroptera are immortal creatures that feed off blood and can change their form and disguise themselves as human beings. Red Shield has being fighting to exterminate them for years, but needs help. In modern-day Okinawa Japan, Saya Otonashi is a high-school girl living peacefully with her family eve n though she has no memory of her life except for the past year. It is her power and her destiny to stop the violent Chiroptera if she remembers how to fight only she can help the Red Shield. This series is great definitely a watch",
-          "runtimeMinutes": 24,
-          "streamUrl": "https://archive.org/download/blood-plus-complete-series/%5B(%60w%C2%B4)%5D_Blood%2B_-_15_%5BDVD_10bit%5D%5B8994C65A%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 144697644,
-          "durationSeconds": 1440,
-          "stillUrl": "https://archive.org/download/blood-plus-complete-series/blood-plus-complete-series.thumbs/%5B(%60w%C2%B4)%5D_Blood%2B_-_22_%5BDVD_10bit%5D%5BAE3F4CB4%5D_001181.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 16,
-          "title": "[(`w\xB4)] Blood+ 16 [DVD 10bit][E68E4758]",
-          "overview": "Chiroptera are immortal creatures that feed off blood and can change their form and disguise themselves as human beings. Red Shield has being fighting to exterminate them for years, but needs help. In modern-day Okinawa Japan, Saya Otonashi is a high-school girl living peacefully with her family eve n though she has no memory of her life except for the past year. It is her power and her destiny to stop the violent Chiroptera if she remembers how to fight only she can help the Red Shield. This series is great definitely a watch",
-          "runtimeMinutes": 24,
-          "streamUrl": "https://archive.org/download/blood-plus-complete-series/%5B(%60w%C2%B4)%5D_Blood%2B_-_16_%5BDVD_10bit%5D%5BE68E4758%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 145853830,
-          "durationSeconds": 1440,
-          "stillUrl": "https://archive.org/download/blood-plus-complete-series/blood-plus-complete-series.thumbs/%5B(%60w%C2%B4)%5D_Blood%2B_-_22_%5BDVD_10bit%5D%5BAE3F4CB4%5D_001181.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 17,
-          "title": "[(`w\xB4)] Blood+ 17 [DVD 10bit][3FE047AA]",
-          "overview": "Chiroptera are immortal creatures that feed off blood and can change their form and disguise themselves as human beings. Red Shield has being fighting to exterminate them for years, but needs help. In modern-day Okinawa Japan, Saya Otonashi is a high-school girl living peacefully with her family eve n though she has no memory of her life except for the past year. It is her power and her destiny to stop the violent Chiroptera if she remembers how to fight only she can help the Red Shield. This series is great definitely a watch",
-          "runtimeMinutes": 24,
-          "streamUrl": "https://archive.org/download/blood-plus-complete-series/%5B(%60w%C2%B4)%5D_Blood%2B_-_17_%5BDVD_10bit%5D%5B3FE047AA%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 144405480,
-          "durationSeconds": 1440,
-          "stillUrl": "https://archive.org/download/blood-plus-complete-series/blood-plus-complete-series.thumbs/%5B(%60w%C2%B4)%5D_Blood%2B_-_22_%5BDVD_10bit%5D%5BAE3F4CB4%5D_001181.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 18,
-          "title": "[(`w\xB4)] Blood+ 18 [DVD 10bit][C72C373E]",
-          "overview": "Chiroptera are immortal creatures that feed off blood and can change their form and disguise themselves as human beings. Red Shield has being fighting to exterminate them for years, but needs help. In modern-day Okinawa Japan, Saya Otonashi is a high-school girl living peacefully with her family eve n though she has no memory of her life except for the past year. It is her power and her destiny to stop the violent Chiroptera if she remembers how to fight only she can help the Red Shield. This series is great definitely a watch",
-          "runtimeMinutes": 24,
-          "streamUrl": "https://archive.org/download/blood-plus-complete-series/%5B(%60w%C2%B4)%5D_Blood%2B_-_18_%5BDVD_10bit%5D%5BC72C373E%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 145931836,
-          "durationSeconds": 1440,
-          "stillUrl": "https://archive.org/download/blood-plus-complete-series/blood-plus-complete-series.thumbs/%5B(%60w%C2%B4)%5D_Blood%2B_-_22_%5BDVD_10bit%5D%5BAE3F4CB4%5D_001181.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 19,
-          "title": "[(`w\xB4)] Blood+ 19 [DVD 10bit][0B265036]",
-          "overview": "Chiroptera are immortal creatures that feed off blood and can change their form and disguise themselves as human beings. Red Shield has being fighting to exterminate them for years, but needs help. In modern-day Okinawa Japan, Saya Otonashi is a high-school girl living peacefully with her family eve n though she has no memory of her life except for the past year. It is her power and her destiny to stop the violent Chiroptera if she remembers how to fight only she can help the Red Shield. This series is great definitely a watch",
-          "runtimeMinutes": 24,
-          "streamUrl": "https://archive.org/download/blood-plus-complete-series/%5B(%60w%C2%B4)%5D_Blood%2B_-_19_%5BDVD_10bit%5D%5B0B265036%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 144555315,
-          "durationSeconds": 1440,
-          "stillUrl": "https://archive.org/download/blood-plus-complete-series/blood-plus-complete-series.thumbs/%5B(%60w%C2%B4)%5D_Blood%2B_-_22_%5BDVD_10bit%5D%5BAE3F4CB4%5D_001181.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 20,
-          "title": "[(`w\xB4)] Blood+ 20 [DVD 10bit][8B8B0714]",
-          "overview": "Chiroptera are immortal creatures that feed off blood and can change their form and disguise themselves as human beings. Red Shield has being fighting to exterminate them for years, but needs help. In modern-day Okinawa Japan, Saya Otonashi is a high-school girl living peacefully with her family eve n though she has no memory of her life except for the past year. It is her power and her destiny to stop the violent Chiroptera if she remembers how to fight only she can help the Red Shield. This series is great definitely a watch",
-          "runtimeMinutes": 24,
-          "streamUrl": "https://archive.org/download/blood-plus-complete-series/%5B(%60w%C2%B4)%5D_Blood%2B_-_20_%5BDVD_10bit%5D%5B8B8B0714%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 145604828,
-          "durationSeconds": 1440,
-          "stillUrl": "https://archive.org/download/blood-plus-complete-series/blood-plus-complete-series.thumbs/%5B(%60w%C2%B4)%5D_Blood%2B_-_22_%5BDVD_10bit%5D%5BAE3F4CB4%5D_001181.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 21,
-          "title": "[(`w\xB4)] Blood+ 21 [DVD 10bit][6A79522F]",
-          "overview": "Chiroptera are immortal creatures that feed off blood and can change their form and disguise themselves as human beings. Red Shield has being fighting to exterminate them for years, but needs help. In modern-day Okinawa Japan, Saya Otonashi is a high-school girl living peacefully with her family eve n though she has no memory of her life except for the past year. It is her power and her destiny to stop the violent Chiroptera if she remembers how to fight only she can help the Red Shield. This series is great definitely a watch",
-          "runtimeMinutes": 24,
-          "streamUrl": "https://archive.org/download/blood-plus-complete-series/%5B(%60w%C2%B4)%5D_Blood%2B_-_21_%5BDVD_10bit%5D%5B6A79522F%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 144659586,
-          "durationSeconds": 1440,
-          "stillUrl": "https://archive.org/download/blood-plus-complete-series/blood-plus-complete-series.thumbs/%5B(%60w%C2%B4)%5D_Blood%2B_-_22_%5BDVD_10bit%5D%5BAE3F4CB4%5D_001181.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 22,
-          "title": "[(`w\xB4)] Blood+ 22 [DVD 10bit][AE3F4CB4]",
-          "overview": "Chiroptera are immortal creatures that feed off blood and can change their form and disguise themselves as human beings. Red Shield has being fighting to exterminate them for years, but needs help. In modern-day Okinawa Japan, Saya Otonashi is a high-school girl living peacefully with her family eve n though she has no memory of her life except for the past year. It is her power and her destiny to stop the violent Chiroptera if she remembers how to fight only she can help the Red Shield. This series is great definitely a watch",
-          "runtimeMinutes": 24,
-          "streamUrl": "https://archive.org/download/blood-plus-complete-series/%5B(%60w%C2%B4)%5D_Blood%2B_-_22_%5BDVD_10bit%5D%5BAE3F4CB4%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 141868453,
-          "durationSeconds": 1440,
-          "stillUrl": "https://archive.org/download/blood-plus-complete-series/blood-plus-complete-series.thumbs/%5B(%60w%C2%B4)%5D_Blood%2B_-_22_%5BDVD_10bit%5D%5BAE3F4CB4%5D_001181.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 23,
-          "title": "[(`w\xB4)] Blood+ 23 [DVD 10bit][028644AE]",
-          "overview": "Chiroptera are immortal creatures that feed off blood and can change their form and disguise themselves as human beings. Red Shield has being fighting to exterminate them for years, but needs help. In modern-day Okinawa Japan, Saya Otonashi is a high-school girl living peacefully with her family eve n though she has no memory of her life except for the past year. It is her power and her destiny to stop the violent Chiroptera if she remembers how to fight only she can help the Red Shield. This series is great definitely a watch",
-          "runtimeMinutes": 24,
-          "streamUrl": "https://archive.org/download/blood-plus-complete-series/%5B(%60w%C2%B4)%5D_Blood%2B_-_23_%5BDVD_10bit%5D%5B028644AE%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 144385317,
-          "durationSeconds": 1440,
-          "stillUrl": "https://archive.org/download/blood-plus-complete-series/blood-plus-complete-series.thumbs/%5B(%60w%C2%B4)%5D_Blood%2B_-_22_%5BDVD_10bit%5D%5BAE3F4CB4%5D_001181.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 24,
-          "title": "[(`w\xB4)] Blood+ 24 [DVD 10bit][60F02391]",
-          "overview": "Chiroptera are immortal creatures that feed off blood and can change their form and disguise themselves as human beings. Red Shield has being fighting to exterminate them for years, but needs help. In modern-day Okinawa Japan, Saya Otonashi is a high-school girl living peacefully with her family eve n though she has no memory of her life except for the past year. It is her power and her destiny to stop the violent Chiroptera if she remembers how to fight only she can help the Red Shield. This series is great definitely a watch",
-          "runtimeMinutes": 24,
-          "streamUrl": "https://archive.org/download/blood-plus-complete-series/%5B(%60w%C2%B4)%5D_Blood%2B_-_24_%5BDVD_10bit%5D%5B60F02391%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 144991464,
-          "durationSeconds": 1440,
-          "stillUrl": "https://archive.org/download/blood-plus-complete-series/blood-plus-complete-series.thumbs/%5B(%60w%C2%B4)%5D_Blood%2B_-_22_%5BDVD_10bit%5D%5BAE3F4CB4%5D_001181.jpg",
-          "subtitles": []
-        }
-      ]
-    },
-    {
-      "externalRef": "ia-series:azudaiohcomplete",
-      "sourceSite": "Internet Archive TV",
-      "title": "Azumanga Daioh (Complete Series, Hard Subbed)",
-      "overview": "Azumanga Daioh (Complete Series, Hard Subbed)",
-      "firstAirYear": 2002,
-      "language": "ja",
-      "posterUrl": "https://static.tvmaze.com/uploads/images/original_untouched/41/104987.jpg",
-      "backdropUrl": "https://archive.org/download/azudaiohcomplete/azudaiohcomplete.thumbs/Azumanga%20Daioh%20Episode%2016%20Subbed%20-%20Culture%20Fest%202nd%20Year%20(HQ)_000911.jpg",
-      "rating": 7.8,
-      "genres": [
-        "Drama"
-      ],
-      "episodes": [
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 1,
-          "title": "Azumanga Daioh Episode 1 Subbed   Miss Yukari (HQ)",
-          "overview": "Azumanga Daioh (Complete Series, Hard Subbed)",
-          "runtimeMinutes": 24,
-          "streamUrl": "https://dn710200.ca.archive.org/0/items/azudaiohcomplete/Azumanga%20Daioh%20Episode%201%20Subbed%20-%20Miss%20Yukari%20(HQ).mp4",
-          "format": "mp4",
-          "fileSizeBytes": 146650663,
-          "durationSeconds": 1449,
-          "stillUrl": "https://archive.org/download/azudaiohcomplete/azudaiohcomplete.thumbs/Azumanga%20Daioh%20Episode%2016%20Subbed%20-%20Culture%20Fest%202nd%20Year%20(HQ)_000911.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 10,
-          "title": "Azumanga Daioh Episode 10 Subbed   We Are 2nd Year Students (HQ)",
-          "overview": "Azumanga Daioh (Complete Series, Hard Subbed)",
-          "runtimeMinutes": 24,
-          "streamUrl": "https://archive.org/download/azudaiohcomplete/Azumanga%20Daioh%20Episode%2010%20Subbed%20-%20We%20Are%202nd%20Year%20Students%20(HQ).mp4",
-          "format": "mp4",
-          "fileSizeBytes": 132721195,
-          "durationSeconds": 1449,
-          "stillUrl": "https://archive.org/download/azudaiohcomplete/azudaiohcomplete.thumbs/Azumanga%20Daioh%20Episode%2016%20Subbed%20-%20Culture%20Fest%202nd%20Year%20(HQ)_000911.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 11,
-          "title": "Azumanga Daioh Episode 11 Subbed   Kagura and Sakaki (HQ)",
-          "overview": "Azumanga Daioh (Complete Series, Hard Subbed)",
-          "runtimeMinutes": 24,
-          "streamUrl": "https://archive.org/download/azudaiohcomplete/Azumanga%20Daioh%20Episode%2011%20Subbed%20-%20Kagura%20and%20Sakaki%20(HQ).mp4",
-          "format": "mp4",
-          "fileSizeBytes": 116356573,
-          "durationSeconds": 1449,
-          "stillUrl": "https://archive.org/download/azudaiohcomplete/azudaiohcomplete.thumbs/Azumanga%20Daioh%20Episode%2016%20Subbed%20-%20Culture%20Fest%202nd%20Year%20(HQ)_000911.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 12,
-          "title": "Azumanga Daioh Episode 12 Subbed   Chiyo chan's Day (HQ)",
-          "overview": "Azumanga Daioh (Complete Series, Hard Subbed)",
-          "runtimeMinutes": 24,
-          "streamUrl": "https://archive.org/download/azudaiohcomplete/Azumanga%20Daioh%20Episode%2012%20Subbed%20-%20Chiyo-chan's%20Day%20(HQ).mp4",
-          "format": "mp4",
-          "fileSizeBytes": 122626090,
-          "durationSeconds": 1450,
-          "stillUrl": "https://archive.org/download/azudaiohcomplete/azudaiohcomplete.thumbs/Azumanga%20Daioh%20Episode%2016%20Subbed%20-%20Culture%20Fest%202nd%20Year%20(HQ)_000911.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 13,
-          "title": "Azumanga Daioh Episode 13 Subbed   Exams (HQ)",
-          "overview": "Azumanga Daioh (Complete Series, Hard Subbed)",
-          "runtimeMinutes": 24,
-          "streamUrl": "https://archive.org/download/azudaiohcomplete/Azumanga%20Daioh%20Episode%2013%20Subbed%20-%20Exams%20(HQ).mp4",
-          "format": "mp4",
-          "fileSizeBytes": 131226607,
-          "durationSeconds": 1449,
-          "stillUrl": "https://archive.org/download/azudaiohcomplete/azudaiohcomplete.thumbs/Azumanga%20Daioh%20Episode%2016%20Subbed%20-%20Culture%20Fest%202nd%20Year%20(HQ)_000911.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 14,
-          "title": "Azumanga Daioh Episode 14 Subbed   The Ocean Kimonos And Party (HQ)",
-          "overview": "Azumanga Daioh (Complete Series, Hard Subbed)",
-          "runtimeMinutes": 24,
-          "streamUrl": "https://archive.org/download/azudaiohcomplete/Azumanga%20Daioh%20Episode%2014%20Subbed%20-%20The%20Ocean%20Kimonos%20And%20Party%20(HQ).mp4",
-          "format": "mp4",
-          "fileSizeBytes": 127063329,
-          "durationSeconds": 1449,
-          "stillUrl": "https://archive.org/download/azudaiohcomplete/azudaiohcomplete.thumbs/Azumanga%20Daioh%20Episode%2016%20Subbed%20-%20Culture%20Fest%202nd%20Year%20(HQ)_000911.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 15,
-          "title": "Azumanga Daioh Episode 15 Subbed   Sports Fest 2nd Year (HQ)",
-          "overview": "Azumanga Daioh (Complete Series, Hard Subbed)",
-          "runtimeMinutes": 24,
-          "streamUrl": "https://archive.org/download/azudaiohcomplete/Azumanga%20Daioh%20Episode%2015%20Subbed%20-%20Sports%20Fest%202nd%20Year%20(HQ).mp4",
-          "format": "mp4",
-          "fileSizeBytes": 139240080,
-          "durationSeconds": 1449,
-          "stillUrl": "https://archive.org/download/azudaiohcomplete/azudaiohcomplete.thumbs/Azumanga%20Daioh%20Episode%2016%20Subbed%20-%20Culture%20Fest%202nd%20Year%20(HQ)_000911.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 16,
-          "title": "Azumanga Daioh Episode 16 Subbed   Culture Fest 2nd Year (HQ)",
-          "overview": "Azumanga Daioh (Complete Series, Hard Subbed)",
-          "runtimeMinutes": 24,
-          "streamUrl": "https://archive.org/download/azudaiohcomplete/Azumanga%20Daioh%20Episode%2016%20Subbed%20-%20Culture%20Fest%202nd%20Year%20(HQ).mp4",
-          "format": "mp4",
-          "fileSizeBytes": 112803810,
-          "durationSeconds": 1450,
-          "stillUrl": "https://archive.org/download/azudaiohcomplete/azudaiohcomplete.thumbs/Azumanga%20Daioh%20Episode%2016%20Subbed%20-%20Culture%20Fest%202nd%20Year%20(HQ)_000911.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 17,
-          "title": "Azumanga Daioh Episode 17 Subbed   End of 2nd Semester and Christmas (HQ)",
-          "overview": "Azumanga Daioh (Complete Series, Hard Subbed)",
-          "runtimeMinutes": 24,
-          "streamUrl": "https://archive.org/download/azudaiohcomplete/Azumanga%20Daioh%20Episode%2017%20Subbed%20-%20End%20of%202nd%20Semester%20and%20Christmas%20(HQ).mp4",
-          "format": "mp4",
-          "fileSizeBytes": 125413409,
-          "durationSeconds": 1450,
-          "stillUrl": "https://archive.org/download/azudaiohcomplete/azudaiohcomplete.thumbs/Azumanga%20Daioh%20Episode%2016%20Subbed%20-%20Culture%20Fest%202nd%20Year%20(HQ)_000911.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 18,
-          "title": "Azumanga Daioh Episode 18 Subbed   Koyomi's Ordeals (HQ)",
-          "overview": "Azumanga Daioh (Complete Series, Hard Subbed)",
-          "runtimeMinutes": 24,
-          "streamUrl": "https://archive.org/download/azudaiohcomplete/Azumanga%20Daioh%20Episode%2018%20Subbed%20-%20Koyomi's%20Ordeals%20(HQ).mp4",
-          "format": "mp4",
-          "fileSizeBytes": 132920588,
-          "durationSeconds": 1449,
-          "stillUrl": "https://archive.org/download/azudaiohcomplete/azudaiohcomplete.thumbs/Azumanga%20Daioh%20Episode%2016%20Subbed%20-%20Culture%20Fest%202nd%20Year%20(HQ)_000911.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 19,
-          "title": "Azumanga Daioh Episode 19 Subbed   One Spring Night (HQ)",
-          "overview": "Azumanga Daioh (Complete Series, Hard Subbed)",
-          "runtimeMinutes": 24,
-          "streamUrl": "https://archive.org/download/azudaiohcomplete/Azumanga%20Daioh%20Episode%2019%20Subbed%20-%20One%20Spring%20Night%20(HQ).mp4",
-          "format": "mp4",
-          "fileSizeBytes": 168467497,
-          "durationSeconds": 1449,
-          "stillUrl": "https://archive.org/download/azudaiohcomplete/azudaiohcomplete.thumbs/Azumanga%20Daioh%20Episode%2016%20Subbed%20-%20Culture%20Fest%202nd%20Year%20(HQ)_000911.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 2,
-          "title": "Azumanga Daioh Episode 2 Subbed   Osaka Day (HQ)",
-          "overview": "Azumanga Daioh (Complete Series, Hard Subbed)",
-          "runtimeMinutes": 24,
-          "streamUrl": "https://archive.org/download/azudaiohcomplete/Azumanga%20Daioh%20Episode%202%20Subbed%20-%20Osaka%20Day%20(HQ).mp4",
-          "format": "mp4",
-          "fileSizeBytes": 59565134,
-          "durationSeconds": 1449,
-          "stillUrl": "https://archive.org/download/azudaiohcomplete/azudaiohcomplete.thumbs/Azumanga%20Daioh%20Episode%2016%20Subbed%20-%20Culture%20Fest%202nd%20Year%20(HQ)_000911.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 20,
-          "title": "Azumanga Daioh Episode 20 Subbed   3rd Year (HQ)",
-          "overview": "Azumanga Daioh (Complete Series, Hard Subbed)",
-          "runtimeMinutes": 24,
-          "streamUrl": "https://archive.org/download/azudaiohcomplete/Azumanga%20Daioh%20Episode%2020%20Subbed%20-%203rd%20Year%20(HQ).mp4",
-          "format": "mp4",
-          "fileSizeBytes": 177165046,
-          "durationSeconds": 1450,
-          "stillUrl": "https://archive.org/download/azudaiohcomplete/azudaiohcomplete.thumbs/Azumanga%20Daioh%20Episode%2016%20Subbed%20-%20Culture%20Fest%202nd%20Year%20(HQ)_000911.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 21,
-          "title": "Azumanga Daioh Episode 21 Subbed   School Trip (HQ)",
-          "overview": "Azumanga Daioh (Complete Series, Hard Subbed)",
-          "runtimeMinutes": 24,
-          "streamUrl": "https://archive.org/download/azudaiohcomplete/Azumanga%20Daioh%20Episode%2021%20Subbed%20-%20School%20Trip%20(HQ).mp4",
-          "format": "mp4",
-          "fileSizeBytes": 127533059,
-          "durationSeconds": 1449,
-          "stillUrl": "https://archive.org/download/azudaiohcomplete/azudaiohcomplete.thumbs/Azumanga%20Daioh%20Episode%2016%20Subbed%20-%20Culture%20Fest%202nd%20Year%20(HQ)_000911.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 22,
-          "title": "Azumanga Daioh Episode 22 Subbed   Entrance Exams Study (HQ)",
-          "overview": "Azumanga Daioh (Complete Series, Hard Subbed)",
-          "runtimeMinutes": 24,
-          "streamUrl": "https://archive.org/download/azudaiohcomplete/Azumanga%20Daioh%20Episode%2022%20Subbed%20-%20Entrance%20Exams%20Study%20(HQ).mp4",
-          "format": "mp4",
-          "fileSizeBytes": 112632322,
-          "durationSeconds": 1449,
-          "stillUrl": "https://archive.org/download/azudaiohcomplete/azudaiohcomplete.thumbs/Azumanga%20Daioh%20Episode%2016%20Subbed%20-%20Culture%20Fest%202nd%20Year%20(HQ)_000911.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 23,
-          "title": "Azumanga Daioh Episode 23 Subbed   Last Sports Fest (HQ)",
-          "overview": "Azumanga Daioh (Complete Series, Hard Subbed)",
-          "runtimeMinutes": 24,
-          "streamUrl": "https://archive.org/download/azudaiohcomplete/Azumanga%20Daioh%20Episode%2023%20Subbed%20-%20Last%20Sports%20Fest%20(HQ).mp4",
-          "format": "mp4",
-          "fileSizeBytes": 170907444,
-          "durationSeconds": 1450,
-          "stillUrl": "https://archive.org/download/azudaiohcomplete/azudaiohcomplete.thumbs/Azumanga%20Daioh%20Episode%2016%20Subbed%20-%20Culture%20Fest%202nd%20Year%20(HQ)_000911.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 24,
-          "title": "Azumanga Daioh Episode 24 Subbed   Yamamayaa (HQ)",
-          "overview": "Azumanga Daioh (Complete Series, Hard Subbed)",
-          "runtimeMinutes": 24,
-          "streamUrl": "https://archive.org/download/azudaiohcomplete/Azumanga%20Daioh%20Episode%2024%20Subbed%20-%20Yamamayaa%20(HQ).mp4",
-          "format": "mp4",
-          "fileSizeBytes": 119537403,
-          "durationSeconds": 1450,
-          "stillUrl": "https://archive.org/download/azudaiohcomplete/azudaiohcomplete.thumbs/Azumanga%20Daioh%20Episode%2016%20Subbed%20-%20Culture%20Fest%202nd%20Year%20(HQ)_000911.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 25,
-          "title": "Azumanga Daioh Episode 25 Subbed   Onwards Entrance Exams (HQ)",
-          "overview": "Azumanga Daioh (Complete Series, Hard Subbed)",
-          "runtimeMinutes": 24,
-          "streamUrl": "https://archive.org/download/azudaiohcomplete/Azumanga%20Daioh%20Episode%2025%20Subbed%20-%20Onwards%20Entrance%20Exams%20(HQ).mp4",
-          "format": "mp4",
-          "fileSizeBytes": 120579535,
-          "durationSeconds": 1450,
-          "stillUrl": "https://archive.org/download/azudaiohcomplete/azudaiohcomplete.thumbs/Azumanga%20Daioh%20Episode%2016%20Subbed%20-%20Culture%20Fest%202nd%20Year%20(HQ)_000911.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 26,
-          "title": "Azumanga Daioh Episode 26 Subbed   End Graduation Ceremony (HQ)",
-          "overview": "Azumanga Daioh (Complete Series, Hard Subbed)",
-          "runtimeMinutes": 24,
-          "streamUrl": "https://archive.org/download/azudaiohcomplete/Azumanga%20Daioh%20Episode%2026%20Subbed%20-%20End%20Graduation%20Ceremony%20(HQ).mp4",
-          "format": "mp4",
-          "fileSizeBytes": 162637289,
-          "durationSeconds": 1419,
-          "stillUrl": "https://archive.org/download/azudaiohcomplete/azudaiohcomplete.thumbs/Azumanga%20Daioh%20Episode%2016%20Subbed%20-%20Culture%20Fest%202nd%20Year%20(HQ)_000911.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 3,
-          "title": "Azumanga Daioh Episode 3 Subbed   Nyamo (HQ)",
-          "overview": "Azumanga Daioh (Complete Series, Hard Subbed)",
-          "runtimeMinutes": 24,
-          "streamUrl": "https://archive.org/download/azudaiohcomplete/Azumanga%20Daioh%20Episode%203%20Subbed%20-%20Nyamo%20(HQ).mp4",
-          "format": "mp4",
-          "fileSizeBytes": 124333168,
-          "durationSeconds": 1449,
-          "stillUrl": "https://archive.org/download/azudaiohcomplete/azudaiohcomplete.thumbs/Azumanga%20Daioh%20Episode%2016%20Subbed%20-%20Culture%20Fest%202nd%20Year%20(HQ)_000911.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 4,
-          "title": "Azumanga Daioh Episode 4 Subbed   Pool Pool Pool (HQ)",
-          "overview": "Azumanga Daioh (Complete Series, Hard Subbed)",
-          "runtimeMinutes": 24,
-          "streamUrl": "https://archive.org/download/azudaiohcomplete/Azumanga%20Daioh%20Episode%204%20Subbed%20-%20Pool%20Pool%20Pool%20(HQ).mp4",
-          "format": "mp4",
-          "fileSizeBytes": 120222826,
-          "durationSeconds": 1449,
-          "stillUrl": "https://archive.org/download/azudaiohcomplete/azudaiohcomplete.thumbs/Azumanga%20Daioh%20Episode%2016%20Subbed%20-%20Culture%20Fest%202nd%20Year%20(HQ)_000911.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 5,
-          "title": "Azumanga Daioh Episode 5 Subbed   Summer Break (HQ)",
-          "overview": "Azumanga Daioh (Complete Series, Hard Subbed)",
-          "runtimeMinutes": 24,
-          "streamUrl": "https://archive.org/download/azudaiohcomplete/Azumanga%20Daioh%20Episode%205%20Subbed%20-%20Summer%20Break%20(HQ).mp4",
-          "format": "mp4",
-          "fileSizeBytes": 110526807,
-          "durationSeconds": 1449,
-          "stillUrl": "https://archive.org/download/azudaiohcomplete/azudaiohcomplete.thumbs/Azumanga%20Daioh%20Episode%2016%20Subbed%20-%20Culture%20Fest%202nd%20Year%20(HQ)_000911.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 6,
-          "title": "Azumanga Daioh Episode 6 Subbed   Sports Fest (HQ)",
-          "overview": "Azumanga Daioh (Complete Series, Hard Subbed)",
-          "runtimeMinutes": 24,
-          "streamUrl": "https://archive.org/download/azudaiohcomplete/Azumanga%20Daioh%20Episode%206%20Subbed%20-%20Sports%20Fest%20(HQ).mp4",
-          "format": "mp4",
-          "fileSizeBytes": 147712013,
-          "durationSeconds": 1449,
-          "stillUrl": "https://archive.org/download/azudaiohcomplete/azudaiohcomplete.thumbs/Azumanga%20Daioh%20Episode%2016%20Subbed%20-%20Culture%20Fest%202nd%20Year%20(HQ)_000911.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 7,
-          "title": "Azumanga Daioh Episode 7 Subbed   Culture Fest (HQ)",
-          "overview": "Azumanga Daioh (Complete Series, Hard Subbed)",
-          "runtimeMinutes": 24,
-          "streamUrl": "https://archive.org/download/azudaiohcomplete/Azumanga%20Daioh%20Episode%207%20Subbed%20-%20Culture%20Fest%20(HQ).mp4",
-          "format": "mp4",
-          "fileSizeBytes": 165734807,
-          "durationSeconds": 1450,
-          "stillUrl": "https://archive.org/download/azudaiohcomplete/azudaiohcomplete.thumbs/Azumanga%20Daioh%20Episode%2016%20Subbed%20-%20Culture%20Fest%202nd%20Year%20(HQ)_000911.jpg",
-          "subtitles": []
-        }
-      ]
-    },
-    {
-      "externalRef": "ia-series:saikano-box",
-      "sourceSite": "Internet Archive TV",
-      "title": "SAIKANO - COMPLETE SERIES DVD",
-      "overview": 'Saikano [The Last Love On This Little Planet] (Complete Series) Creator: Shin Takahashi Voice: Fumiko Orikasa, Shiro Ishimoda Audio: Dolby Stereo Languages: [Dub] English, [Original] Japanese Subtitles: English (for Original Language only) Distribute: Viz Media Download as Torrent file. Use "Imgburn" or "Nero Burning ROM" or open the .ISO file as Windows Image Burner to mount and burn into DVD-R. When it start mount and burning to DVD-R, it may take a while a minute to complete. When it finished... There you go! You can enjoy it!',
-      "firstAirYear": 2005,
-      "language": "ja",
-      "posterUrl": "https://static.tvmaze.com/uploads/images/original_untouched/61/153979.jpg",
-      "backdropUrl": "https://archive.org/download/saikano-box/saikano-box.thumbs/SAIKANO_BOX_1_002172.jpg",
-      "rating": 7.8,
-      "genres": [
-        "Sci-Fi"
-      ],
-      "episodes": [
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 1,
-          "title": "SAIKANO BOX 1",
-          "overview": 'Saikano [The Last Love On This Little Planet] (Complete Series) Creator: Shin Takahashi Voice: Fumiko Orikasa, Shiro Ishimoda Audio: Dolby Stereo Languages: [Dub] English, [Original] Japanese Subtitles: English (for Original Language only) Distribute: Viz Media Download as Torrent file. Use "Imgburn" or "Nero Burning ROM" or open the .ISO file as Windows Image Burner to mount and burn into DVD-R. When it start mount and burning to DVD-R, it may take a while a minute to complete. When it finished... There you go! You can enjoy it!',
-          "runtimeMinutes": 170,
-          "streamUrl": "https://dn720402.ca.archive.org/0/items/saikano-box/SAIKANO_BOX_1.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 1021902425,
-          "durationSeconds": 10213,
-          "stillUrl": "https://archive.org/download/saikano-box/saikano-box.thumbs/SAIKANO_BOX_1_002172.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 2,
-          "title": "SAIKANO BOX 2",
-          "overview": 'Saikano [The Last Love On This Little Planet] (Complete Series) Creator: Shin Takahashi Voice: Fumiko Orikasa, Shiro Ishimoda Audio: Dolby Stereo Languages: [Dub] English, [Original] Japanese Subtitles: English (for Original Language only) Distribute: Viz Media Download as Torrent file. Use "Imgburn" or "Nero Burning ROM" or open the .ISO file as Windows Image Burner to mount and burn into DVD-R. When it start mount and burning to DVD-R, it may take a while a minute to complete. When it finished... There you go! You can enjoy it!',
-          "runtimeMinutes": 146,
-          "streamUrl": "https://archive.org/download/saikano-box/SAIKANO_BOX_2.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 876073916,
-          "durationSeconds": 8738,
-          "stillUrl": "https://archive.org/download/saikano-box/saikano-box.thumbs/SAIKANO_BOX_1_002172.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 3,
-          "title": "SAIKANO BOX 24",
-          "overview": 'Saikano [The Last Love On This Little Planet] (Complete Series) Creator: Shin Takahashi Voice: Fumiko Orikasa, Shiro Ishimoda Audio: Dolby Stereo Languages: [Dub] English, [Original] Japanese Subtitles: English (for Original Language only) Distribute: Viz Media Download as Torrent file. Use "Imgburn" or "Nero Burning ROM" or open the .ISO file as Windows Image Burner to mount and burn into DVD-R. When it start mount and burning to DVD-R, it may take a while a minute to complete. When it finished... There you go! You can enjoy it!',
-          "runtimeMinutes": 24,
-          "streamUrl": "https://archive.org/download/saikano-box/SAIKANO_BOX_24.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 144793537,
-          "durationSeconds": 1445,
-          "stillUrl": "https://archive.org/download/saikano-box/saikano-box.thumbs/SAIKANO_BOX_1_002172.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 4,
-          "title": "SAIKANO BOX 25",
-          "overview": 'Saikano [The Last Love On This Little Planet] (Complete Series) Creator: Shin Takahashi Voice: Fumiko Orikasa, Shiro Ishimoda Audio: Dolby Stereo Languages: [Dub] English, [Original] Japanese Subtitles: English (for Original Language only) Distribute: Viz Media Download as Torrent file. Use "Imgburn" or "Nero Burning ROM" or open the .ISO file as Windows Image Burner to mount and burn into DVD-R. When it start mount and burning to DVD-R, it may take a while a minute to complete. When it finished... There you go! You can enjoy it!',
-          "runtimeMinutes": 9,
-          "streamUrl": "https://archive.org/download/saikano-box/SAIKANO_BOX_25.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 53009813,
-          "durationSeconds": 540,
-          "stillUrl": "https://archive.org/download/saikano-box/saikano-box.thumbs/SAIKANO_BOX_1_002172.jpg",
-          "subtitles": []
-        }
-      ]
-    },
-    {
-      "externalRef": "ia-series:bakuman-complete-series-DVD",
-      "sourceSite": "Internet Archive TV",
-      "title": "Bakuman Complete Series DVD",
-      "overview": "Top student Akito is willing to do anything to become a hit writer in the Japanese comics industry, including manipulating his hesitant classmate Mashiro into becoming his illustrator. Before long the pair have their backs up against the wall, fighting for a chance to get noticed in the intenst worlds of manga publishing. But then, an unlikely series of events puts them face to face with what real comic artists have to give up: love, their health, and maybe even their futures. Get ready for a compelling race through the world of publishing, not limited to mere glimpses into the industry, but i",
-      "firstAirYear": 2013,
-      "language": "ja",
-      "posterUrl": "https://static.tvmaze.com/uploads/images/original_untouched/25/63800.jpg",
-      "backdropUrl": "https://archive.org/download/bakuman-complete-series-DVD/bakuman-complete-series-DVD.thumbs/BAKUMAN_VOL06_UK_001374.jpg",
-      "rating": 7.8,
-      "genres": [
-        "Sci-Fi"
-      ],
-      "episodes": [
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 1,
-          "title": "BAKUMAN VOL01 UK",
-          "overview": "Top student Akito is willing to do anything to become a hit writer in the Japanese comics industry, including manipulating his hesitant classmate Mashiro into becoming his illustrator. Before long the pair have their backs up against the wall, fighting for a chance to get noticed in the intenst worlds of manga publishing. But then, an unlikely series of events puts them face to face with what real comic artists have to give up: love, their health, and maybe even their futures. Get ready for a compelling race through the world of publishing, not limited to mere glimpses into the industry, but i",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://dn721902.ca.archive.org/0/items/bakuman-complete-series-DVD/BAKUMAN_VOL01_UK.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 141004404,
-          "durationSeconds": 1410,
-          "stillUrl": "https://archive.org/download/bakuman-complete-series-DVD/bakuman-complete-series-DVD.thumbs/BAKUMAN_VOL06_UK_001374.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 2,
-          "title": "BAKUMAN VOL01 UK4",
-          "overview": "Top student Akito is willing to do anything to become a hit writer in the Japanese comics industry, including manipulating his hesitant classmate Mashiro into becoming his illustrator. Before long the pair have their backs up against the wall, fighting for a chance to get noticed in the intenst worlds of manga publishing. But then, an unlikely series of events puts them face to face with what real comic artists have to give up: love, their health, and maybe even their futures. Get ready for a compelling race through the world of publishing, not limited to mere glimpses into the industry, but i",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/bakuman-complete-series-DVD/BAKUMAN_VOL01_UK4.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 140987125,
-          "durationSeconds": 1408,
-          "stillUrl": "https://archive.org/download/bakuman-complete-series-DVD/bakuman-complete-series-DVD.thumbs/BAKUMAN_VOL06_UK_001374.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 3,
-          "title": "BAKUMAN VOL01 UK5",
-          "overview": "Top student Akito is willing to do anything to become a hit writer in the Japanese comics industry, including manipulating his hesitant classmate Mashiro into becoming his illustrator. Before long the pair have their backs up against the wall, fighting for a chance to get noticed in the intenst worlds of manga publishing. But then, an unlikely series of events puts them face to face with what real comic artists have to give up: love, their health, and maybe even their futures. Get ready for a compelling race through the world of publishing, not limited to mere glimpses into the industry, but i",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/bakuman-complete-series-DVD/BAKUMAN_VOL01_UK5.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 140906708,
-          "durationSeconds": 1410,
-          "stillUrl": "https://archive.org/download/bakuman-complete-series-DVD/bakuman-complete-series-DVD.thumbs/BAKUMAN_VOL06_UK_001374.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 4,
-          "title": "BAKUMAN VOL01 UK6",
-          "overview": "Top student Akito is willing to do anything to become a hit writer in the Japanese comics industry, including manipulating his hesitant classmate Mashiro into becoming his illustrator. Before long the pair have their backs up against the wall, fighting for a chance to get noticed in the intenst worlds of manga publishing. But then, an unlikely series of events puts them face to face with what real comic artists have to give up: love, their health, and maybe even their futures. Get ready for a compelling race through the world of publishing, not limited to mere glimpses into the industry, but i",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/bakuman-complete-series-DVD/BAKUMAN_VOL01_UK6.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 141148987,
-          "durationSeconds": 1410,
-          "stillUrl": "https://archive.org/download/bakuman-complete-series-DVD/bakuman-complete-series-DVD.thumbs/BAKUMAN_VOL06_UK_001374.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 5,
-          "title": "BAKUMAN VOL01 UK7",
-          "overview": "Top student Akito is willing to do anything to become a hit writer in the Japanese comics industry, including manipulating his hesitant classmate Mashiro into becoming his illustrator. Before long the pair have their backs up against the wall, fighting for a chance to get noticed in the intenst worlds of manga publishing. But then, an unlikely series of events puts them face to face with what real comic artists have to give up: love, their health, and maybe even their futures. Get ready for a compelling race through the world of publishing, not limited to mere glimpses into the industry, but i",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/bakuman-complete-series-DVD/BAKUMAN_VOL01_UK7.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 140734892,
-          "durationSeconds": 1408,
-          "stillUrl": "https://archive.org/download/bakuman-complete-series-DVD/bakuman-complete-series-DVD.thumbs/BAKUMAN_VOL06_UK_001374.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 6,
-          "title": "BAKUMAN VOL02 UK",
-          "overview": "Top student Akito is willing to do anything to become a hit writer in the Japanese comics industry, including manipulating his hesitant classmate Mashiro into becoming his illustrator. Before long the pair have their backs up against the wall, fighting for a chance to get noticed in the intenst worlds of manga publishing. But then, an unlikely series of events puts them face to face with what real comic artists have to give up: love, their health, and maybe even their futures. Get ready for a compelling race through the world of publishing, not limited to mere glimpses into the industry, but i",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/bakuman-complete-series-DVD/BAKUMAN_VOL02_UK.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 140980818,
-          "durationSeconds": 1410,
-          "stillUrl": "https://archive.org/download/bakuman-complete-series-DVD/bakuman-complete-series-DVD.thumbs/BAKUMAN_VOL06_UK_001374.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 7,
-          "title": "BAKUMAN VOL02 UK4",
-          "overview": "Top student Akito is willing to do anything to become a hit writer in the Japanese comics industry, including manipulating his hesitant classmate Mashiro into becoming his illustrator. Before long the pair have their backs up against the wall, fighting for a chance to get noticed in the intenst worlds of manga publishing. But then, an unlikely series of events puts them face to face with what real comic artists have to give up: love, their health, and maybe even their futures. Get ready for a compelling race through the world of publishing, not limited to mere glimpses into the industry, but i",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/bakuman-complete-series-DVD/BAKUMAN_VOL02_UK4.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 141435420,
-          "durationSeconds": 1409,
-          "stillUrl": "https://archive.org/download/bakuman-complete-series-DVD/bakuman-complete-series-DVD.thumbs/BAKUMAN_VOL06_UK_001374.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 8,
-          "title": "BAKUMAN VOL02 UK5",
-          "overview": "Top student Akito is willing to do anything to become a hit writer in the Japanese comics industry, including manipulating his hesitant classmate Mashiro into becoming his illustrator. Before long the pair have their backs up against the wall, fighting for a chance to get noticed in the intenst worlds of manga publishing. But then, an unlikely series of events puts them face to face with what real comic artists have to give up: love, their health, and maybe even their futures. Get ready for a compelling race through the world of publishing, not limited to mere glimpses into the industry, but i",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/bakuman-complete-series-DVD/BAKUMAN_VOL02_UK5.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 140971504,
-          "durationSeconds": 1408,
-          "stillUrl": "https://archive.org/download/bakuman-complete-series-DVD/bakuman-complete-series-DVD.thumbs/BAKUMAN_VOL06_UK_001374.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 9,
-          "title": "BAKUMAN VOL02 UK6",
-          "overview": "Top student Akito is willing to do anything to become a hit writer in the Japanese comics industry, including manipulating his hesitant classmate Mashiro into becoming his illustrator. Before long the pair have their backs up against the wall, fighting for a chance to get noticed in the intenst worlds of manga publishing. But then, an unlikely series of events puts them face to face with what real comic artists have to give up: love, their health, and maybe even their futures. Get ready for a compelling race through the world of publishing, not limited to mere glimpses into the industry, but i",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/bakuman-complete-series-DVD/BAKUMAN_VOL02_UK6.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 141871224,
-          "durationSeconds": 1408,
-          "stillUrl": "https://archive.org/download/bakuman-complete-series-DVD/bakuman-complete-series-DVD.thumbs/BAKUMAN_VOL06_UK_001374.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 10,
-          "title": "BAKUMAN VOL03 UK",
-          "overview": "Top student Akito is willing to do anything to become a hit writer in the Japanese comics industry, including manipulating his hesitant classmate Mashiro into becoming his illustrator. Before long the pair have their backs up against the wall, fighting for a chance to get noticed in the intenst worlds of manga publishing. But then, an unlikely series of events puts them face to face with what real comic artists have to give up: love, their health, and maybe even their futures. Get ready for a compelling race through the world of publishing, not limited to mere glimpses into the industry, but i",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/bakuman-complete-series-DVD/BAKUMAN_VOL03_UK.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 141487344,
-          "durationSeconds": 1410,
-          "stillUrl": "https://archive.org/download/bakuman-complete-series-DVD/bakuman-complete-series-DVD.thumbs/BAKUMAN_VOL06_UK_001374.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 11,
-          "title": "BAKUMAN VOL03 UK3",
-          "overview": "Top student Akito is willing to do anything to become a hit writer in the Japanese comics industry, including manipulating his hesitant classmate Mashiro into becoming his illustrator. Before long the pair have their backs up against the wall, fighting for a chance to get noticed in the intenst worlds of manga publishing. But then, an unlikely series of events puts them face to face with what real comic artists have to give up: love, their health, and maybe even their futures. Get ready for a compelling race through the world of publishing, not limited to mere glimpses into the industry, but i",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/bakuman-complete-series-DVD/BAKUMAN_VOL03_UK3.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 141320453,
-          "durationSeconds": 1410,
-          "stillUrl": "https://archive.org/download/bakuman-complete-series-DVD/bakuman-complete-series-DVD.thumbs/BAKUMAN_VOL06_UK_001374.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 12,
-          "title": "BAKUMAN VOL03 UK4",
-          "overview": "Top student Akito is willing to do anything to become a hit writer in the Japanese comics industry, including manipulating his hesitant classmate Mashiro into becoming his illustrator. Before long the pair have their backs up against the wall, fighting for a chance to get noticed in the intenst worlds of manga publishing. But then, an unlikely series of events puts them face to face with what real comic artists have to give up: love, their health, and maybe even their futures. Get ready for a compelling race through the world of publishing, not limited to mere glimpses into the industry, but i",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/bakuman-complete-series-DVD/BAKUMAN_VOL03_UK4.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 141170870,
-          "durationSeconds": 1410,
-          "stillUrl": "https://archive.org/download/bakuman-complete-series-DVD/bakuman-complete-series-DVD.thumbs/BAKUMAN_VOL06_UK_001374.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 13,
-          "title": "BAKUMAN VOL03 UK5",
-          "overview": "Top student Akito is willing to do anything to become a hit writer in the Japanese comics industry, including manipulating his hesitant classmate Mashiro into becoming his illustrator. Before long the pair have their backs up against the wall, fighting for a chance to get noticed in the intenst worlds of manga publishing. But then, an unlikely series of events puts them face to face with what real comic artists have to give up: love, their health, and maybe even their futures. Get ready for a compelling race through the world of publishing, not limited to mere glimpses into the industry, but i",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/bakuman-complete-series-DVD/BAKUMAN_VOL03_UK5.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 141087486,
-          "durationSeconds": 1406,
-          "stillUrl": "https://archive.org/download/bakuman-complete-series-DVD/bakuman-complete-series-DVD.thumbs/BAKUMAN_VOL06_UK_001374.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 14,
-          "title": "BAKUMAN VOL04 UK",
-          "overview": "Top student Akito is willing to do anything to become a hit writer in the Japanese comics industry, including manipulating his hesitant classmate Mashiro into becoming his illustrator. Before long the pair have their backs up against the wall, fighting for a chance to get noticed in the intenst worlds of manga publishing. But then, an unlikely series of events puts them face to face with what real comic artists have to give up: love, their health, and maybe even their futures. Get ready for a compelling race through the world of publishing, not limited to mere glimpses into the industry, but i",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/bakuman-complete-series-DVD/BAKUMAN_VOL04_UK.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 140879683,
-          "durationSeconds": 1410,
-          "stillUrl": "https://archive.org/download/bakuman-complete-series-DVD/bakuman-complete-series-DVD.thumbs/BAKUMAN_VOL06_UK_001374.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 15,
-          "title": "BAKUMAN VOL04 UK3",
-          "overview": "Top student Akito is willing to do anything to become a hit writer in the Japanese comics industry, including manipulating his hesitant classmate Mashiro into becoming his illustrator. Before long the pair have their backs up against the wall, fighting for a chance to get noticed in the intenst worlds of manga publishing. But then, an unlikely series of events puts them face to face with what real comic artists have to give up: love, their health, and maybe even their futures. Get ready for a compelling race through the world of publishing, not limited to mere glimpses into the industry, but i",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/bakuman-complete-series-DVD/BAKUMAN_VOL04_UK3.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 139765694,
-          "durationSeconds": 1410,
-          "stillUrl": "https://archive.org/download/bakuman-complete-series-DVD/bakuman-complete-series-DVD.thumbs/BAKUMAN_VOL06_UK_001374.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 16,
-          "title": "BAKUMAN VOL04 UK5",
-          "overview": "Top student Akito is willing to do anything to become a hit writer in the Japanese comics industry, including manipulating his hesitant classmate Mashiro into becoming his illustrator. Before long the pair have their backs up against the wall, fighting for a chance to get noticed in the intenst worlds of manga publishing. But then, an unlikely series of events puts them face to face with what real comic artists have to give up: love, their health, and maybe even their futures. Get ready for a compelling race through the world of publishing, not limited to mere glimpses into the industry, but i",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/bakuman-complete-series-DVD/BAKUMAN_VOL04_UK5.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 140436471,
-          "durationSeconds": 1410,
-          "stillUrl": "https://archive.org/download/bakuman-complete-series-DVD/bakuman-complete-series-DVD.thumbs/BAKUMAN_VOL06_UK_001374.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 17,
-          "title": "BAKUMAN VOL04 UK6",
-          "overview": "Top student Akito is willing to do anything to become a hit writer in the Japanese comics industry, including manipulating his hesitant classmate Mashiro into becoming his illustrator. Before long the pair have their backs up against the wall, fighting for a chance to get noticed in the intenst worlds of manga publishing. But then, an unlikely series of events puts them face to face with what real comic artists have to give up: love, their health, and maybe even their futures. Get ready for a compelling race through the world of publishing, not limited to mere glimpses into the industry, but i",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/bakuman-complete-series-DVD/BAKUMAN_VOL04_UK6.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 139524644,
-          "durationSeconds": 1410,
-          "stillUrl": "https://archive.org/download/bakuman-complete-series-DVD/bakuman-complete-series-DVD.thumbs/BAKUMAN_VOL06_UK_001374.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 18,
-          "title": "BAKUMAN VOL05 UK",
-          "overview": "Top student Akito is willing to do anything to become a hit writer in the Japanese comics industry, including manipulating his hesitant classmate Mashiro into becoming his illustrator. Before long the pair have their backs up against the wall, fighting for a chance to get noticed in the intenst worlds of manga publishing. But then, an unlikely series of events puts them face to face with what real comic artists have to give up: love, their health, and maybe even their futures. Get ready for a compelling race through the world of publishing, not limited to mere glimpses into the industry, but i",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/bakuman-complete-series-DVD/BAKUMAN_VOL05_UK.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 140014154,
-          "durationSeconds": 1410,
-          "stillUrl": "https://archive.org/download/bakuman-complete-series-DVD/bakuman-complete-series-DVD.thumbs/BAKUMAN_VOL06_UK_001374.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 19,
-          "title": "BAKUMAN VOL05 UK4",
-          "overview": "Top student Akito is willing to do anything to become a hit writer in the Japanese comics industry, including manipulating his hesitant classmate Mashiro into becoming his illustrator. Before long the pair have their backs up against the wall, fighting for a chance to get noticed in the intenst worlds of manga publishing. But then, an unlikely series of events puts them face to face with what real comic artists have to give up: love, their health, and maybe even their futures. Get ready for a compelling race through the world of publishing, not limited to mere glimpses into the industry, but i",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/bakuman-complete-series-DVD/BAKUMAN_VOL05_UK4.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 140447105,
-          "durationSeconds": 1410,
-          "stillUrl": "https://archive.org/download/bakuman-complete-series-DVD/bakuman-complete-series-DVD.thumbs/BAKUMAN_VOL06_UK_001374.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 20,
-          "title": "BAKUMAN VOL05 UK5",
-          "overview": "Top student Akito is willing to do anything to become a hit writer in the Japanese comics industry, including manipulating his hesitant classmate Mashiro into becoming his illustrator. Before long the pair have their backs up against the wall, fighting for a chance to get noticed in the intenst worlds of manga publishing. But then, an unlikely series of events puts them face to face with what real comic artists have to give up: love, their health, and maybe even their futures. Get ready for a compelling race through the world of publishing, not limited to mere glimpses into the industry, but i",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/bakuman-complete-series-DVD/BAKUMAN_VOL05_UK5.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 140036712,
-          "durationSeconds": 1410,
-          "stillUrl": "https://archive.org/download/bakuman-complete-series-DVD/bakuman-complete-series-DVD.thumbs/BAKUMAN_VOL06_UK_001374.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 21,
-          "title": "BAKUMAN VOL05 UK6",
-          "overview": "Top student Akito is willing to do anything to become a hit writer in the Japanese comics industry, including manipulating his hesitant classmate Mashiro into becoming his illustrator. Before long the pair have their backs up against the wall, fighting for a chance to get noticed in the intenst worlds of manga publishing. But then, an unlikely series of events puts them face to face with what real comic artists have to give up: love, their health, and maybe even their futures. Get ready for a compelling race through the world of publishing, not limited to mere glimpses into the industry, but i",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/bakuman-complete-series-DVD/BAKUMAN_VOL05_UK6.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 140492603,
-          "durationSeconds": 1410,
-          "stillUrl": "https://archive.org/download/bakuman-complete-series-DVD/bakuman-complete-series-DVD.thumbs/BAKUMAN_VOL06_UK_001374.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 22,
-          "title": "BAKUMAN VOL06 UK",
-          "overview": "Top student Akito is willing to do anything to become a hit writer in the Japanese comics industry, including manipulating his hesitant classmate Mashiro into becoming his illustrator. Before long the pair have their backs up against the wall, fighting for a chance to get noticed in the intenst worlds of manga publishing. But then, an unlikely series of events puts them face to face with what real comic artists have to give up: love, their health, and maybe even their futures. Get ready for a compelling race through the world of publishing, not limited to mere glimpses into the industry, but i",
-          "runtimeMinutes": 24,
-          "streamUrl": "https://archive.org/download/bakuman-complete-series-DVD/BAKUMAN_VOL06_UK.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 140281335,
-          "durationSeconds": 1411,
-          "stillUrl": "https://archive.org/download/bakuman-complete-series-DVD/bakuman-complete-series-DVD.thumbs/BAKUMAN_VOL06_UK_001374.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 23,
-          "title": "BAKUMAN VOL06 UK3",
-          "overview": "Top student Akito is willing to do anything to become a hit writer in the Japanese comics industry, including manipulating his hesitant classmate Mashiro into becoming his illustrator. Before long the pair have their backs up against the wall, fighting for a chance to get noticed in the intenst worlds of manga publishing. But then, an unlikely series of events puts them face to face with what real comic artists have to give up: love, their health, and maybe even their futures. Get ready for a compelling race through the world of publishing, not limited to mere glimpses into the industry, but i",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/bakuman-complete-series-DVD/BAKUMAN_VOL06_UK3.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 140266943,
-          "durationSeconds": 1410,
-          "stillUrl": "https://archive.org/download/bakuman-complete-series-DVD/bakuman-complete-series-DVD.thumbs/BAKUMAN_VOL06_UK_001374.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 24,
-          "title": "BAKUMAN VOL06 UK5",
-          "overview": "Top student Akito is willing to do anything to become a hit writer in the Japanese comics industry, including manipulating his hesitant classmate Mashiro into becoming his illustrator. Before long the pair have their backs up against the wall, fighting for a chance to get noticed in the intenst worlds of manga publishing. But then, an unlikely series of events puts them face to face with what real comic artists have to give up: love, their health, and maybe even their futures. Get ready for a compelling race through the world of publishing, not limited to mere glimpses into the industry, but i",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/bakuman-complete-series-DVD/BAKUMAN_VOL06_UK5.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 140899683,
-          "durationSeconds": 1410,
-          "stillUrl": "https://archive.org/download/bakuman-complete-series-DVD/bakuman-complete-series-DVD.thumbs/BAKUMAN_VOL06_UK_001374.jpg",
-          "subtitles": []
-        }
-      ]
-    },
-    {
       "externalRef": "ia-series:episode-3-visnhu-puran",
       "sourceSite": "Internet Archive TV",
       "title": "Vishnu Puran Full Serial",
@@ -27633,6 +21828,9 @@ var CinemaDatabase = class {
     this.seedFixturesIfEmpty();
     this.ensurePermanentAdmin();
     this.backfillDualAudioAssets();
+    if (!process.env.VITEST && process.env.NODE_ENV !== "test") {
+      this.pruneInvalidCatalog();
+    }
   }
   close() {
     this.db.close();
@@ -28054,7 +22252,7 @@ var CinemaDatabase = class {
   }
   seedFixturesIfEmpty() {
     const isTestEnv = Boolean(process.env.VITEST || process.env.NODE_ENV === "test");
-    const targetSeedVersion = isTestEnv ? "test-v1" : "strict-movies-series-hd-v6";
+    const targetSeedVersion = isTestEnv ? "test-v1" : "strict-en-hi-movies-series-v7";
     const verRow = this.db.prepare("SELECT value FROM catalog_meta WHERE key = ?").get("seed_version");
     if (verRow?.value !== targetSeedVersion && !isTestEnv) {
       this.db.exec("BEGIN IMMEDIATE");
@@ -28569,6 +22767,22 @@ var CinemaDatabase = class {
   }
   insertScrapedMovieTx(m, isFeatured = false) {
     if (m.durationSeconds < MIN_FEATURE_MOVIE_SECONDS) return false;
+    if (STRICT_NON_MOVIE_OR_SERIES_RX.test(`${m.title} ${m.overview}`) || STRICT_MOVIE_ONLY_EXCLUSION_RX.test(`${m.title} ${m.overview}`)) {
+      return false;
+    }
+    const candidateAudio = Array.from(
+      /* @__PURE__ */ new Set([
+        ...m.audioTracks || [],
+        ...(m.alternateAssets || []).flatMap((a) => a.audioTracks || [])
+      ])
+    );
+    if (!isEnglishOrHindiCompatible({
+      language: m.language,
+      audioTracks: candidateAudio,
+      subtitles: m.subtitles
+    })) {
+      return false;
+    }
     const existingSource = this.db.prepare("SELECT id FROM media_sources WHERE external_ref = ? LIMIT 1").get(m.externalRef);
     if (existingSource) return false;
     const id = crypto2.randomUUID();
@@ -28679,7 +22893,25 @@ var CinemaDatabase = class {
     }
   }
   insertScrapedSeriesTx(s) {
-    if (s.episodes.length === 0) return false;
+    const validEpisodes = s.episodes.filter((ep) => ep.durationSeconds >= MIN_SERIES_EPISODE_SECONDS);
+    if (validEpisodes.length < MIN_SERIES_EPISODES) return false;
+    if (STRICT_NON_MOVIE_OR_SERIES_RX.test(`${s.title} ${s.overview}`)) return false;
+    const seriesAudio = Array.from(
+      new Set(
+        validEpisodes.flatMap((ep) => [
+          ...ep.audioTracks || [],
+          ...(ep.alternateAssets || []).flatMap((a) => a.audioTracks || [])
+        ])
+      )
+    );
+    const seriesSubs = validEpisodes.flatMap((ep) => ep.subtitles || []);
+    if (!isEnglishOrHindiCompatible({
+      language: s.language,
+      audioTracks: seriesAudio,
+      subtitles: seriesSubs
+    })) {
+      return false;
+    }
     const existingSource = this.db.prepare("SELECT id FROM media_sources WHERE external_ref LIKE ? LIMIT 1").get(`${s.externalRef}:%`);
     if (existingSource) return false;
     const seriesId = crypto2.randomUUID();
@@ -28710,7 +22942,7 @@ var CinemaDatabase = class {
       seasonMap.set(seasonNum, newSeasonId);
       return newSeasonId;
     };
-    for (const ep of s.episodes) {
+    for (const ep of validEpisodes) {
       const seasonNum = ep.seasonNumber ?? 1;
       const seasonId = getOrCreateSeasonId(seasonNum);
       const epId = crypto2.randomUUID();
@@ -28787,6 +23019,116 @@ var CinemaDatabase = class {
       this.db.exec("ROLLBACK");
       return false;
     }
+  }
+  pruneInvalidCatalog() {
+    let removedMovies = 0;
+    let removedSeries = 0;
+    const movieRows = this.db.prepare("SELECT id, title, overview, runtime_minutes, language FROM movies WHERE is_test_fixture = 0").all();
+    const badMovieIds = [];
+    for (const m of movieRows) {
+      const txt = `${m.title} ${m.overview || ""}`;
+      if (m.runtime_minutes !== null && m.runtime_minutes < 40 || STRICT_NON_MOVIE_OR_SERIES_RX.test(txt) || STRICT_MOVIE_ONLY_EXCLUSION_RX.test(txt)) {
+        badMovieIds.push(m.id);
+        continue;
+      }
+      const assetRows = this.db.prepare(
+        `SELECT ma.audio_tracks_json FROM media_assets ma
+           JOIN media_sources ms ON ms.id = ma.source_id
+           WHERE ms.content_type = 'movie' AND ms.content_id = ?`
+      ).all(m.id);
+      const audioTracks = assetRows.flatMap((r) => {
+        try {
+          return JSON.parse(String(r.audio_tracks_json || "[]"));
+        } catch {
+          return [];
+        }
+      });
+      const subLangs = this.getSubtitleLanguageCodes("movie", m.id);
+      if (!isEnglishOrHindiCompatible({
+        language: m.language,
+        audioTracks,
+        subtitleLanguages: subLangs
+      })) {
+        badMovieIds.push(m.id);
+      }
+    }
+    const seriesRows = this.db.prepare("SELECT id, title, overview, language FROM series WHERE is_test_fixture = 0").all();
+    const badSeriesIds = [];
+    for (const s of seriesRows) {
+      const txt = `${s.title} ${s.overview || ""}`;
+      const epRows = this.db.prepare("SELECT id FROM episodes WHERE series_id = ?").all(s.id);
+      if (epRows.length < MIN_SERIES_EPISODES || STRICT_NON_MOVIE_OR_SERIES_RX.test(txt)) {
+        badSeriesIds.push(s.id);
+        continue;
+      }
+      const audioTracks = [];
+      const subLangs = [];
+      for (const ep of epRows) {
+        const assets = this.db.prepare(
+          `SELECT ma.audio_tracks_json FROM media_assets ma
+             JOIN media_sources ms ON ms.id = ma.source_id
+             WHERE ms.content_type = 'episode' AND ms.content_id = ?`
+        ).all(ep.id);
+        for (const a of assets) {
+          try {
+            audioTracks.push(...JSON.parse(String(a.audio_tracks_json || "[]")));
+          } catch {
+          }
+        }
+        subLangs.push(...this.getSubtitleLanguageCodes("episode", ep.id));
+      }
+      if (!isEnglishOrHindiCompatible({
+        language: s.language,
+        audioTracks,
+        subtitleLanguages: subLangs
+      })) {
+        badSeriesIds.push(s.id);
+      }
+    }
+    if (badMovieIds.length === 0 && badSeriesIds.length === 0) {
+      return { removedMovies: 0, removedSeries: 0 };
+    }
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      for (const mId of badMovieIds) {
+        this.db.prepare("DELETE FROM subtitles WHERE content_type = 'movie' AND content_id = ?").run(mId);
+        const sources = this.db.prepare("SELECT id FROM media_sources WHERE content_type = 'movie' AND content_id = ?").all(mId);
+        for (const src of sources) {
+          this.db.prepare("DELETE FROM media_assets WHERE source_id = ?").run(src.id);
+          this.db.prepare("DELETE FROM content_rights WHERE source_id = ?").run(src.id);
+        }
+        this.db.prepare("DELETE FROM media_sources WHERE content_type = 'movie' AND content_id = ?").run(mId);
+        this.db.prepare("DELETE FROM content_genres WHERE content_type = 'movie' AND content_id = ?").run(mId);
+        this.db.prepare("DELETE FROM content_categories WHERE content_type = 'movie' AND content_id = ?").run(mId);
+        this.db.prepare("DELETE FROM watchlists WHERE content_type = 'movie' AND content_id = ?").run(mId);
+        this.db.prepare("DELETE FROM movies WHERE id = ?").run(mId);
+        removedMovies += 1;
+      }
+      for (const sId of badSeriesIds) {
+        const eps = this.db.prepare("SELECT id FROM episodes WHERE series_id = ?").all(sId);
+        for (const ep of eps) {
+          this.db.prepare("DELETE FROM subtitles WHERE content_type = 'episode' AND content_id = ?").run(ep.id);
+          const sources = this.db.prepare("SELECT id FROM media_sources WHERE content_type = 'episode' AND content_id = ?").all(ep.id);
+          for (const src of sources) {
+            this.db.prepare("DELETE FROM media_assets WHERE source_id = ?").run(src.id);
+            this.db.prepare("DELETE FROM content_rights WHERE source_id = ?").run(src.id);
+          }
+          this.db.prepare("DELETE FROM media_sources WHERE content_type = 'episode' AND content_id = ?").run(ep.id);
+        }
+        this.db.prepare("DELETE FROM episodes WHERE series_id = ?").run(sId);
+        this.db.prepare("DELETE FROM seasons WHERE series_id = ?").run(sId);
+        this.db.prepare("DELETE FROM content_genres WHERE content_type = 'series' AND content_id = ?").run(sId);
+        this.db.prepare("DELETE FROM content_categories WHERE content_type = 'series' AND content_id = ?").run(sId);
+        this.db.prepare("DELETE FROM watchlists WHERE content_type = 'series' AND content_id = ?").run(sId);
+        this.db.prepare("DELETE FROM series WHERE id = ?").run(sId);
+        removedSeries += 1;
+      }
+      this.db.exec("COMMIT");
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    }
+    return { removedMovies, removedSeries };
   }
   getEpisodeById(id) {
     const row = this.db.prepare(
@@ -29900,6 +24242,7 @@ var CinemaDatabase = class {
 // server/app.ts
 import fs2 from "node:fs";
 import path4 from "node:path";
+import zlib from "node:zlib";
 import express from "express";
 import helmet from "helmet";
 import { z } from "zod";
@@ -30073,16 +24416,39 @@ function selectAuthorizedSource(sources, adaptersById, action, preferredQuality,
       dash: 3,
       mkv: 4
     };
+    const FORMAT_DOWNLOAD_PRIORITY = {
+      mp4: 0,
+      webm: 1,
+      mkv: 2,
+      hls: 3,
+      dash: 4
+    };
+    const normPreferred = preferredQuality?.trim().toLowerCase() || "";
+    const hasExplicitQuality = Boolean(normPreferred && normPreferred !== "auto");
+    const matchesPreferredQuality = (label) => {
+      if (!hasExplicitQuality) return false;
+      const l = label.trim().toLowerCase();
+      return l === normPreferred || l.includes(normPreferred);
+    };
+    const isOversized4kOrRaw = (asset) => {
+      const q = asset.qualityLabel.toLowerCase();
+      return q.includes("2160") || q.includes("4k") || asset.fileSizeBytes > 2e9;
+    };
     const orderedAssets = [...source.assets].sort((a, b) => {
       if (action === "stream") {
         const fmtDiff = (FORMAT_WEB_PRIORITY[a.format] ?? 5) - (FORMAT_WEB_PRIORITY[b.format] ?? 5);
         if (fmtDiff !== 0) return fmtDiff;
+      } else {
+        const fmtDiff = (FORMAT_DOWNLOAD_PRIORITY[a.format] ?? 5) - (FORMAT_DOWNLOAD_PRIORITY[b.format] ?? 5);
+        if (fmtDiff !== 0) return fmtDiff;
       }
-      if (preferredQuality && a.qualityLabel === preferredQuality && b.qualityLabel !== preferredQuality) {
-        return -1;
-      }
-      if (preferredQuality && b.qualityLabel === preferredQuality && a.qualityLabel !== preferredQuality) {
-        return 1;
+      const aMatch = matchesPreferredQuality(a.qualityLabel);
+      const bMatch = matchesPreferredQuality(b.qualityLabel);
+      if (aMatch !== bMatch) return aMatch ? -1 : 1;
+      if (action === "download" && !hasExplicitQuality) {
+        const aHeavy = isOversized4kOrRaw(a);
+        const bHeavy = isOversized4kOrRaw(b);
+        if (aHeavy !== bHeavy) return aHeavy ? 1 : -1;
       }
       return b.fileSizeBytes - a.fileSizeBytes;
     });
@@ -30610,7 +24976,7 @@ async function fetchImdbHdPoster(rawTitle, year, mediaType) {
       const slug = q.toLowerCase().replace(/[^a-z0-9\s]/g, " ").trim();
       const firstChar = /^[a-z0-9]/.test(slug) ? slug[0] : "x";
       const url = `https://v3.sg.media-imdb.com/suggestion/${firstChar}/${encodeURIComponent(slug)}.json`;
-      const resp = await scraplingFetch(url, { accept: "application/json", timeoutMs: 4e3, retries: 0 });
+      const resp = await scraplingFetch(url, { accept: "application/json", timeoutMs: 2500, retries: 0 });
       if (!resp.ok) continue;
       const json = await resp.json();
       const candidates = (json.d || []).filter((item) => item.i?.imageUrl && item.l);
@@ -30653,7 +25019,7 @@ async function fetchTvMazeHdPoster(rawTitle, year) {
   try {
     const resp = await scraplingFetch(
       `https://api.tvmaze.com/search/shows?q=${encodeURIComponent(cleanTitle)}`,
-      { accept: "application/json", timeoutMs: 4e3, retries: 0 }
+      { accept: "application/json", timeoutMs: 2500, retries: 0 }
     );
     if (!resp.ok) return null;
     const rows = await resp.json();
@@ -30678,7 +25044,7 @@ async function fetchWikipediaHdArtwork(rawTitle, year, mediaType) {
   try {
     const suffix = year ? `${year} ${mediaType === "series" ? "TV series" : "film"}` : mediaType === "series" ? "TV series" : "film";
     const url = `https://en.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(`${cleanTitle} ${suffix}`)}&gsrlimit=3&prop=pageimages&piprop=original|thumbnail&pithumbsize=1280&format=json&origin=*`;
-    const resp = await scraplingFetch(url, { accept: "application/json", timeoutMs: 4500, retries: 0 });
+    const resp = await scraplingFetch(url, { accept: "application/json", timeoutMs: 2500, retries: 0 });
     if (!resp.ok) return null;
     const json = await resp.json();
     const pages = Object.values(json.query?.pages || {}).sort((a, b) => (a.index ?? 99) - (b.index ?? 99));
@@ -30707,20 +25073,23 @@ function isLowQualityThumbnailUrl(url) {
   if (/\/t\/p\/w(?:92|154|185|200|300|342|500)\//i.test(lower)) return true;
   return false;
 }
+var artworkResolutionCache = /* @__PURE__ */ new Map();
 async function resolveHdArtwork(input) {
+  const cacheKey = `${input.mediaType}:${cleanArtworkTitle(input.title).toLowerCase()}:${input.year ?? ""}:${input.identifier ?? ""}`;
+  const cached = artworkResolutionCache.get(cacheKey);
+  if (cached) return cached;
   const existingPoster = upgradeArtworkUrl(input.existingPosterUrl);
   const existingBackdrop = upgradeArtworkUrl(input.existingBackdropUrl);
   const archiveImages = input.identifier && input.archiveFiles && input.archiveFiles.length > 0 ? extractArchiveHighResImages(input.archiveFiles, input.identifier) : { coverUrl: null, frameBackdropUrl: null };
   let posterUrl = existingPoster && !isLowQualityThumbnailUrl(existingPoster) ? existingPoster : archiveImages.coverUrl;
   let backdropUrl = existingBackdrop && !isLowQualityThumbnailUrl(existingBackdrop) ? existingBackdrop : archiveImages.frameBackdropUrl;
-  if (!posterUrl && input.mediaType === "series") {
-    posterUrl = await fetchTvMazeHdPoster(input.title, input.year);
-  }
   if (!posterUrl) {
-    posterUrl = await fetchImdbHdPoster(input.title, input.year, input.mediaType);
-  }
-  if (!posterUrl) {
-    posterUrl = await fetchWikipediaHdArtwork(input.title, input.year, input.mediaType);
+    const [tvMazeRes, imdbRes, wikiRes] = await Promise.all([
+      input.mediaType === "series" ? fetchTvMazeHdPoster(input.title, input.year) : Promise.resolve(null),
+      fetchImdbHdPoster(input.title, input.year, input.mediaType),
+      fetchWikipediaHdArtwork(input.title, input.year, input.mediaType)
+    ]);
+    posterUrl = tvMazeRes || imdbRes || wikiRes;
   }
   if (!posterUrl) {
     posterUrl = archiveImages.frameBackdropUrl || existingPoster || (input.identifier ? `https://archive.org/services/img/${encodeURIComponent(input.identifier)}` : null);
@@ -30728,7 +25097,13 @@ async function resolveHdArtwork(input) {
   if (!backdropUrl) {
     backdropUrl = archiveImages.frameBackdropUrl || archiveImages.coverUrl || posterUrl;
   }
-  return { posterUrl, backdropUrl };
+  const result = { posterUrl, backdropUrl };
+  if (artworkResolutionCache.size > 800) {
+    const firstKey = artworkResolutionCache.keys().next().value;
+    if (firstKey) artworkResolutionCache.delete(firstKey);
+  }
+  artworkResolutionCache.set(cacheKey, result);
+  return result;
 }
 
 // services/metadata/src/multi-scraper.ts
@@ -30780,16 +25155,33 @@ async function resolveArchiveIdentifierMovie(identifier, meta) {
   try {
     const title = (meta.title || identifier).trim().slice(0, 180);
     const overview = (meta.overview || "Public-domain or open-license feature film archived at Internet Archive.").trim();
-    if (title.length < 2 || /^\d{4}$/.test(title) || /\bcomplete\s+series\b|\bfull\s+series\b|\bep(?:isode)?\s*\d+\b/i.test(title) || STRICT_NON_MOVIE_OR_SERIES_RX.test(`${title} ${overview}`)) {
+    if (title.length < 2 || /^\d{4}$/.test(title) || STRICT_MOVIE_ONLY_EXCLUSION_RX.test(`${title} ${overview}`) || STRICT_NON_MOVIE_OR_SERIES_RX.test(`${title} ${overview}`)) {
       return null;
     }
-    const filesResp = await scraplingFetch(
-      `https://archive.org/metadata/${encodeURIComponent(identifier)}/files`,
-      { accept: "application/json", timeoutMs: 4500, retries: 1 }
-    );
+    const [filesResp, metaResp] = await Promise.all([
+      scraplingFetch(
+        `https://archive.org/metadata/${encodeURIComponent(identifier)}/files`,
+        { accept: "application/json", timeoutMs: 4500, retries: 1 }
+      ),
+      !meta.language ? scraplingFetch(
+        `https://archive.org/metadata/${encodeURIComponent(identifier)}/metadata`,
+        { accept: "application/json", timeoutMs: 3500, retries: 0 }
+      ).catch(() => null) : Promise.resolve(null)
+    ]);
     if (!filesResp.ok) return null;
     const filesJson = await filesResp.json();
     const files = filesJson.result || [];
+    let archiveMetaLang = "";
+    if (metaResp && metaResp.ok) {
+      try {
+        const mj = await metaResp.json();
+        const rawMetaLang = Array.isArray(mj.result?.language) ? mj.result?.language[0] : mj.result?.language;
+        if (rawMetaLang) {
+          archiveMetaLang = normalizeLanguageCode(String(rawMetaLang), "");
+        }
+      } catch {
+      }
+    }
     const mp4Candidates = files.filter(
       (f) => f.name.toLowerCase().endsWith(".mp4") && !f.name.toLowerCase().includes(".ia.mp4") && !/trailer|teaser|sample|preview/i.test(f.name)
     ).sort((a, b) => Number.parseInt(b.size || "0", 10) - Number.parseInt(a.size || "0", 10));
@@ -30806,13 +25198,14 @@ async function resolveArchiveIdentifierMovie(identifier, meta) {
     const streamUrl = toArchiveUrl(primaryFile.name);
     if (!isSafeHttpUrl(streamUrl)) return null;
     const primaryFormat = primaryFile.name.toLowerCase().endsWith(".mkv") ? "mkv" : "mp4";
-    const normLang = normalizeLanguageCode(meta.language, "en");
+    const overviewLang = extractLanguageHintFromOverview(overview);
+    const normLang = normalizeLanguageCode(meta.language || archiveMetaLang || overviewLang || "en", "en");
     const matchedVariants = matchArchiveVideoVariants(
       files,
       identifier,
       normLang,
       primaryFile.name,
-      `${meta.language || ""} ${title}`
+      `${meta.language || archiveMetaLang || overviewLang || ""} ${title}`
     );
     const detectedAudioTracks = Array.from(
       /* @__PURE__ */ new Set([
@@ -31197,17 +25590,19 @@ ${hit.text}`);
     }
   }
   const resolved = await Promise.all(
-    Array.from(candidateMap.entries()).slice(0, limit + 3).map(
-      ([id, meta]) => resolveArchiveIdentifierMovie(id, {
+    Array.from(candidateMap.entries()).slice(0, limit + 3).map(([id, meta]) => {
+      const overviewLang = extractLanguageHintFromOverview(meta.overview);
+      const explicitFilterLang = language && language !== "all" ? normalizeLanguageCode(language, "") : void 0;
+      return resolveArchiveIdentifierMovie(id, {
         externalRef: `ar-exa:${id}`,
         sourceSite: "Agent-Reach Exa",
         title: meta.title,
         year: extractYearFromText(meta.title, meta.overview),
         overview: meta.overview,
-        language: language && language !== "all" ? normalizeLanguageCode(language, "en") : "en",
+        language: overviewLang || explicitFilterLang || void 0,
         attributionText: "Agent-Reach Exa / Internet Archive"
-      })
-    )
+      });
+    })
   );
   return resolved.filter((m) => m !== null).slice(0, limit);
 }
@@ -31257,51 +25652,63 @@ async function scrapeAgentReachJina(query, limit = 6, page = 1) {
 }
 async function scrapeAgentReachPython(query, page = 1) {
   const pyItems = await runPythonAgentReachBridge(query, page);
-  return pyItems.filter((item) => !STRICT_NON_MOVIE_OR_SERIES_RX.test(`${item.title} ${item.overview}`)).map((item) => ({
-    externalRef: item.externalRef,
-    sourceSite: "Agent-Reach Exa",
-    title: item.title,
-    overview: item.overview,
-    releaseYear: null,
-    runtimeMinutes: 80,
-    language: "en",
-    posterUrl: item.posterUrl,
-    backdropUrl: item.posterUrl,
-    rating: 7.4,
-    genres: inferGenres(item.title, "Drama"),
-    streamUrl: item.streamUrl,
-    format: item.format,
-    qualityLabel: "720p",
-    fileSizeBytes: item.fileSizeBytes,
-    durationSeconds: 4800,
-    subtitleUrl: null,
-    subtitles: [],
-    attributionText: "Agent-Reach Python Channel"
-  }));
+  return pyItems.filter(
+    (item) => !STRICT_NON_MOVIE_OR_SERIES_RX.test(`${item.title} ${item.overview}`) && !STRICT_MOVIE_ONLY_EXCLUSION_RX.test(`${item.title} ${item.overview}`)
+  ).map((item) => {
+    const detectedLang = extractLanguageHintFromOverview(item.overview) || parseAudioLanguagesFromText([item.title, item.overview, item.streamUrl], "en")[0] || "en";
+    return {
+      externalRef: item.externalRef,
+      sourceSite: "Agent-Reach Exa",
+      title: item.title,
+      overview: item.overview,
+      releaseYear: extractYearFromText(item.title, item.overview),
+      runtimeMinutes: 80,
+      language: detectedLang,
+      posterUrl: item.posterUrl,
+      backdropUrl: item.posterUrl,
+      rating: 7.4,
+      genres: inferGenres(item.title, "Drama"),
+      streamUrl: item.streamUrl,
+      format: item.format,
+      qualityLabel: "720p",
+      fileSizeBytes: item.fileSizeBytes,
+      durationSeconds: 4800,
+      audioTracks: [detectedLang],
+      subtitleUrl: null,
+      subtitles: [],
+      attributionText: "Agent-Reach Python Channel"
+    };
+  });
 }
 async function scrapeWithPythonScrapling(query, page = 1) {
   const pyItems = await runPythonScraplingBridge(query, page);
-  return pyItems.filter((item) => !STRICT_NON_MOVIE_OR_SERIES_RX.test(`${item.title} ${item.overview}`)).map((item) => ({
-    externalRef: item.externalRef,
-    sourceSite: "Scrapling Spider",
-    title: item.title,
-    overview: item.overview,
-    releaseYear: null,
-    runtimeMinutes: 80,
-    language: "en",
-    posterUrl: item.posterUrl,
-    backdropUrl: item.posterUrl,
-    rating: 7.3,
-    genres: inferGenres(item.title, "Drama"),
-    streamUrl: item.streamUrl,
-    format: item.format,
-    qualityLabel: "720p",
-    fileSizeBytes: item.fileSizeBytes,
-    durationSeconds: 4800,
-    subtitleUrl: null,
-    subtitles: [],
-    attributionText: "Scrapling Open Media Spider"
-  }));
+  return pyItems.filter(
+    (item) => !STRICT_NON_MOVIE_OR_SERIES_RX.test(`${item.title} ${item.overview}`) && !STRICT_MOVIE_ONLY_EXCLUSION_RX.test(`${item.title} ${item.overview}`)
+  ).map((item) => {
+    const detectedLang = extractLanguageHintFromOverview(item.overview) || parseAudioLanguagesFromText([item.title, item.overview, item.streamUrl], "en")[0] || "en";
+    return {
+      externalRef: item.externalRef,
+      sourceSite: "Scrapling Spider",
+      title: item.title,
+      overview: item.overview,
+      releaseYear: extractYearFromText(item.title, item.overview),
+      runtimeMinutes: 80,
+      language: detectedLang,
+      posterUrl: item.posterUrl,
+      backdropUrl: item.posterUrl,
+      rating: 7.3,
+      genres: inferGenres(item.title, "Drama"),
+      streamUrl: item.streamUrl,
+      format: item.format,
+      qualityLabel: "720p",
+      fileSizeBytes: item.fileSizeBytes,
+      durationSeconds: 4800,
+      audioTracks: [detectedLang],
+      subtitleUrl: null,
+      subtitles: [],
+      attributionText: "Scrapling Open Media Spider"
+    };
+  });
 }
 async function scrapeCinemataMovies(query, limit = 6, page = 1, language) {
   try {
@@ -31534,15 +25941,14 @@ async function scrapeMultiSiteCatalog(query, limitPerSource = 8, page = 1, langu
       rawMovies.push(...res.value);
     }
   });
-  const allowForeignUntranslated = Boolean(
-    language && language !== "all" && normalizeLanguageCode(language, "") !== "en" && normalizeLanguageCode(language, "") !== "hi"
-  );
   const uniqueMovies = /* @__PURE__ */ new Map();
   const seenTitleLang = /* @__PURE__ */ new Set();
   for (const m of rawMovies) {
     if (m.durationSeconds < MIN_FEATURE_MOVIE_SECONDS) continue;
-    if (STRICT_NON_MOVIE_OR_SERIES_RX.test(`${m.title} ${m.overview}`)) continue;
-    if (!allowForeignUntranslated && !isEnglishOrHindiCompatible({
+    if (STRICT_NON_MOVIE_OR_SERIES_RX.test(`${m.title} ${m.overview}`) || STRICT_MOVIE_ONLY_EXCLUSION_RX.test(`${m.title} ${m.overview}`)) {
+      continue;
+    }
+    if (!isEnglishOrHindiCompatible({
       language: m.language,
       audioTracks: m.audioTracks,
       subtitles: m.subtitles
@@ -31574,7 +25980,7 @@ async function scrapeMultiSiteCatalog(query, limitPerSource = 8, page = 1, langu
       if (!firstEp) return null;
       const seriesAudio = Array.from(new Set(s.episodes.flatMap((e) => e.audioTracks || [])));
       const seriesSubs = s.episodes.flatMap((e) => e.subtitles || []);
-      if (!allowForeignUntranslated && !isEnglishOrHindiCompatible({
+      if (!isEnglishOrHindiCompatible({
         language: s.language,
         audioTracks: seriesAudio,
         subtitles: seriesSubs
@@ -31718,6 +26124,7 @@ async function fetchArchiveFilesMetadata(identifier, fallbackLang = "en", videoF
   }
 }
 var probeCache = /* @__PURE__ */ new Map();
+var NEGATIVE_PROBE_TTL_MS = 10 * 60 * 1e3;
 async function probeRemoteStreams(url, fallbackLang = "en") {
   if (!hasFfmpegBinaries() || !isAllowedRemoteMediaHost(url)) return null;
   const cached = probeCache.get(url);
@@ -31728,7 +26135,7 @@ async function probeRemoteStreams(url, fallbackLang = "en") {
     const { stdout } = await execFileAsync3(
       "ffprobe",
       ["-v", "quiet", "-print_format", "json", "-show_streams", url],
-      { timeout: 5500, maxBuffer: 2e6 }
+      { timeout: 3e3, maxBuffer: 2e6 }
     );
     const parsed = JSON.parse(stdout);
     const rawStreams = Array.isArray(parsed.streams) ? parsed.streams : [];
@@ -31777,6 +26184,7 @@ async function probeRemoteStreams(url, fallbackLang = "en") {
     probeCache.set(url, { expiresAt: Date.now() + CACHE_TTL_MS, data });
     return data;
   } catch {
+    probeCache.set(url, { expiresAt: Date.now() + NEGATIVE_PROBE_TTL_MS, data: null });
     return null;
   }
 }
@@ -31924,6 +26332,50 @@ function createCinemaApp(db) {
     next();
   });
   app.use(express.json({ limit: "1mb" }));
+  app.use((req, res, next) => {
+    const acceptEnc = String(req.headers["accept-encoding"] || "");
+    if (!acceptEnc.includes("gzip") || req.path.startsWith("/api/media/") || req.path.startsWith("/api/media-stream/") || req.path.startsWith("/api/subtitles/")) {
+      return next();
+    }
+    const origJson = res.json.bind(res);
+    res.json = ((body) => {
+      try {
+        const serialized = JSON.stringify(body);
+        if (serialized && serialized.length >= 2048 && !res.headersSent) {
+          const gz = zlib.gzipSync(Buffer.from(serialized, "utf8"));
+          res.setHeader("Content-Type", "application/json; charset=utf-8");
+          res.setHeader("Content-Encoding", "gzip");
+          res.setHeader("Vary", "Accept-Encoding");
+          return res.send(gz);
+        }
+      } catch {
+      }
+      return origJson(body);
+    });
+    return next();
+  });
+  app.use((req, res, next) => {
+    const acceptEnc = String(req.headers["accept-encoding"] || "");
+    if (!acceptEnc.includes("gzip") || req.path.startsWith("/api/media/") || req.path.startsWith("/api/media-stream/") || req.path.startsWith("/api/subtitles/")) {
+      return next();
+    }
+    const origJson = res.json.bind(res);
+    res.json = ((body) => {
+      try {
+        const serialized = JSON.stringify(body);
+        if (serialized && serialized.length >= 2048 && !res.headersSent) {
+          const gz = zlib.gzipSync(Buffer.from(serialized, "utf8"));
+          res.setHeader("Content-Type", "application/json; charset=utf-8");
+          res.setHeader("Content-Encoding", "gzip");
+          res.setHeader("Vary", "Accept-Encoding");
+          return res.send(gz);
+        }
+      } catch {
+      }
+      return origJson(body);
+    });
+    return next();
+  });
   const authRateLimit = createRateLimiter(6e4, 30);
   const scrapeRateLimit = createRateLimiter(6e4, 20);
   let activeScrapePromise = null;
@@ -32234,14 +26686,7 @@ function createCinemaApp(db) {
     const language = typeof req.query.language === "string" && req.query.language !== "all" ? req.query.language : void 0;
     const sort = req.query.sort === "year_desc" || req.query.sort === "rating_desc" || req.query.sort === "title_asc" ? req.query.sort : "relevance";
     const resolvedRange = yearRange || (Number.isFinite(year) && year >= 2020 ? "2020-2026" : Number.isFinite(year) && year >= 2010 ? "2010-2019" : Number.isFinite(year) && year >= 2e3 ? "2000-2009" : void 0);
-    if ((q.trim().length >= 2 || language || resolvedRange) && process.env.NODE_ENV !== "test" && !process.env.VITEST) {
-      await Promise.race([
-        syncScrapedCatalog(db, q.trim() || void 0, 4, 1, language, resolvedRange, "search"),
-        new Promise((resolve) => setTimeout(resolve, 4e3))
-      ]).catch(() => {
-      });
-    }
-    const results = db.searchCatalog({
+    const queryParams = {
       q,
       type,
       genre,
@@ -32249,8 +26694,32 @@ function createCinemaApp(db) {
       yearRange: yearRange || void 0,
       language,
       sort
-    });
-    res.json(results);
+    };
+    const initialResults = db.searchCatalog(queryParams);
+    const totalLocal = initialResults.movies.length + initialResults.series.length;
+    if ((q.trim().length >= 2 || language || resolvedRange) && process.env.NODE_ENV !== "test" && !process.env.VITEST) {
+      if (totalLocal < 3) {
+        await Promise.race([
+          syncScrapedCatalog(db, q.trim() || void 0, 4, 1, language, resolvedRange, "search"),
+          new Promise((resolve) => setTimeout(resolve, 2800))
+        ]).catch(() => {
+        });
+        return res.json(db.searchCatalog(queryParams));
+      } else if (!activeScrapePromise) {
+        activeScrapePromise = syncScrapedCatalog(
+          db,
+          q.trim() || void 0,
+          4,
+          1,
+          language,
+          resolvedRange,
+          "search"
+        ).finally(() => {
+          activeScrapePromise = null;
+        });
+      }
+    }
+    res.json(initialResults);
   });
   app.get("/api/catalog/movies/:id", (req, res) => {
     const user = resolveOptionalUser(req);
@@ -32339,7 +26808,10 @@ function createCinemaApp(db) {
       const existingAssets = sources.flatMap((s) => s.assets);
       const hasMkvAlready = existingAssets.some((a) => a.format === "mkv");
       const existingSubs = db.getSubtitlesForContent(contentType, contentId);
-      if (forceRefresh || !hasMkvAlready || existingSubs.length === 0 || existingAssets.length <= 1) {
+      const alreadyHasRequestedDownloadAudio = action === "download" && existingAssets.some(
+        (a) => a.format !== "mkv" && a.audioTracks.some((lang) => languageCodesMatch(lang, targetAudioLang))
+      );
+      if (!alreadyHasRequestedDownloadAudio && (forceRefresh || !hasMkvAlready || existingSubs.length === 0 || existingAssets.length <= 1)) {
         const archiveAsset = existingAssets.find((a) => extractArchiveIdentifierFromUrl(a.storageKeyOrUrl));
         const archiveId = archiveAsset ? extractArchiveIdentifierFromUrl(archiveAsset.storageKeyOrUrl) : null;
         if (archiveId) {
@@ -32390,8 +26862,10 @@ function createCinemaApp(db) {
     }
     const eligibleAssets = listAuthorizedAssets(sources, adaptersById, action);
     const preferredAssetMatch = preferredAudioLanguage ? eligibleAssets.find(
-      (item) => (action !== "stream" || item.asset.format !== "mkv") && item.asset.audioTracks.some((lang) => languageCodesMatch(lang, targetAudioLang))
-    ) : void 0;
+      (item) => item.asset.format !== "mkv" && item.asset.audioTracks.some((lang) => languageCodesMatch(lang, targetAudioLang))
+    ) || (action === "download" ? eligibleAssets.find(
+      (item) => item.asset.audioTracks.some((lang) => languageCodesMatch(lang, targetAudioLang))
+    ) : void 0) : void 0;
     const { source } = selection.selected;
     const asset = preferredAssetMatch ? preferredAssetMatch.asset : selection.selected.asset;
     const { token, expiresAt } = signMediaAccessToken(asset.id, actorId, action, 900);
@@ -32430,7 +26904,7 @@ function createCinemaApp(db) {
       isDefault: sub.isDefault,
       url: sub.urlOrKey.startsWith("local://fixtures/media/") ? `/api/subtitles/${encodeURIComponent(sub.id)}?token=${encodeURIComponent(token)}` : `/api/subtitles/proxy?url=${encodeURIComponent(sub.urlOrKey)}`
     }));
-    if (!isTestEnv && hasFfmpegBinaries()) {
+    if (!isTestEnv && action === "stream" && hasFfmpegBinaries()) {
       const mkvAsset = eligibleAssets.find(
         (x) => x.asset.format === "mkv" && isAllowedRemoteMediaHost(x.asset.storageKeyOrUrl)
       )?.asset;

@@ -20,6 +20,8 @@ import {
   authorizeStandalonePlaybackAsync,
   getBundledSeedCatalog,
   hydrateStandaloneMediaIndex,
+  isStrictEnHiCatalogMovie,
+  isStrictEnHiCatalogSeries,
   scrapeStandaloneCatalog,
 } from './client-scraper.ts';
 import { matchesYearRange } from '../../services/metadata/src/language-utils.ts';
@@ -282,18 +284,23 @@ export const cinemaApi = {
 
   getHomeFeed: async (): Promise<HomeFeedPayload> => {
     if (isNativeApp() && !getApiBaseUrl()) {
-      const cachedEntry = await loadCatalogCacheEntry<HomeFeedPayload>('home_feed').catch(() => null);
+      const cachedEntry = await loadCatalogCacheEntry<HomeFeedPayload>('home_feed_v2').catch(() => null);
       if (
         cachedEntry &&
         cachedEntry.data &&
         (cachedEntry.data.movies.length > 0 || cachedEntry.data.series.length > 0)
       ) {
         await hydrateStandaloneMediaIndex(cachedEntry.data).catch(() => 0);
+        const sanitizedData: HomeFeedPayload = {
+          ...cachedEntry.data,
+          movies: cachedEntry.data.movies.filter((m) => isStrictEnHiCatalogMovie(m)),
+          series: cachedEntry.data.series.filter((s) => isStrictEnHiCatalogSeries(s)),
+        };
         const meta = readStandaloneScrapeMeta();
         if (isCatalogCacheStale(meta?.lastRunAt || cachedEntry.updatedAt, FIFTEEN_MINUTES_MS)) {
           triggerStandaloneBackgroundSync();
         }
-        return mergeGuestStateIntoFeed(cachedEntry.data);
+        return mergeGuestStateIntoFeed(sanitizedData);
       }
 
       // Return bundled seed immediately on fresh install and trigger live multi-source discovery in background
@@ -308,19 +315,19 @@ export const cinemaApi = {
         favorites: [],
         recommendations: [],
       };
-      await saveCatalogCache('home_feed', feed).catch(() => {});
+      await saveCatalogCache('home_feed_v2', feed).catch(() => {});
       triggerStandaloneBackgroundSync();
       return mergeGuestStateIntoFeed(feed);
     }
 
     try {
       const feed = await apiFetch<HomeFeedPayload>('/api/catalog/home');
-      await saveCatalogCache('home_feed', feed).catch(() => {});
+      await saveCatalogCache('home_feed_v2', feed).catch(() => {});
       return mergeGuestStateIntoFeed(feed);
     } catch (err) {
       if (isNativeApp()) {
         try {
-          const cached = await loadCatalogCache<HomeFeedPayload>('home_feed');
+          const cached = await loadCatalogCache<HomeFeedPayload>('home_feed_v2');
           if (cached && (cached.movies.length > 0 || cached.series.length > 0)) {
             await hydrateStandaloneMediaIndex(cached).catch(() => 0);
             return mergeGuestStateIntoFeed(cached);
@@ -337,7 +344,7 @@ export const cinemaApi = {
               favorites: [],
               recommendations: [],
             };
-            await saveCatalogCache('home_feed', feed).catch(() => {});
+            await saveCatalogCache('home_feed_v2', feed).catch(() => {});
             triggerStandaloneBackgroundSync();
             return mergeGuestStateIntoFeed(feed);
           }
@@ -345,7 +352,7 @@ export const cinemaApi = {
           // Fall through to offline cache
         }
       }
-      const cached = await loadCatalogCache<HomeFeedPayload>('home_feed');
+      const cached = await loadCatalogCache<HomeFeedPayload>('home_feed_v2');
       if (cached) {
         return mergeGuestStateIntoFeed(cached);
       }
@@ -356,7 +363,7 @@ export const cinemaApi = {
   refreshScrapedCatalog: async (query?: string, page?: number, language?: string, yearRange?: string) => {
     const resolvedPage = page ?? (readStandaloneScrapeMeta()?.nextPage || 1);
     if (isNativeApp() && !getApiBaseUrl()) {
-      const prev = await loadCatalogCache<HomeFeedPayload>('home_feed').catch(() => null);
+      const prev = await loadCatalogCache<HomeFeedPayload>('home_feed_v2').catch(() => null);
       if (prev) {
         await hydrateStandaloneMediaIndex(prev).catch(() => 0);
       }
@@ -386,7 +393,7 @@ export const cinemaApi = {
         favorites: prev?.favorites || [],
         recommendations: prev?.recommendations || [],
       };
-      await saveCatalogCache('home_feed', feed).catch(() => {});
+      await saveCatalogCache('home_feed_v2', feed).catch(() => {});
       const nextPageCursor = (resolvedPage % 12) + 1;
       recordStandaloneScrapeMeta(mergedMovies.length, mergedSeries.length, nextPageCursor, scraped.sourceCounts);
       return {
@@ -410,7 +417,7 @@ export const cinemaApi = {
     if (!isNativeApp() || getApiBaseUrl()) return false;
     if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
     const meta = readStandaloneScrapeMeta();
-    const cachedEntry = await loadCatalogCacheEntry<HomeFeedPayload>('home_feed').catch(() => null);
+    const cachedEntry = await loadCatalogCacheEntry<HomeFeedPayload>('home_feed_v2').catch(() => null);
     if (!isCatalogCacheStale(meta?.lastRunAt || cachedEntry?.updatedAt, FIFTEEN_MINUTES_MS)) {
       return false;
     }

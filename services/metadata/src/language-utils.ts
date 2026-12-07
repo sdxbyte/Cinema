@@ -288,6 +288,13 @@ const MULTI_LANG_KEYWORDS: Array<[RegExp, string]> = [
   [/\b(?:turkish|tur)\b/i, 'tr'],
 ];
 
+const SUBTITLE_CONTEXT_RX =
+  /\b(?:(?:english|eng|hindi|hin|spanish|spa|french|fre|fra|german|ger|deu|japanese|jpn|korean|kor|tamil|tam|telugu|tel)\s+(?:sub(?:title)?s?|captions?|cc)|sub(?:title)?s?\s*[:=-]?\s*(?:english|eng|hindi|hin|spanish|spa|french|fre|fra|german|ger|deu|japanese|jpn|korean|kor|tamil|tam|telugu|tel))\b/gi;
+
+function stripSubtitleContextFromAudioText(text: string): string {
+  return text.replace(SUBTITLE_CONTEXT_RX, ' ');
+}
+
 export function parseAudioLanguagesFromText(
   inputs: Array<string | string[] | null | undefined> | string,
   fallbackLang = 'en',
@@ -303,16 +310,18 @@ export function parseAudioLanguagesFromText(
     if (Array.isArray(item)) {
       for (const entry of item) {
         if (entry) {
-          const parsed = normalizeLanguageCode(String(entry), '');
+          const sanitized = stripSubtitleContextFromAudioText(String(entry));
+          const parsed = normalizeLanguageCode(sanitized, '');
           if (parsed) add(parsed);
           for (const [rx, code] of MULTI_LANG_KEYWORDS) {
-            if (rx.test(String(entry))) add(code);
+            if (rx.test(sanitized)) add(code);
           }
         }
       }
       continue;
     }
-    const raw = String(item).trim();
+    const raw = stripSubtitleContextFromAudioText(String(item).trim());
+    if (!raw.trim()) continue;
     if (LANGUAGE_ALIASES[raw.toLowerCase()]) {
       add(LANGUAGE_ALIASES[raw.toLowerCase()]);
     }
@@ -323,8 +332,13 @@ export function parseAudioLanguagesFromText(
         if (LANGUAGE_ALIASES[seg.toLowerCase()]) add(LANGUAGE_ALIASES[seg.toLowerCase()]);
       }
     }
-    // Treat filename underscores/dots/hyphens as word separators so _Hindi_ or .eng. match \b boundaries
-    const spaced = raw.replace(/[_.+-]+/g, ' ');
+    // Treat filename underscores/dots/hyphens and resolution/digit boundaries (1080pHindi) as word separators
+    const spaced = raw
+      .replace(/[_.+-]+/g, ' ')
+      .replace(/\b(\d{3,4}[pi]|4k)([A-Za-z])/gi, '$1 $2')
+      .replace(/(\d)([A-Za-z])/g, '$1 $2')
+      .replace(/\b(?:hindi|hin)dub(?:bed)?\b/gi, 'hindi')
+      .replace(/\b(?:english|eng)dub(?:bed)?\b/gi, 'english');
     for (const [rx, code] of MULTI_LANG_KEYWORDS) {
       if (rx.test(spaced)) add(code);
     }
@@ -352,9 +366,23 @@ export function detectSubtitleLanguage(
     .replace(/\.(vtt|srt)$/i, '');
 
   const tokens = cleanName.split(/[^a-z]+/).filter(Boolean);
+  const rawLeaf = (cleanName.split('/').pop() || cleanName).trim();
+  const hasAsrNumericIdPrefix = /^[a-z]{2,3}[_-]?\d{3,}/i.test(rawLeaf);
   // Check trailing tokens first (e.g. movie.en.vtt, movie_spa.srt, movie-hindi.vtt)
+  // Handle Hearing Impaired suffix: English_HI.srt / eng.hi.vtt -> 'en' (not Hindi)
   for (let i = tokens.length - 1; i >= 0; i -= 1) {
     const tok = tokens[i];
+    if (
+      tok === 'hi' &&
+      i > 0 &&
+      (tokens[i - 1] === 'en' || tokens[i - 1] === 'eng' || tokens[i - 1] === 'english')
+    ) {
+      return { languageCode: 'en', label: getLanguageLabel('en') };
+    }
+    // Avoid misclassifying archive ID prefixes like PA_682_7346.asr.srt as Punjabi ('pa')
+    if (i === 0 && tok.length <= 3 && tokens.length > 1 && hasAsrNumericIdPrefix) {
+      continue;
+    }
     if (LANGUAGE_ALIASES[tok]) {
       const code = LANGUAGE_ALIASES[tok];
       return { languageCode: code, label: getLanguageLabel(code) };
@@ -363,6 +391,14 @@ export function detectSubtitleLanguage(
 
   const normFallback = normalizeLanguageCode(fallbackLang, 'en');
   return { languageCode: normFallback, label: getLanguageLabel(normFallback) };
+}
+
+export function extractLanguageHintFromOverview(text?: string | null): string | null {
+  if (!text) return null;
+  const match = /\bLanguage\s*:\s*([A-Za-z-]{2,24})/i.exec(text);
+  if (!match?.[1]) return null;
+  const norm = normalizeLanguageCode(match[1], '');
+  return norm || null;
 }
 
 function normalizeSubtitleBase(name: string): string {
@@ -452,7 +488,13 @@ export function extractArchiveSubtitleTracks(
       })
     : subFiles;
 
-  const targetFiles = filtered.length > 0 ? filtered : videoFileName ? [] : subFiles;
+  const videoFileCount = files.filter((f) => {
+    const lower = f.name.toLowerCase();
+    return (lower.endsWith('.mp4') || lower.endsWith('.mkv') || lower.endsWith('.webm')) && !lower.includes('.ia.mp4');
+  }).length;
+  const isStrictEpisodicSubIsolation = Boolean(epMatch) || videoFileCount > 2;
+  const targetFiles =
+    filtered.length > 0 ? filtered : videoFileName && isStrictEpisodicSubIsolation ? [] : subFiles;
   if (targetFiles.length === 0) return [];
 
   // Prioritize English & Hindi tracks first, and prefer .vtt over .srt per language
@@ -528,7 +570,7 @@ function normalizeVideoMatchBase(name: string): string {
   return leaf
     .replace(/\.(mp4|webm|mkv)$/i, '')
     .replace(
-      /\b(?:1080p|720p|480p|360p|2160p|4k|bluray|blu-ray|bdrip|web-dl|webdl|webrip|hdrip|dvdrip|x264|x265|h264|h265|hevc|aac|ac3|eac3|dts|dual[\s._-]*audio|multi[\s._-]*audio|dubbed|dub|hindi|english|spanish|french|german|japanese|korean|tamil|telugu|eng|hin|spa|fre|fra|ger|deu|jpn|kor)\b/gi,
+      /\b(?:1080p|720p|480p|360p|2160p|4k|bluray|blu-ray|bdrip|web-dl|webdl|webrip|web|hdrip|dvdrip|x264|x265|h264|h265|hevc|aac|ac3|eac3|dts|dual[\s._-]*audio|multi[\s._-]*audio|dubbed|dub|audio|soundtrack|track|lang|language|subbed|subtitles?|esub|hc|hindi|english|spanish|french|german|japanese|korean|tamil|telugu|eng|hin|spa|fre|fra|ger|deu|jpn|kor)\b/gi,
       ' ',
     )
     .replace(/[^a-z0-9]+/gi, '')
@@ -610,11 +652,9 @@ export function matchArchiveVideoVariants(
         .map(encodeURIComponent)
         .join('/')}`;
       const fileExplicitLangs = parseAudioLanguagesFromText([f.name], '');
-      const hasMultiIndicator = /dual[\s._-]*audio|multi[\s._-]*audio|multi[\s._-]*lang/i.test(
-        `${f.name} ${itemMetaText || ''}`,
-      );
+      const fileHasMultiIndicator = /dual[\s._-]*audio|multi[\s._-]*audio|multi[\s._-]*lang/i.test(f.name);
       const audioTracks =
-        format === 'mkv' || hasMultiIndicator || fileExplicitLangs.length === 0
+        format === 'mkv' || fileHasMultiIndicator || fileExplicitLangs.length === 0
           ? parseAudioLanguagesFromText([f.name, itemMetaText, fallbackLang], fallbackLang)
           : fileExplicitLangs;
       const heightNum = Number(f.height || 0);
@@ -629,11 +669,13 @@ export function matchArchiveVideoVariants(
                 ? '480p'
                 : '720p';
       const langHint =
-        fileExplicitLangs.length === 1
-          ? getLanguageLabel(fileExplicitLangs[0])
-          : format === 'mkv' && audioTracks.length > 1
-            ? 'Multi-Audio MKV'
-            : '';
+        fileExplicitLangs.length >= 2
+          ? fileExplicitLangs.slice(0, 3).map(getLanguageLabel).join(' + ')
+          : fileExplicitLangs.length === 1
+            ? getLanguageLabel(fileExplicitLangs[0])
+            : format === 'mkv' && audioTracks.length > 1
+              ? 'Multi-Audio MKV'
+              : '';
       const qualityLabel = langHint ? `${langHint} · ${resLabel}` : format === 'mkv' ? `${resLabel} MKV` : resLabel;
       return {
         url,
@@ -647,6 +689,13 @@ export function matchArchiveVideoVariants(
     })
     .sort((a, b) => {
       if (a.format !== b.format) return a.format === 'mp4' ? -1 : 1;
+      const focusRank = (tracks: string[]) => {
+        if (tracks.some((t) => t === 'en')) return 0;
+        if (tracks.some((t) => t === 'hi')) return 1;
+        return 2;
+      };
+      const rankDiff = focusRank(a.audioTracks) - focusRank(b.audioTracks);
+      if (rankDiff !== 0) return rankDiff;
       return b.fileSizeBytes - a.fileSizeBytes;
     });
 
@@ -747,8 +796,89 @@ export function matchesYearRange(year: number | null | undefined, yearRange?: st
 }
 
 export const STRICT_NON_MOVIE_OR_SERIES_RX =
-  /blank black|videoplay|iptv|whatsapp|hotgraph|doramas|paginas|peli-sagas|peliculas animadas|series animadas|en emision|animes ecchi|harlem shake|vaginal|frosted flakes|noticiario|regis and kelly|cnn live|wrc :|tele elx|pbs newshour|eyewitness news|kqed_|wjla_|wrc_|azt_|cnnw_|foxnews|msnbc|c-span|democracy now|telesur|\bkctv\b|copa america|copa américa|argentina vs brasil|\bnewscast\b|\bnewshour\b|political ad|bernie 2016|priorities usa|yiddish book center|\bnasa\b|white house|press briefing|making of|behind the scenes|\btrailer\b|\bteaser\b|with trailers|promo clip|travel guide|fireplace|music video|music mix|falling snow|ambience|gameplay|let'?s play|boomershooter|retrospective|mega-?cut|roleplay|creepypasta|\bwebinar\b|\bpodcast\b|\bsermon\b|\bpastor\b|baptist church|sunday am|\blecture\b|unboxing|\bradio\b|test pattern|color bars|home movie|dvd iso|pal dvd|ntsc dvd|filmography|films of stanley kubrick|tv pack|blender today|graalvm|postgresql|openstreetmap|science café|extra history|vtuber|初配信|acsolar|corporate feature|desktop environments|eras tour|the voice spain|unus annus|real sex|night shift nurses|yakin byoutou|space virgins|child bride|sex madness|nudist|\bnsfw\b|\badult\b|girl camp|\*uncensored\*|starring movies|based movies|all animated movies|vhs and dvd capture|official soundtrack|film and analysis|\bduology\b|\btrilogy\b|double dare|hdhub4u|filmy-?4wap|ssmovieprovider|predvd|\bhdtc\b|webrip|web-dl|lyrical video|thesimpletons|uploaded\.?\s*by\.?|audio bible|venom mob|beyond the mat|police force|element ninjas|drunken master|a better tomorrow|hard boiled.*the killer|early john woo|tv show that brainwashed|david attenborough/i;
+  /blank black|videoplay|iptv|whatsapp|hotgraph|doramas|paginas|peli-sagas|peliculas animadas|series animadas|en emision|animes ecchi|harlem shake|vaginal|frosted flakes|noticiario|regis and kelly|cnn live|wrc :|tele elx|pbs newshour|eyewitness news|kqed_|wjla_|wrc_|azt_|cnnw_|foxnews|msnbc|c-span|democracy now|telesur|\bkctv\b|copa america|copa américa|argentina vs brasil|\bnewscast\b|\bnewshour\b|political ad|bernie 2016|priorities usa|yiddish book center|\bnasa\b|white house|press briefing|making of|behind the scenes|\btrailer\b|\bteaser\b|with trailers|promo clip|travel guide|fireplace|music video|music mix|falling snow|ambience|gameplay|let'?s play|boomershooter|retrospective|mega-?cut|roleplay|creepypasta|\bwebinar\b|\bpodcast\b|\bsermon\b|\bpastor\b|baptist church|sunday am|\blecture\b|unboxing|\bradio\b|test pattern|color bars|home movie|dvd iso|pal dvd|ntsc dvd|iso files|complete collection iso|mixed anime|bollywoodmovies|filmography|films of stanley kubrick|tv pack|blender today|graalvm|postgresql|openstreetmap|science café|extra history|vtuber|初配信|acsolar|corporate feature|desktop environments|eras tour|the voice spain|unus annus|real sex|night shift nurses|yakin byoutou|space virgins|child bride|sex madness|nudist|\bnsfw\b|\badult\b|girl camp|\*uncensored\*|starring movies|based movies|all animated movies|vhs and dvd capture|official soundtrack|film and analysis|\bduology\b|\btrilogy\b|double dare|hdhub4u|filmy-?4wap|ssmovieprovider|predvd|\bhdtc\b|lyrical video|thesimpletons|uploaded\.?\s*by\.?|audio bible|venom mob|beyond the mat|police force|element ninjas|drunken master|a better tomorrow|hard boiled.*the killer|early john woo|tv show that brainwashed|david attenborough|\bshort film\b|\bdocumentary short\b/i;
+
+export const STRICT_MOVIE_ONLY_EXCLUSION_RX =
+  /\b(?:complete\s+series|full\s+series|tv\s+series|television\s+series|web\s+television\s+series|web\s*series|k-?drama|drama\s+series|miniseries|mini-series|full\s+serial|\d+\s+episodes|ep(?:isode)?\s*\d+|season\s*\d+)\b/i;
 
 export const MIN_FEATURE_MOVIE_SECONDS = 2400; // 40 minutes minimum for real movies
 export const MIN_SERIES_EPISODE_SECONDS = 240; // 4 minutes minimum per episode
 export const MIN_SERIES_EPISODES = 3;
+
+export function extractPixelHeight(qualityLabel?: string | null, urlOrName?: string | null): number {
+  const combined = `${qualityLabel || ''} ${urlOrName || ''}`.toLowerCase();
+  if (/(?:\b4k\b|2160p|3840x2160)/i.test(combined)) return 2160;
+  if (/(?:1080p|1920x1080|\bfhd\b|full\s*hd)/i.test(combined)) return 1080;
+  if (/(?:720p|1280x720)/i.test(combined)) return 720;
+  if (/(?:480p|854x480|720x480|\bsd\b)/i.test(combined)) return 480;
+  if (/(?:360p|640x360)/i.test(combined)) return 360;
+  if (/(?:240p)/i.test(combined)) return 240;
+  return 0;
+}
+
+export function formatPixelTierLabel(height: number): string {
+  if (height <= 0) return 'Auto (Best Available)';
+  if (height >= 2160) return '4K (2160p)';
+  if (height >= 1080) return '1080p Full HD';
+  if (height >= 720) return '720p HD';
+  if (height >= 480) return '480p SD';
+  return `${height}p`;
+}
+
+export function parseQualityPreferenceToHeight(pref?: string | null): number {
+  if (!pref) return -1;
+  const cleaned = pref.trim().toLowerCase();
+  if (!cleaned || cleaned === 'auto' || cleaned.startsWith('auto')) return -1;
+  const h = extractPixelHeight(cleaned);
+  return h > 0 ? h : -1;
+}
+
+export function selectBestStreamForAudioAndPixels<
+  T extends {
+    streamUrl: string;
+    format: string;
+    qualityLabel: string;
+    fileSizeBytes: number;
+    audioTracks: string[];
+  },
+>(variants: T[], targetAudioLang?: string | null, targetMaxHeight = -1): T | null {
+  if (!Array.isArray(variants) || variants.length === 0) return null;
+  const normTarget = targetAudioLang ? normalizeLanguageCode(targetAudioLang, '') : '';
+
+  // Step 1: narrow to variants matching targetAudioLang if any exist; otherwise consider all variants
+  const audioMatched = normTarget
+    ? variants.filter((v) => v.audioTracks.some((code) => languageCodesMatch(code, normTarget)))
+    : variants;
+  const pool = audioMatched.length > 0 ? audioMatched : variants;
+
+  // Prefer directly playable non-MKV formats unless MKV is the only option for that track
+  const nonMkvPool = pool.filter((v) => v.format !== 'mkv');
+  const playablePool = nonMkvPool.length > 0 ? nonMkvPool : pool;
+
+  const scored = [...playablePool].sort((a, b) => {
+    const hA = extractPixelHeight(a.qualityLabel, a.streamUrl) || 720;
+    const hB = extractPixelHeight(b.qualityLabel, b.streamUrl) || 720;
+
+    if (targetMaxHeight > 0) {
+      // Exact match wins, then highest resolution <= targetMaxHeight, then closest above
+      const aExact = hA === targetMaxHeight ? 0 : 1;
+      const bExact = hB === targetMaxHeight ? 0 : 1;
+      if (aExact !== bExact) return aExact - bExact;
+
+      const aUnder = hA <= targetMaxHeight ? 0 : 1;
+      const bUnder = hB <= targetMaxHeight ? 0 : 1;
+      if (aUnder !== bUnder) return aUnder - bUnder;
+
+      if (hA !== hB) {
+        return aUnder === 0 ? hB - hA : hA - hB;
+      }
+    } else if (hA !== hB) {
+      return hB - hA;
+    }
+
+    return (b.fileSizeBytes || 0) - (a.fileSizeBytes || 0);
+  });
+
+  return scored[0] || null;
+}
+

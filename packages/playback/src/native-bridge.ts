@@ -21,6 +21,7 @@ export interface NativeMediaPlayOptions {
   }>;
   preferredSubtitleLanguage?: string;
   preferredSubtitleSize?: 'small' | 'medium' | 'large';
+  preferredQuality?: string;
   startPositionSeconds: number;
   subtitles: Array<{ languageCode: string; label: string; url: string; isDefault?: boolean }>;
   offlineLocalUri?: string;
@@ -91,6 +92,7 @@ export interface CinemaMedia3Plugin {
     selectedAudioLanguage?: string;
     selectedSubtitleLanguage?: string;
     selectedSubtitleSize?: 'small' | 'medium' | 'large';
+    selectedQualityPreference?: string;
   }>;
   enqueueDownload(options: NativeDownloadRequest): Promise<{ queued: boolean }>;
   pauseDownload(options: { assetId: string }): Promise<void>;

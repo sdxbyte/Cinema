@@ -350,6 +350,33 @@ describe('CINEMA API Integration Suite', () => {
     expect(enAuth.assetId).not.toBe(hindiAsset!.id);
     expect(enAuth.audioTracks).toEqual(['en']);
 
+    const oversizedMkv = db.addAssetToSourceIfMissing(sources[0].id, {
+      storageKeyOrUrl: 'https://archive.org/download/sample/multi-dub.mkv',
+      format: 'mkv',
+      qualityLabel: 'Multi-Audio MKV · 1080p',
+      fileSizeBytes: 2_800_000_000,
+      durationSeconds: 3600,
+      audioTracks: ['hi', 'en'],
+    });
+    expect(oversizedMkv).toBeTruthy();
+
+    const hiDlRes = await fetch(`${baseUrl}/api/playback/authorize`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({
+        contentType: 'movie',
+        contentId: movie.id,
+        preferredQuality: 'auto',
+        preferredAudioLanguage: 'hi',
+        action: 'download',
+      }),
+    });
+    expect(hiDlRes.status).toBe(200);
+    const hiDl = await hiDlRes.json();
+    expect(hiDl.assetId).toBe(hindiAsset!.id);
+    expect(hiDl.format).toBe('mp4');
+    expect(hiDl.availableStreams.some((s: { format: string }) => s.format === 'mkv')).toBe(true);
+
     expect(
       (
         await fetch(`${baseUrl}/api/admin/movies/${movie.id}`, {

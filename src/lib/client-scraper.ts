@@ -3,6 +3,7 @@ import { SCRAPED_SEED } from '../../packages/database/src/scraped-seed.ts';
 import {
   type ExtractedSubtitleTrack,
   extractArchiveSubtitleTracks,
+  extractLanguageHintFromOverview,
   extractYearFromText,
   getArchiveYearBounds,
   isEnglishOrHindiCompatible,
@@ -15,6 +16,7 @@ import {
   normalizeLanguageCode,
   parseAudioLanguagesFromText,
   prioritizeEnglishAndHindiSubtitles,
+  STRICT_MOVIE_ONLY_EXCLUSION_RX,
   STRICT_NON_MOVIE_OR_SERIES_RX,
 } from '../../services/metadata/src/language-utils.ts';
 import { loadCatalogCache, saveCatalogCache } from './offline-downloads.ts';
@@ -91,11 +93,38 @@ export interface StandaloneScrapeResult {
   };
 }
 
-const STANDALONE_MEDIA_INDEX_CACHE_KEY = 'standalone_media_index_v1';
+const STANDALONE_MEDIA_INDEX_CACHE_KEY = 'standalone_media_index_v2';
 const standaloneMediaIndex = new Map<string, StandaloneMediaEntry>();
 let standaloneIndexHydrated = false;
 let hasCompletedLiveHomeScrape = false;
 let cachedStandaloneCatalog: { movies: MovieItem[]; series: SeriesItem[]; fetchedAt: number } | null = null;
+
+export function isStrictEnHiCatalogMovie(m: MovieItem, audioTracks?: string[] | null, subtitles?: ExtractedSubtitleTrack[] | null): boolean {
+  const txt = `${m.title} ${m.overview || ''} ${m.id}`;
+  if (typeof m.runtimeMinutes === 'number' && m.runtimeMinutes > 0 && m.runtimeMinutes < 40) return false;
+  if (STRICT_NON_MOVIE_OR_SERIES_RX.test(txt) || STRICT_MOVIE_ONLY_EXCLUSION_RX.test(txt)) return false;
+  const entry = standaloneMediaIndex.get(`movie:${m.id}`);
+  return isEnglishOrHindiCompatible({
+    language: m.language,
+    audioTracks: audioTracks ?? entry?.audioTracks,
+    subtitles: subtitles ?? entry?.subtitles,
+    subtitleLanguages: m.subtitleLanguages,
+  });
+}
+
+export function isStrictEnHiCatalogSeries(s: SeriesItem): boolean {
+  const txt = `${s.title} ${s.overview || ''} ${s.id}`;
+  if (STRICT_NON_MOVIE_OR_SERIES_RX.test(txt)) return false;
+  const eps = s.seasons.flatMap((sea) => sea.episodes);
+  if (eps.length < MIN_SERIES_EPISODES) return false;
+  const epAudio = eps.flatMap((ep) => standaloneMediaIndex.get(`episode:${ep.id}`)?.audioTracks || []);
+  const epSubLangs = eps.flatMap((ep) => ep.subtitleLanguages || []);
+  return isEnglishOrHindiCompatible({
+    language: s.language,
+    audioTracks: epAudio,
+    subtitleLanguages: epSubLangs,
+  });
+}
 
 function hydrateBundledSeedCatalog(): { movies: MovieItem[]; series: SeriesItem[] } {
   const now = new Date().toISOString();
@@ -302,10 +331,12 @@ export async function hydrateStandaloneMediaIndex(cachedCatalog?: {
     const prevSeries = cachedStandaloneCatalog?.series || BUNDLED_SEED_CATALOG.series;
     const mergedMovies = [...prevMovies];
     for (const m of cachedCatalog.movies || []) {
+      if (!isStrictEnHiCatalogMovie(m)) continue;
       if (!mergedMovies.some((x) => x.id === m.id)) mergedMovies.push(m);
     }
     const mergedSeries = [...prevSeries];
     for (const s of cachedCatalog.series || []) {
+      if (!isStrictEnHiCatalogSeries(s)) continue;
       if (!mergedSeries.some((x) => x.id === s.id)) mergedSeries.push(s);
     }
     cachedStandaloneCatalog = {
@@ -420,7 +451,7 @@ async function fetchArchiveMovies(
         const overview = stripHtml(rawDesc).slice(0, 500) || 'Public-domain or open-license feature film from Internet Archive.';
         if (
           /^\d{4}$/.test(title) ||
-          /\bcomplete\s+series\b|\bfull\s+series\b|\bep(?:isode)?\s*\d+\b/i.test(title) ||
+          STRICT_MOVIE_ONLY_EXCLUSION_RX.test(`${title} ${overview}`) ||
           STRICT_NON_MOVIE_OR_SERIES_RX.test(`${title} ${overview}`)
         ) {
           return null;
@@ -907,7 +938,12 @@ async function fetchAgentReachExaMovies(
     const items = await Promise.all(
       ids.map(async (ident): Promise<MovieItem | null> => {
         try {
-          if (STRICT_NON_MOVIE_OR_SERIES_RX.test(ident)) return null;
+          if (
+            STRICT_NON_MOVIE_OR_SERIES_RX.test(ident) ||
+            STRICT_MOVIE_ONLY_EXCLUSION_RX.test(ident)
+          ) {
+            return null;
+          }
           const filesRes = await fetch(`https://archive.org/metadata/${encodeURIComponent(ident)}/files`, {
             signal: AbortSignal.timeout(3500),
           });
@@ -925,7 +961,26 @@ async function fetchAgentReachExaMovies(
           if (!Number.isFinite(durSec) || durSec < MIN_FEATURE_MOVIE_SECONDS) return null;
           if (sizeBytes > 0 && sizeBytes < 15_000_000) return null;
 
-          const lang = language && language !== 'all' ? normalizeLanguageCode(language, 'en') : 'en';
+          // Fetch true Archive item metadata language when available without failing mocked /files responses
+          let archiveMetaLang = '';
+          try {
+            const metaRes = await fetch(`https://archive.org/metadata/${encodeURIComponent(ident)}/metadata`, {
+              signal: AbortSignal.timeout(2500),
+            });
+            if (metaRes.ok) {
+              const mj = (await metaRes.json()) as { result?: { language?: string | string[] } };
+              const rawML = Array.isArray(mj.result?.language) ? mj.result?.language[0] : mj.result?.language;
+              if (rawML) archiveMetaLang = normalizeLanguageCode(String(rawML), '');
+            }
+          } catch {
+            // Optional metadata enrichment
+          }
+
+          const overviewHint = extractLanguageHintFromOverview(ident.replace(/[_-]+/g, ' '));
+          const lang = normalizeLanguageCode(
+            archiveMetaLang || overviewHint || (language && language !== 'all' ? language : 'en'),
+            'en',
+          );
           const subtitles = extractArchiveSubtitleTracks(files, ident, lang);
           const id = `ar-exa:${ident}`;
           const streamUrl = `https://archive.org/download/${encodeURIComponent(ident)}/${mp4.name
@@ -1053,30 +1108,9 @@ export async function scrapeStandaloneCatalog(
   const exaMoviesList = exaMovies.status === 'fulfilled' ? exaMovies.value : [];
   const iaSeriesList = iaSeries.status === 'fulfilled' ? iaSeries.value : [];
 
-  const allowForeignUntranslated = Boolean(normLang && normLang !== 'en' && normLang !== 'hi');
   const rawLiveMovies = [...iaMoviesList, ...wikiFlixList, ...exaMoviesList];
-  const liveMovies = rawLiveMovies.filter((m) => {
-    if (allowForeignUntranslated) return true;
-    const entry = standaloneMediaIndex.get(`movie:${m.id}`);
-    return isEnglishOrHindiCompatible({
-      language: m.language,
-      audioTracks: entry?.audioTracks,
-      subtitles: entry?.subtitles,
-      subtitleLanguages: m.subtitleLanguages,
-    });
-  });
-  const liveSeries = iaSeriesList.filter((s) => {
-    if (allowForeignUntranslated) return true;
-    const epAudio = s.seasons.flatMap((sea) =>
-      sea.episodes.flatMap((ep) => standaloneMediaIndex.get(`episode:${ep.id}`)?.audioTracks || []),
-    );
-    const epSubLangs = s.seasons.flatMap((sea) => sea.episodes.flatMap((ep) => ep.subtitleLanguages || []));
-    return isEnglishOrHindiCompatible({
-      language: s.language,
-      audioTracks: epAudio,
-      subtitleLanguages: epSubLangs,
-    });
-  });
+  const liveMovies = rawLiveMovies.filter((m) => isStrictEnHiCatalogMovie(m));
+  const liveSeries = iaSeriesList.filter((s) => isStrictEnHiCatalogSeries(s));
 
   const sourcesChecked: string[] = [];
   if (iaMovies.status === 'fulfilled') sourcesChecked.push('Internet Archive');

@@ -145,7 +145,7 @@ export async function fetchImdbHdPoster(
       const slug = q.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').trim();
       const firstChar = /^[a-z0-9]/.test(slug) ? slug[0] : 'x';
       const url = `https://v3.sg.media-imdb.com/suggestion/${firstChar}/${encodeURIComponent(slug)}.json`;
-      const resp = await scraplingFetch(url, { accept: 'application/json', timeoutMs: 4000, retries: 0 });
+      const resp = await scraplingFetch(url, { accept: 'application/json', timeoutMs: 2500, retries: 0 });
       if (!resp.ok) continue;
       const json = (await resp.json()) as {
         d?: Array<{
@@ -205,7 +205,7 @@ export async function fetchTvMazeHdPoster(rawTitle: string, year?: number | null
   try {
     const resp = await scraplingFetch(
       `https://api.tvmaze.com/search/shows?q=${encodeURIComponent(cleanTitle)}`,
-      { accept: 'application/json', timeoutMs: 4000, retries: 0 },
+      { accept: 'application/json', timeoutMs: 2500, retries: 0 },
     );
     if (!resp.ok) return null;
     const rows = (await resp.json()) as Array<{
@@ -246,7 +246,7 @@ export async function fetchWikipediaHdArtwork(
       `https://en.wikipedia.org/w/api.php?action=query&generator=search` +
       `&gsrsearch=${encodeURIComponent(`${cleanTitle} ${suffix}`)}` +
       `&gsrlimit=3&prop=pageimages&piprop=original|thumbnail&pithumbsize=1280&format=json&origin=*`;
-    const resp = await scraplingFetch(url, { accept: 'application/json', timeoutMs: 4500, retries: 0 });
+    const resp = await scraplingFetch(url, { accept: 'application/json', timeoutMs: 2500, retries: 0 });
     if (!resp.ok) return null;
     const json = (await resp.json()) as {
       query?: {
@@ -289,7 +289,13 @@ export function isLowQualityThumbnailUrl(url: string | null | undefined): boolea
   return false;
 }
 
+const artworkResolutionCache = new Map<string, HdArtworkResult>();
+
 export async function resolveHdArtwork(input: HdArtworkInput): Promise<HdArtworkResult> {
+  const cacheKey = `${input.mediaType}:${cleanArtworkTitle(input.title).toLowerCase()}:${input.year ?? ''}:${input.identifier ?? ''}`;
+  const cached = artworkResolutionCache.get(cacheKey);
+  if (cached) return cached;
+
   const existingPoster = upgradeArtworkUrl(input.existingPosterUrl);
   const existingBackdrop = upgradeArtworkUrl(input.existingBackdropUrl);
 
@@ -308,16 +314,13 @@ export async function resolveHdArtwork(input: HdArtworkInput): Promise<HdArtwork
       ? existingBackdrop
       : archiveImages.frameBackdropUrl;
 
-  if (!posterUrl && input.mediaType === 'series') {
-    posterUrl = await fetchTvMazeHdPoster(input.title, input.year);
-  }
-
   if (!posterUrl) {
-    posterUrl = await fetchImdbHdPoster(input.title, input.year, input.mediaType);
-  }
-
-  if (!posterUrl) {
-    posterUrl = await fetchWikipediaHdArtwork(input.title, input.year, input.mediaType);
+    const [tvMazeRes, imdbRes, wikiRes] = await Promise.all([
+      input.mediaType === 'series' ? fetchTvMazeHdPoster(input.title, input.year) : Promise.resolve(null),
+      fetchImdbHdPoster(input.title, input.year, input.mediaType),
+      fetchWikipediaHdArtwork(input.title, input.year, input.mediaType),
+    ]);
+    posterUrl = tvMazeRes || imdbRes || wikiRes;
   }
 
   if (!posterUrl) {
@@ -331,5 +334,11 @@ export async function resolveHdArtwork(input: HdArtworkInput): Promise<HdArtwork
     backdropUrl = archiveImages.frameBackdropUrl || archiveImages.coverUrl || posterUrl;
   }
 
-  return { posterUrl, backdropUrl };
+  const result: HdArtworkResult = { posterUrl, backdropUrl };
+  if (artworkResolutionCache.size > 800) {
+    const firstKey = artworkResolutionCache.keys().next().value;
+    if (firstKey) artworkResolutionCache.delete(firstKey);
+  }
+  artworkResolutionCache.set(cacheKey, result);
+  return result;
 }

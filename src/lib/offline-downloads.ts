@@ -27,6 +27,7 @@ export interface OfflineDownloadEntry {
   opfsFileName?: string;
   nativeLocalUri?: string;
   cacheKey?: string;
+  streamUrl?: string;
   nativeSubtitles?: Array<{ languageCode: string; label: string; url: string }>;
   blob?: Blob;
   subtitles?: Array<{ languageCode: string; label: string; vttText: string }>;
@@ -344,6 +345,127 @@ export async function saveNativeDownloadMetadata(params: {
   await db.put('downloads', entry);
 }
 
+const BROWSER_PARALLEL_THRESHOLD_BYTES = 4 * 1024 * 1024;
+const BROWSER_CHUNK_BYTES = 4 * 1024 * 1024;
+const BROWSER_MAX_WORKERS = 8;
+const BROWSER_MAX_INFLIGHT_WINDOW = 12;
+const BROWSER_STALL_TIMEOUT_MS = 12_000;
+const FALLBACK_WRITE_COALESCE_BYTES = 1024 * 1024; // 1 MB OPFS IPC batching
+
+function isSafeBrowserDownloadUrl(rawUrl: string): boolean {
+  if (rawUrl.startsWith('/')) return true;
+  try {
+    const parsed = new URL(rawUrl, typeof window !== 'undefined' ? window.location.origin : 'https://cinema.local');
+    if (parsed.protocol === 'https:') return true;
+    return (
+      parsed.protocol === 'http:' &&
+      (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1')
+    );
+  } catch {
+    return false;
+  }
+}
+
+async function probeBrowserRangeSupport(
+  streamUrl: string,
+  signal: AbortSignal,
+): Promise<{ totalBytes: number; supportsRanges: boolean }> {
+  try {
+    const head = await fetch(streamUrl, { method: 'HEAD', signal });
+    if (head.ok) {
+      const len = Number(head.headers.get('content-length') || 0);
+      const accept = (head.headers.get('accept-ranges') || '').toLowerCase() === 'bytes';
+      if (len > 0 && accept) {
+        return { totalBytes: len, supportsRanges: true };
+      }
+    }
+  } catch {
+    // HEAD may be rejected or CORS-restricted; verify with 1-byte Range probe below
+  }
+
+  try {
+    const probe = await fetch(streamUrl, {
+      headers: { Range: 'bytes=0-0' },
+      signal,
+    });
+    if (probe.status === 206) {
+      await probe.body?.cancel().catch(() => {});
+      const rangeHeader = probe.headers.get('content-range') || '';
+      const total = Number.parseInt(rangeHeader.split('/')[1] || '0', 10);
+      if (total > 0) {
+        return { totalBytes: total, supportsRanges: true };
+      }
+    }
+    const len = Number(probe.headers.get('content-length') || 0);
+    await probe.body?.cancel().catch(() => {});
+    return { totalBytes: len > 0 ? len : 0, supportsRanges: false };
+  } catch {
+    return { totalBytes: 0, supportsRanges: false };
+  }
+}
+
+async function fetchRangeChunkWithTimeout(
+  streamUrl: string,
+  start: number,
+  end: number,
+  parentSignal: AbortSignal,
+  onDelta: (bytes: number) => void,
+): Promise<Uint8Array> {
+  const chunkCtrl = new AbortController();
+  const onParentAbort = () => chunkCtrl.abort();
+  if (parentSignal.aborted) {
+    throw new DOMException('Aborted', 'AbortError');
+  }
+  parentSignal.addEventListener('abort', onParentAbort, { once: true });
+
+  let stallTimer: ReturnType<typeof setTimeout> | null = null;
+  const resetStallTimer = () => {
+    if (stallTimer) clearTimeout(stallTimer);
+    stallTimer = setTimeout(() => chunkCtrl.abort(new Error('Chunk socket stalled')), BROWSER_STALL_TIMEOUT_MS);
+  };
+
+  try {
+    resetStallTimer();
+    const response = await fetch(streamUrl, {
+      headers: { Range: `bytes=${start}-${end}` },
+      signal: chunkCtrl.signal,
+    });
+
+    if (start > 0 && response.status !== 206) {
+      throw new Error(`Range request returned HTTP ${response.status} instead of 206`);
+    }
+    if (!response.ok || !response.body) {
+      throw new Error(`Chunk download failed with status ${response.status}`);
+    }
+
+    const expectedLen = end - start + 1;
+    const out = new Uint8Array(expectedLen);
+    let offset = 0;
+    const reader = response.body.getReader();
+
+    while (offset < expectedLen) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value && value.byteLength > 0) {
+        resetStallTimer();
+        const remaining = expectedLen - offset;
+        const sliceLen = Math.min(remaining, value.byteLength);
+        out.set(sliceLen === value.byteLength ? value : value.subarray(0, sliceLen), offset);
+        offset += sliceLen;
+        onDelta(sliceLen);
+      }
+    }
+
+    if (offset < expectedLen) {
+      throw new Error(`Truncated chunk (${offset}/${expectedLen} bytes)`);
+    }
+    return out;
+  } finally {
+    if (stallTimer) clearTimeout(stallTimer);
+    parentSignal.removeEventListener('abort', onParentAbort);
+  }
+}
+
 export async function startOfflineDownload(params: {
   assetId: string;
   contentType: 'movie' | 'episode';
@@ -363,6 +485,10 @@ export async function startOfflineDownload(params: {
   episodeNumber?: number;
   onProgress: (entry: OfflineDownloadEntry) => void;
 }): Promise<OfflineDownloadEntry> {
+  if (!isSafeBrowserDownloadUrl(params.streamUrl)) {
+    throw new Error('Blocked unsafe download URL.');
+  }
+
   if (params.format === 'hls' || params.format === 'dash') {
     const failedEntry: OfflineDownloadEntry = {
       assetId: params.assetId,
@@ -435,6 +561,7 @@ export async function startOfflineDownload(params: {
     episodeNumber: params.episodeNumber,
     storageBackend: useOpfs ? 'opfs' : 'indexeddb',
     opfsFileName: useOpfs ? opfsFileName : undefined,
+    streamUrl: params.streamUrl,
     expiresAt: null,
     updatedAt: new Date().toISOString(),
   };
@@ -448,93 +575,247 @@ export async function startOfflineDownload(params: {
     let fallbackChunks: Uint8Array[] = [];
     let received = 0;
     let contentLength = params.totalBytes || 0;
-    const startedAt = Date.now();
+    let windowStartMs = Date.now();
+    let windowBytes = 0;
+    let liveSpeed = 0;
     let lastEmitAt = 0;
+
+    const emitProgress = (delta: number) => {
+      received += delta;
+      windowBytes += delta;
+      const now = Date.now();
+      const winElapsed = now - windowStartMs;
+      if (winElapsed >= 2500) {
+        liveSpeed = Math.round((windowBytes * 1000) / Math.max(1, winElapsed));
+        windowStartMs = now;
+        windowBytes = 0;
+      }
+      if (now - lastEmitAt > 200) {
+        const instantSpeed =
+          liveSpeed > 0 ? liveSpeed : Math.round((windowBytes * 1000) / Math.max(250, now - windowStartMs));
+        const total = contentLength || received;
+        const remaining = total > received && instantSpeed > 0 ? Math.ceil((total - received) / instantSpeed) : null;
+        entry = {
+          ...entry,
+          bytesDownloaded: received,
+          totalBytes: total,
+          speedBytesPerSec: instantSpeed,
+          etaSeconds: remaining,
+          updatedAt: new Date().toISOString(),
+        };
+        params.onProgress(entry);
+        lastEmitAt = now;
+      }
+    };
 
     if (useOpfs && opfsDir) {
       const fileHandle = await opfsDir.getFileHandle(opfsFileName, { create: true });
       opfsWritable = await fileHandle.createWritable();
     }
 
-    const maxRetries = 3;
-    for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
-      const headers: Record<string, string> = {};
-      if (received > 0) {
-        headers.Range = `bytes=${received}-`;
+    const probe = await probeBrowserRangeSupport(params.streamUrl, controller.signal);
+    if (probe.totalBytes > 0) {
+      contentLength = probe.totalBytes;
+    }
+
+    if (quota.supported && quota.quotaBytes > 0 && contentLength > 0) {
+      const available = quota.quotaBytes - quota.usageBytes;
+      if (contentLength > available) {
+        throw new Error('Movie or series file exceeds available device storage.');
       }
-      const response = await fetch(params.streamUrl, {
-        headers,
-        signal: controller.signal,
-      });
-      if (!response.ok || !response.body) {
-        if (attempt < maxRetries && response.status >= 500) {
-          await new Promise((r) => setTimeout(r, 500 * (attempt + 1)));
-          continue;
-        }
-        throw new Error(`Download failed with status ${response.status}.`);
+    }
+
+    let completedParallel = false;
+
+    if (probe.supportsRanges && contentLength >= BROWSER_PARALLEL_THRESHOLD_BYTES) {
+      const chunks: Array<{ index: number; start: number; end: number }> = [];
+      let cursor = 0;
+      let idx = 0;
+      while (cursor < contentLength) {
+        const end = Math.min(cursor + BROWSER_CHUNK_BYTES - 1, contentLength - 1);
+        chunks.push({ index: idx, start: cursor, end });
+        cursor = end + 1;
+        idx += 1;
       }
 
-      // If server sent full 200 instead of 206 Partial Content during retry, restart cleanly
-      if (received > 0 && response.status !== 206) {
+      const pendingFlush = new Map<number, Uint8Array>();
+      let nextWriteIdx = 0;
+      let nextPullIdx = 0;
+      let flushLock: Promise<void> = Promise.resolve();
+
+      const drainOrderedChunks = () => {
+        flushLock = flushLock.then(async () => {
+          while (pendingFlush.has(nextWriteIdx)) {
+            const buf = pendingFlush.get(nextWriteIdx)!;
+            pendingFlush.delete(nextWriteIdx);
+            if (opfsWritable) {
+              await opfsWritable.write(new Uint8Array(buf));
+            } else {
+              fallbackChunks.push(buf);
+            }
+            nextWriteIdx += 1;
+          }
+        });
+        return flushLock;
+      };
+
+      const workerCount = Math.min(BROWSER_MAX_WORKERS, chunks.length);
+      try {
+        await Promise.all(
+          Array.from({ length: workerCount }, async () => {
+            while (!controller.signal.aborted) {
+              while (
+                !controller.signal.aborted &&
+                nextPullIdx - nextWriteIdx >= BROWSER_MAX_INFLIGHT_WINDOW
+              ) {
+                await new Promise((r) => setTimeout(r, 40));
+              }
+              const myIdx = nextPullIdx;
+              if (myIdx >= chunks.length) break;
+              nextPullIdx += 1;
+              const chunk = chunks[myIdx];
+
+              let chunkData: Uint8Array | null = null;
+              let lastErr: unknown = null;
+              for (let attempt = 0; attempt < 4; attempt += 1) {
+                if (controller.signal.aborted) {
+                  throw new DOMException('Aborted', 'AbortError');
+                }
+                let reportedForAttempt = 0;
+                try {
+                  chunkData = await fetchRangeChunkWithTimeout(
+                    params.streamUrl,
+                    chunk.start,
+                    chunk.end,
+                    controller.signal,
+                    (delta) => {
+                      reportedForAttempt += delta;
+                      emitProgress(delta);
+                    },
+                  );
+                  break;
+                } catch (err) {
+                  lastErr = err;
+                  if (controller.signal.aborted) throw err;
+                  // Roll back partial progress delta from the aborted attempt
+                  if (reportedForAttempt > 0) {
+                    received = Math.max(0, received - reportedForAttempt);
+                  }
+                  await new Promise((r) => setTimeout(r, 350 * (attempt + 1)));
+                }
+              }
+
+              if (!chunkData) {
+                throw lastErr instanceof Error ? lastErr : new Error('Chunk transfer failed');
+              }
+              pendingFlush.set(chunk.index, chunkData);
+              await drainOrderedChunks();
+            }
+          }),
+        );
+        await drainOrderedChunks();
+        completedParallel = !controller.signal.aborted && nextWriteIdx === chunks.length;
+      } catch (parallelErr) {
+        if (controller.signal.aborted) throw parallelErr;
+        // Fallback to buffered single-stream fetch below if Range requests fail mid-flight
         received = 0;
+        windowBytes = 0;
+        windowStartMs = Date.now();
+        liveSpeed = 0;
         fallbackChunks = [];
         if (opfsWritable) {
           await opfsWritable.seek(0);
           await opfsWritable.truncate(0);
         }
       }
+    }
 
-      if (!contentLength) {
-        const rangeHeader = response.headers.get('content-range');
-        const rangeTotal = rangeHeader ? Number.parseInt(rangeHeader.split('/')[1] || '0', 10) : 0;
-        const headerLen = Number(response.headers.get('content-length') || 0);
-        contentLength = rangeTotal || headerLen || 0;
-      }
-
-      if (quota.supported && quota.quotaBytes > 0 && contentLength > 0) {
-        const available = quota.quotaBytes - quota.usageBytes;
-        if (contentLength > available) {
-          throw new Error('Movie or series file exceeds available device storage.');
+    if (!completedParallel) {
+      const maxRetries = 3;
+      for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+        const headers: Record<string, string> = {};
+        if (received > 0) {
+          headers.Range = `bytes=${received}-`;
         }
-      }
+        const response = await fetch(params.streamUrl, {
+          headers,
+          signal: controller.signal,
+        });
+        if (!response.ok || !response.body) {
+          if (attempt < maxRetries && response.status >= 500) {
+            await new Promise((r) => setTimeout(r, 500 * (attempt + 1)));
+            continue;
+          }
+          throw new Error(`Download failed with status ${response.status}.`);
+        }
 
-      const reader = response.body.getReader();
-      try {
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          if (value) {
-            if (opfsWritable) {
-              await opfsWritable.write(new Uint8Array(value));
-            } else {
-              fallbackChunks.push(value);
-            }
-            received += value.byteLength;
-            const now = Date.now();
-            if (now - lastEmitAt > 150) {
-              const elapsedSec = Math.max(0.1, (now - startedAt) / 1000);
-              const speed = Math.round(received / elapsedSec);
-              const total = contentLength || received;
-              const remaining = total > received && speed > 0 ? Math.ceil((total - received) / speed) : null;
-              entry = {
-                ...entry,
-                bytesDownloaded: received,
-                totalBytes: total,
-                speedBytesPerSec: speed,
-                etaSeconds: remaining,
-                updatedAt: new Date().toISOString(),
-              };
-              params.onProgress(entry);
-              lastEmitAt = now;
-            }
+        // If server sent full 200 instead of 206 Partial Content during retry, restart cleanly
+        if (received > 0 && response.status !== 206) {
+          received = 0;
+          fallbackChunks = [];
+          if (opfsWritable) {
+            await opfsWritable.seek(0);
+            await opfsWritable.truncate(0);
           }
         }
-        break; // Completed cleanly
-      } catch (streamErr) {
-        if (controller.signal.aborted || attempt >= maxRetries) {
-          throw streamErr;
+
+        if (!contentLength) {
+          const rangeHeader = response.headers.get('content-range');
+          const rangeTotal = rangeHeader ? Number.parseInt(rangeHeader.split('/')[1] || '0', 10) : 0;
+          const headerLen = Number(response.headers.get('content-length') || 0);
+          contentLength = rangeTotal || headerLen || 0;
         }
-        await new Promise((r) => setTimeout(r, 600 * (attempt + 1)));
+
+        if (quota.supported && quota.quotaBytes > 0 && contentLength > 0) {
+          const available = quota.quotaBytes - quota.usageBytes;
+          if (contentLength > available) {
+            throw new Error('Movie or series file exceeds available device storage.');
+          }
+        }
+
+        const reader = response.body.getReader();
+        const pendingWriteParts: Uint8Array[] = [];
+        let pendingWriteBytes = 0;
+
+        const flushPendingOpfs = async () => {
+          if (!opfsWritable || pendingWriteBytes === 0) return;
+          const merged = new Uint8Array(pendingWriteBytes);
+          let pos = 0;
+          for (const part of pendingWriteParts) {
+            merged.set(part, pos);
+            pos += part.byteLength;
+          }
+          pendingWriteParts.length = 0;
+          pendingWriteBytes = 0;
+          await opfsWritable.write(merged);
+        };
+
+        try {
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (value) {
+              if (opfsWritable) {
+                pendingWriteParts.push(value);
+                pendingWriteBytes += value.byteLength;
+                if (pendingWriteBytes >= FALLBACK_WRITE_COALESCE_BYTES) {
+                  await flushPendingOpfs();
+                }
+              } else {
+                fallbackChunks.push(value);
+              }
+              emitProgress(value.byteLength);
+            }
+          }
+          await flushPendingOpfs();
+          break; // Completed cleanly
+        } catch (streamErr) {
+          await flushPendingOpfs().catch(() => {});
+          if (controller.signal.aborted || attempt >= maxRetries) {
+            throw streamErr;
+          }
+          await new Promise((r) => setTimeout(r, 600 * (attempt + 1)));
+        }
       }
     }
 
@@ -647,7 +928,10 @@ export async function pauseOfflineDownload(assetId: string): Promise<void> {
   if (ctrl) ctrl.abort();
 }
 
-export async function resumeOfflineDownload(assetId: string): Promise<boolean> {
+export async function resumeOfflineDownload(
+  assetId: string,
+  onProgress?: (entry: OfflineDownloadEntry) => void,
+): Promise<boolean> {
   const nativeBridge = getNativeMedia3Bridge();
   if (nativeBridge) {
     try {
@@ -667,7 +951,33 @@ export async function resumeOfflineDownload(assetId: string): Promise<boolean> {
       return false;
     }
   }
-  return false;
+  if (!onProgress) {
+    return false;
+  }
+  const entry = await getOfflineDownload(assetId);
+  if (!entry || !entry.streamUrl || !isSafeBrowserDownloadUrl(entry.streamUrl)) {
+    return false;
+  }
+  void startOfflineDownload({
+    assetId: entry.assetId,
+    contentType: entry.contentType,
+    contentId: entry.contentId,
+    title: entry.title,
+    posterUrl: entry.posterUrl,
+    quality: entry.quality,
+    format: entry.format,
+    streamUrl: entry.streamUrl,
+    totalBytes: entry.totalBytes,
+    checksumSha256: entry.checksumSha256,
+    subtitles: entry.nativeSubtitles || [],
+    audioTracks: entry.audioTracks,
+    seriesId: entry.seriesId,
+    seriesTitle: entry.seriesTitle,
+    seasonNumber: entry.seasonNumber,
+    episodeNumber: entry.episodeNumber,
+    onProgress,
+  });
+  return true;
 }
 
 export async function deleteOfflineDownload(assetId: string): Promise<void> {

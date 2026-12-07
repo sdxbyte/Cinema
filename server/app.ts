@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import helmet from 'helmet';
 import { z } from 'zod';
@@ -135,6 +136,66 @@ export function createCinemaApp(db: CinemaDatabase) {
   });
 
   app.use(express.json({ limit: '1mb' }));
+
+  // Lightweight native gzip compression for JSON API payloads (> 2 KB)
+  app.use((req, res, next) => {
+    const acceptEnc = String(req.headers['accept-encoding'] || '');
+    if (
+      !acceptEnc.includes('gzip') ||
+      req.path.startsWith('/api/media/') ||
+      req.path.startsWith('/api/media-stream/') ||
+      req.path.startsWith('/api/subtitles/')
+    ) {
+      return next();
+    }
+    const origJson = res.json.bind(res);
+    res.json = ((body: unknown) => {
+      try {
+        const serialized = JSON.stringify(body);
+        if (serialized && serialized.length >= 2048 && !res.headersSent) {
+          const gz = zlib.gzipSync(Buffer.from(serialized, 'utf8'));
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          res.setHeader('Content-Encoding', 'gzip');
+          res.setHeader('Vary', 'Accept-Encoding');
+          return res.send(gz);
+        }
+      } catch {
+        // Fallback to standard JSON response
+      }
+      return origJson(body);
+    }) as typeof res.json;
+    return next();
+  });
+
+  // Lightweight native gzip compression for JSON API payloads (> 2 KB)
+  app.use((req, res, next) => {
+    const acceptEnc = String(req.headers['accept-encoding'] || '');
+    if (
+      !acceptEnc.includes('gzip') ||
+      req.path.startsWith('/api/media/') ||
+      req.path.startsWith('/api/media-stream/') ||
+      req.path.startsWith('/api/subtitles/')
+    ) {
+      return next();
+    }
+    const origJson = res.json.bind(res);
+    res.json = ((body: unknown) => {
+      try {
+        const serialized = JSON.stringify(body);
+        if (serialized && serialized.length >= 2048 && !res.headersSent) {
+          const gz = zlib.gzipSync(Buffer.from(serialized, 'utf8'));
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          res.setHeader('Content-Encoding', 'gzip');
+          res.setHeader('Vary', 'Accept-Encoding');
+          return res.send(gz);
+        }
+      } catch {
+        // Fallback to standard JSON response
+      }
+      return origJson(body);
+    }) as typeof res.json;
+    return next();
+  });
 
   const authRateLimit = createRateLimiter(60_000, 30);
   const scrapeRateLimit = createRateLimiter(60_000, 20);
@@ -480,7 +541,7 @@ export function createCinemaApp(db: CinemaDatabase) {
 
   app.get('/api/catalog/search', async (req, res) => {
     const q = typeof req.query.q === 'string' ? req.query.q : '';
-    const type =
+    const type: 'all' | 'movie' | 'series' =
       req.query.type === 'movie' || req.query.type === 'series' || req.query.type === 'all'
         ? req.query.type
         : 'all';
@@ -489,7 +550,7 @@ export function createCinemaApp(db: CinemaDatabase) {
     const yearRange = typeof req.query.yearRange === 'string' && req.query.yearRange !== 'all' ? req.query.yearRange : undefined;
     const language =
       typeof req.query.language === 'string' && req.query.language !== 'all' ? req.query.language : undefined;
-    const sort =
+    const sort: 'relevance' | 'year_desc' | 'rating_desc' | 'title_asc' =
       req.query.sort === 'year_desc' || req.query.sort === 'rating_desc' || req.query.sort === 'title_asc'
         ? req.query.sort
         : 'relevance';
@@ -504,15 +565,7 @@ export function createCinemaApp(db: CinemaDatabase) {
             ? '2000-2009'
             : undefined);
 
-    // Trigger live multi-site scraping for search, year, or language queries outside test mode
-    if ((q.trim().length >= 2 || language || resolvedRange) && process.env.NODE_ENV !== 'test' && !process.env.VITEST) {
-      await Promise.race([
-        syncScrapedCatalog(db, q.trim() || undefined, 4, 1, language, resolvedRange, 'search'),
-        new Promise((resolve) => setTimeout(resolve, 4000)),
-      ]).catch(() => {});
-    }
-
-    const results = db.searchCatalog({
+    const queryParams = {
       q,
       type,
       genre,
@@ -520,8 +573,35 @@ export function createCinemaApp(db: CinemaDatabase) {
       yearRange: yearRange || undefined,
       language,
       sort,
-    });
-    res.json(results);
+    };
+
+    const initialResults = db.searchCatalog(queryParams);
+    const totalLocal = initialResults.movies.length + initialResults.series.length;
+
+    // Trigger live multi-site scraping for sparse queries without slowing down fast local searches
+    if ((q.trim().length >= 2 || language || resolvedRange) && process.env.NODE_ENV !== 'test' && !process.env.VITEST) {
+      if (totalLocal < 3) {
+        await Promise.race([
+          syncScrapedCatalog(db, q.trim() || undefined, 4, 1, language, resolvedRange, 'search'),
+          new Promise((resolve) => setTimeout(resolve, 2800)),
+        ]).catch(() => {});
+        return res.json(db.searchCatalog(queryParams));
+      } else if (!activeScrapePromise) {
+        activeScrapePromise = syncScrapedCatalog(
+          db,
+          q.trim() || undefined,
+          4,
+          1,
+          language,
+          resolvedRange,
+          'search',
+        ).finally(() => {
+          activeScrapePromise = null;
+        });
+      }
+    }
+
+    res.json(initialResults);
   });
 
   app.get('/api/catalog/movies/:id', (req: AuthenticatedRequest, res) => {
@@ -630,7 +710,17 @@ export function createCinemaApp(db: CinemaDatabase) {
       const existingAssets = sources.flatMap((s) => s.assets);
       const hasMkvAlready = existingAssets.some((a) => a.format === 'mkv');
       const existingSubs = db.getSubtitlesForContent(contentType, contentId);
-      if (forceRefresh || !hasMkvAlready || existingSubs.length === 0 || existingAssets.length <= 1) {
+      const alreadyHasRequestedDownloadAudio =
+        action === 'download' &&
+        existingAssets.some(
+          (a) =>
+            a.format !== 'mkv' &&
+            a.audioTracks.some((lang) => languageCodesMatch(lang, targetAudioLang)),
+        );
+      if (
+        !alreadyHasRequestedDownloadAudio &&
+        (forceRefresh || !hasMkvAlready || existingSubs.length === 0 || existingAssets.length <= 1)
+      ) {
         const archiveAsset = existingAssets.find((a) => extractArchiveIdentifierFromUrl(a.storageKeyOrUrl));
         const archiveId = archiveAsset ? extractArchiveIdentifierFromUrl(archiveAsset.storageKeyOrUrl) : null;
         if (archiveId) {
@@ -682,14 +772,18 @@ export function createCinemaApp(db: CinemaDatabase) {
     }
 
     const eligibleAssets = listAuthorizedAssets(sources, adaptersById, action);
-    const preferredAssetMatch =
-      preferredAudioLanguage
-        ? eligibleAssets.find(
-            (item) =>
-              (action !== 'stream' || item.asset.format !== 'mkv') &&
+    const preferredAssetMatch = preferredAudioLanguage
+      ? eligibleAssets.find(
+          (item) =>
+            item.asset.format !== 'mkv' &&
+            item.asset.audioTracks.some((lang) => languageCodesMatch(lang, targetAudioLang)),
+        ) ||
+        (action === 'download'
+          ? eligibleAssets.find((item) =>
               item.asset.audioTracks.some((lang) => languageCodesMatch(lang, targetAudioLang)),
-          )
-        : undefined;
+            )
+          : undefined)
+      : undefined;
 
     const { source } = selection.selected;
     const asset = preferredAssetMatch ? preferredAssetMatch.asset : selection.selected.asset;
@@ -745,8 +839,8 @@ export function createCinemaApp(db: CinemaDatabase) {
           : `/api/subtitles/proxy?url=${encodeURIComponent(sub.urlOrKey)}`,
       }));
 
-    // Real ffprobe/ffmpeg inspection for dual-audio MKV/MP4 stream accuracy (with 3500ms timeout guard)
-    if (!isTestEnv && hasFfmpegBinaries()) {
+    // Real ffprobe/ffmpeg inspection for dual-audio MKV/MP4 stream accuracy during streaming (skip on download to prevent delay)
+    if (!isTestEnv && action === 'stream' && hasFfmpegBinaries()) {
       const mkvAsset = eligibleAssets.find(
         (x) => x.asset.format === 'mkv' && isAllowedRemoteMediaHost(x.asset.storageKeyOrUrl),
       )?.asset;
