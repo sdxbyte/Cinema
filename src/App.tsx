@@ -483,6 +483,7 @@ export default function App() {
           webBundleDownloadUrl: check.webBundleDownloadUrl,
           expectedSha256: check.webBundleSha256 || null,
           targetVersion: check.latestVersion,
+          expectedSizeBytes: check.webBundleSizeBytes || 0,
         });
         setAutoUpdateProgress({
           status: 'downloading',
@@ -506,6 +507,7 @@ export default function App() {
           apkDownloadUrl: check.apkDownloadUrl,
           expectedSha256: check.expectedSha256 || null,
           targetVersion: check.latestVersion,
+          expectedSizeBytes: check.apkSizeBytes || 0,
         });
         setAutoUpdateProgress({
           status: 'downloading',
@@ -620,7 +622,15 @@ export default function App() {
       }
     };
     const syncTimer = window.setInterval(trigger15mAutoRefresh, 60 * 1000);
+    const onInstallResult = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ ok?: boolean; message?: string }>).detail;
+      if (detail && detail.ok === false && detail.message) {
+        setAutoUpdatePrompt((prev) => (prev ? { ...prev, error: detail.message } : prev));
+        setBannerNotice(detail.message);
+      }
+    };
     window.addEventListener('cinema:catalog-updated', onCatalogUpdated);
+    window.addEventListener('cinema:install-result', onInstallResult);
     window.addEventListener('online', onOnline);
     window.addEventListener('cinema:app-resume', onVisibilityOrResume);
     if (typeof document !== 'undefined') {
@@ -630,6 +640,7 @@ export default function App() {
       window.clearTimeout(startupUpdateTimer);
       window.clearInterval(syncTimer);
       window.removeEventListener('cinema:catalog-updated', onCatalogUpdated);
+      window.removeEventListener('cinema:install-result', onInstallResult);
       window.removeEventListener('online', onOnline);
       window.removeEventListener('cinema:app-resume', onVisibilityOrResume);
       if (typeof document !== 'undefined') {
@@ -3043,6 +3054,12 @@ export default function App() {
             {autoUpdatePrompt.needsPermission && (
               <p className="text-xs text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-lg px-3 py-2">
                 Allow &quot;Install unknown apps&quot; for CINEMA in Android Settings, then navigate back—the installer will open automatically.
+              </p>
+            )}
+
+            {autoUpdateProgress?.signatureMismatch && !autoUpdatePrompt.error && (
+              <p className="text-xs text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-lg px-3 py-2">
+                Note: This APK uses a different signing key than your older install. If Android blocks the in-place update, uninstall the older build once and install this APK.
               </p>
             )}
 

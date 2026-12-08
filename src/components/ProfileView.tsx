@@ -26,7 +26,7 @@ import type {
   UserPreferences,
 } from '../../packages/shared/src/types.ts';
 import { getLanguageLabel } from '../../services/metadata/src/language-utils.ts';
-import { cinemaApi } from '../lib/api.ts';
+import { cinemaApi, compareSemverVersions } from '../lib/api.ts';
 import type { HouseholdProfile } from '../lib/profiles.ts';
 import { exportCinemaLibraryBackup, restoreCinemaLibraryBackup } from '../lib/recommendations.ts';
 import { getPublicShareOrigin } from '../lib/routing.ts';
@@ -88,6 +88,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
 }) => {
   const nativeBridge = getNativeMedia3Bridge();
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const autoInstallOnReadyRef = useRef(false);
 
   const [appVersion, setAppVersion] = useState<{
     versionName: string;
@@ -145,18 +146,15 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   }, [nativeBridge, scraping]);
 
   useEffect(() => {
-    if (!nativeBridge) return;
-    if (!updateProgress || (updateProgress.status !== 'downloading' && updateProgress.status !== 'verifying')) {
-      return;
-    }
-    const timer = window.setInterval(() => {
-      nativeBridge
-        .getGitHubUpdateProgress()
-        .then((prog) => setUpdateProgress(prog))
-        .catch(() => {});
-    }, 350);
-    return () => window.clearInterval(timer);
-  }, [nativeBridge, updateProgress]);
+    const onInstallResult = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ ok?: boolean; message?: string }>).detail;
+      if (detail && detail.ok === false && detail.message) {
+        setUpdateError(detail.message);
+      }
+    };
+    window.addEventListener('cinema:install-result', onInstallResult);
+    return () => window.removeEventListener('cinema:install-result', onInstallResult);
+  }, []);
 
   const handleCheckUpdates = async () => {
     setCheckingUpdate(true);
@@ -176,15 +174,55 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     }
   };
 
-  const handleDownloadApk = async () => {
+  const handleInstallApk = async () => {
     if (!nativeBridge) return;
     setUpdateError(null);
     try {
-      if (updateCheck?.updateKind === 'ota_web' && updateCheck.webBundleDownloadUrl) {
+      const res = await nativeBridge.installGitHubUpdate();
+      if (!res.started && res.reason === 'permission_required') {
+        setBackupNotice('Allow "Install unknown apps" for CINEMA in Android Settings, then return to install automatically.');
+      } else if (!res.started && res.reason === 'no_apk_downloaded') {
+        setUpdateError('No downloaded APK found. Tap Download & Install APK to fetch from GitHub.');
+      }
+    } catch (err) {
+      setUpdateError(err instanceof Error ? err.message : 'APK installation could not be launched.');
+    }
+  };
+
+  useEffect(() => {
+    if (!nativeBridge) return;
+    if (!updateProgress || (updateProgress.status !== 'downloading' && updateProgress.status !== 'verifying')) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      nativeBridge
+        .getGitHubUpdateProgress()
+        .then((prog) => {
+          setUpdateProgress(prog);
+          if (prog.status === 'ready' && autoInstallOnReadyRef.current) {
+            autoInstallOnReadyRef.current = false;
+            void handleInstallApk();
+          } else if (prog.status === 'failed') {
+            autoInstallOnReadyRef.current = false;
+          }
+        })
+        .catch(() => {});
+    }, 350);
+    return () => window.clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [nativeBridge, updateProgress]);
+
+  const handleDownloadApk = async (forceApk = false) => {
+    if (!nativeBridge) return;
+    setUpdateError(null);
+    try {
+      if (!forceApk && updateCheck?.updateKind === 'ota_web' && updateCheck.webBundleDownloadUrl) {
+        autoInstallOnReadyRef.current = false;
         await nativeBridge.downloadOtaWebBundle({
           webBundleDownloadUrl: updateCheck.webBundleDownloadUrl,
           expectedSha256: updateCheck.webBundleSha256 || null,
           targetVersion: updateCheck.latestVersion,
+          expectedSizeBytes: updateCheck.webBundleSizeBytes || 0,
         });
         setUpdateProgress({
           status: 'downloading',
@@ -196,10 +234,12 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         return;
       }
       if (!updateCheck?.apkDownloadUrl) return;
+      autoInstallOnReadyRef.current = true;
       await nativeBridge.downloadGitHubUpdate({
         apkDownloadUrl: updateCheck.apkDownloadUrl,
         expectedSha256: updateCheck.expectedSha256 || null,
         targetVersion: updateCheck.latestVersion,
+        expectedSizeBytes: updateCheck.apkSizeBytes || 0,
       });
       setUpdateProgress({
         status: 'downloading',
@@ -209,6 +249,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         updateKind: 'apk',
       });
     } catch (err) {
+      autoInstallOnReadyRef.current = false;
       setUpdateError(err instanceof Error ? err.message : 'Failed to start update download.');
     }
   };
@@ -220,19 +261,6 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
       await nativeBridge.applyOtaUpdate();
     } catch (err) {
       setUpdateError(err instanceof Error ? err.message : 'Unable to reload into live update.');
-    }
-  };
-
-  const handleInstallApk = async () => {
-    if (!nativeBridge) return;
-    setUpdateError(null);
-    try {
-      const res = await nativeBridge.installGitHubUpdate();
-      if (!res.started && res.reason === 'permission_required') {
-        setBackupNotice('Allow "Install unknown apps" for CINEMA, then tap Install Verified Update again.');
-      }
-    } catch (err) {
-      setUpdateError(err instanceof Error ? err.message : 'APK installation could not be launched.');
     }
   };
 
@@ -578,41 +606,83 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 <p className="text-xs text-[#e50914]">{updateProgress.errorMessage}</p>
               )}
 
+              {updateProgress?.status === 'ready' && updateProgress.signatureMismatch && (
+                <p className="text-xs text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-lg px-3 py-2">
+                  This GitHub APK uses a different signing key than your older install. Tap Install; if Android says app not installed, uninstall the older build once and install this APK.
+                </p>
+              )}
+
               <div className="flex flex-wrap items-center gap-2.5 pt-1">
-                {nativeBridge ? (
-                  updateProgress?.status === 'ota_ready' ? (
-                    <button
-                      type="button"
-                      onClick={handleApplyOtaUpdate}
-                      className="inline-flex min-h-[42px] items-center gap-1.5 rounded-md bg-emerald-500 px-4 py-2 text-xs font-bold text-black hover:bg-emerald-400"
-                    >
-                      <RefreshCw className="h-4 w-4" />
-                      Reload to v{updateCheck.latestVersion}
-                    </button>
-                  ) : updateProgress?.status === 'ready' ? (
-                    <button
-                      type="button"
-                      onClick={handleInstallApk}
-                      className="inline-flex min-h-[42px] items-center gap-1.5 rounded-md bg-emerald-500 px-4 py-2 text-xs font-bold text-black hover:bg-emerald-400"
-                    >
-                      <ShieldCheck className="h-4 w-4" />
-                      Install Verified Update
-                    </button>
-                  ) : (
-                    updateCheck.updateAvailable &&
-                    (updateCheck.webBundleDownloadUrl || updateCheck.apkDownloadUrl) && (
-                      <button
-                        type="button"
-                        disabled={updateProgress?.status === 'downloading' || updateProgress?.status === 'verifying'}
-                        onClick={handleDownloadApk}
-                        className="inline-flex min-h-[42px] items-center gap-1.5 rounded-md bg-[#e50914] px-4 py-2 text-xs font-bold text-white hover:bg-[#f40612] disabled:opacity-50"
-                      >
-                        <Download className="h-4 w-4" />
-                        {updateCheck.updateKind === 'ota_web' ? 'Sync & Reload Update' : 'Download Update APK'}
-                      </button>
-                    )
-                  )
-                ) : (
+                {nativeBridge ? (() => {
+                  const isReadyForLatest =
+                    updateProgress?.status === 'ready' &&
+                    (!updateProgress.readyVersion ||
+                      compareSemverVersions(updateProgress.readyVersion, updateCheck.latestVersion) >= 0);
+                  const isOtaReadyForLatest =
+                    updateProgress?.status === 'ota_ready' &&
+                    (!updateProgress.readyVersion ||
+                      compareSemverVersions(updateProgress.readyVersion, updateCheck.latestVersion) >= 0);
+                  const isBusy =
+                    updateProgress?.status === 'downloading' || updateProgress?.status === 'verifying';
+
+                  return (
+                    <>
+                      {isOtaReadyForLatest && (
+                        <button
+                          type="button"
+                          onClick={handleApplyOtaUpdate}
+                          className="inline-flex min-h-[42px] items-center gap-1.5 rounded-md bg-emerald-500 px-4 py-2 text-xs font-bold text-black hover:bg-emerald-400"
+                        >
+                          <RefreshCw className="h-4 w-4" />
+                          Reload to v{updateCheck.latestVersion}
+                        </button>
+                      )}
+                      {isReadyForLatest && (
+                        <button
+                          type="button"
+                          onClick={handleInstallApk}
+                          className="inline-flex min-h-[42px] items-center gap-1.5 rounded-md bg-emerald-500 px-4 py-2 text-xs font-bold text-black hover:bg-emerald-400"
+                        >
+                          <ShieldCheck className="h-4 w-4" />
+                          Install Verified APK
+                        </button>
+                      )}
+                      {updateCheck.updateAvailable &&
+                        updateCheck.updateKind === 'ota_web' &&
+                        updateCheck.webBundleDownloadUrl &&
+                        !isOtaReadyForLatest && (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => handleDownloadApk(false)}
+                            className="inline-flex min-h-[42px] items-center gap-1.5 rounded-md bg-[#e50914] px-4 py-2 text-xs font-bold text-white hover:bg-[#f40612] disabled:opacity-50"
+                          >
+                            <Download className="h-4 w-4" />
+                            Sync & Reload Update
+                          </button>
+                        )}
+                      {updateCheck.updateAvailable &&
+                        updateCheck.apkDownloadUrl &&
+                        !isReadyForLatest && (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => handleDownloadApk(true)}
+                            className={`inline-flex min-h-[42px] items-center gap-1.5 rounded-md px-4 py-2 text-xs font-bold disabled:opacity-50 ${
+                              updateCheck.updateKind === 'ota_web'
+                                ? 'border border-white/15 bg-white/10 text-white hover:bg-white/20'
+                                : 'bg-[#e50914] text-white hover:bg-[#f40612]'
+                            }`}
+                          >
+                            <Download className="h-4 w-4" />
+                            {updateProgress?.status === 'failed'
+                              ? 'Retry APK Download'
+                              : 'Download & Install APK'}
+                          </button>
+                        )}
+                    </>
+                  );
+                })() : (
                   updateCheck.apkDownloadUrl && (
                     <a
                       href={updateCheck.apkDownloadUrl}

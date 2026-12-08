@@ -100,6 +100,7 @@ class MainActivity : BridgeActivity() {
             addJavascriptInterface(CinemaStateBridge(applicationContext), "CinemaStateBridge")
         }
 
+        handleInstallerCallbackIntent(intent)
         dispatchIncomingDeepLink(intent)
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
@@ -124,7 +125,22 @@ class MainActivity : BridgeActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        handleInstallerCallbackIntent(intent)
         dispatchIncomingDeepLink(intent)
+    }
+
+    private fun handleInstallerCallbackIntent(incoming: Intent?) {
+        if (incoming == null) return
+        val (handled, errMsg) = CinemaUpdater.handlePackageInstallerResult(this, incoming)
+        if (handled && !errMsg.isNullOrBlank()) {
+            val quotedErr = JSONObject.quote(errMsg)
+            bridge?.webView?.post {
+                bridge?.webView?.evaluateJavascript(
+                    "window.dispatchEvent(new CustomEvent('cinema:install-result', { detail: { ok: false, message: $quotedErr } }));",
+                    null
+                )
+            }
+        }
     }
 
     private fun dispatchIncomingDeepLink(incoming: Intent?) {
@@ -145,7 +161,7 @@ class MainActivity : BridgeActivity() {
 
     override fun onResume() {
         super.onResume()
-        CinemaUpdater.retryPendingInstallIfPermitted(this)
+        CinemaUpdater.retryPendingInstallIfPermitted(this, this)
         bridge?.webView?.post {
             bridge?.webView?.evaluateJavascript(
                 "window.dispatchEvent(new CustomEvent('cinema:app-resume'));",

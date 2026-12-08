@@ -920,6 +920,32 @@ describe('Deterministic Recommendations, SQLite Migrations & Semver Updater Help
         updateKind: 'ota_web',
       }),
     ).toBe('apply_ota_reload');
+
+    // Supersedes older staged OTA bundle when a newer version is available
+    expect(
+      evaluateAutoUpdateAction(
+        { ...otaCheck, latestVersion: '1.0.32' },
+        {
+          status: 'ota_ready',
+          bytesDownloaded: 2_100_000,
+          totalBytes: 2_100_000,
+          percent: 100,
+          readyVersion: '1.0.31',
+          updateKind: 'ota_web',
+        },
+      ),
+    ).toBe('start_ota_download');
+
+    // Allows retry when an earlier APK download failed
+    expect(
+      evaluateAutoUpdateAction(baseCheck, {
+        status: 'failed',
+        bytesDownloaded: 0,
+        totalBytes: 25_000_000,
+        percent: 0,
+        errorMessage: 'Network reset',
+      }),
+    ).toBe('start_download');
   });
 
   it('generates Vercel share links with clean directories and parses directory routes', () => {

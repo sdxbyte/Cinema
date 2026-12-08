@@ -821,6 +821,9 @@ export const cinemaApi = {
         a.browser_download_url.startsWith('https://github.com/'),
     );
     const digest = apkAsset?.digest?.startsWith('sha256:') ? apkAsset.digest.slice(7) : undefined;
+    const fallbackApkUrl = data.tag_name
+      ? `https://github.com/sdxbyte/Cinema/releases/download/${encodeURIComponent(data.tag_name.trim())}/cinema-universal.apk`
+      : 'https://github.com/sdxbyte/Cinema/releases/latest/download/cinema-universal.apk';
     return {
       currentVersionName: currentVersion,
       currentVersionCode: 1,
@@ -828,7 +831,7 @@ export const cinemaApi = {
       updateAvailable: compareSemverVersions(latestVersion, currentVersion) > 0,
       releaseNotes: (data.body || '').slice(0, 1600),
       releaseUrl: data.html_url || 'https://github.com/sdxbyte/Cinema/releases/latest',
-      apkDownloadUrl: apkAsset?.browser_download_url,
+      apkDownloadUrl: apkAsset?.browser_download_url || fallbackApkUrl,
       apkSizeBytes: apkAsset?.size || 0,
       expectedSha256: digest,
       publishedAt: data.published_at,

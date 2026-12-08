@@ -89,6 +89,7 @@ export interface GitHubUpdateProgress {
   errorMessage?: string;
   readyVersion?: string;
   updateKind?: 'ota_web' | 'apk';
+  signatureMismatch?: boolean;
 }
 
 export interface CinemaMedia3Plugin {
@@ -156,11 +157,13 @@ export interface CinemaMedia3Plugin {
     apkDownloadUrl: string;
     expectedSha256?: string | null;
     targetVersion?: string;
+    expectedSizeBytes?: number;
   }): Promise<{ started: boolean }>;
   downloadOtaWebBundle(options: {
     webBundleDownloadUrl: string;
     expectedSha256?: string | null;
     targetVersion: string;
+    expectedSizeBytes?: number;
   }): Promise<{ started: boolean }>;
   getGitHubUpdateProgress(): Promise<GitHubUpdateProgress>;
   applyOtaUpdate(): Promise<{ applied: boolean }>;

@@ -388,8 +388,9 @@ class CinemaMedia3Plugin : Plugin() {
         }
         val expectedSha256 = call.getString("expectedSha256")
         val targetVersion = call.getString("targetVersion")
+        val expectedSizeBytes = (call.getDouble("expectedSizeBytes") ?: 0.0).toLong()
         try {
-            CinemaUpdater.startDownload(context, apkUrl, expectedSha256, targetVersion)
+            CinemaUpdater.startDownload(context, apkUrl, expectedSha256, targetVersion, expectedSizeBytes)
             call.resolve(JSObject().put("started", true))
         } catch (e: Exception) {
             call.reject(e.message ?: "Unable to start update download")
@@ -405,8 +406,9 @@ class CinemaMedia3Plugin : Plugin() {
             return
         }
         val expectedSha256 = call.getString("expectedSha256")
+        val expectedSizeBytes = (call.getDouble("expectedSizeBytes") ?: 0.0).toLong()
         try {
-            CinemaUpdater.startOtaDownload(context, webBundleUrl, expectedSha256, targetVersion)
+            CinemaUpdater.startOtaDownload(context, webBundleUrl, expectedSha256, targetVersion, expectedSizeBytes)
             call.resolve(JSObject().put("started", true))
         } catch (e: Exception) {
             call.reject(e.message ?: "Unable to start live web update download")
@@ -422,6 +424,7 @@ class CinemaMedia3Plugin : Plugin() {
             put("totalBytes", state.totalBytes)
             put("percent", state.percent)
             put("updateKind", state.updateKind)
+            put("signatureMismatch", state.signatureMismatch)
             state.errorMessage?.let { put("errorMessage", it) }
             state.readyVersion?.let { put("readyVersion", it) }
         })
@@ -458,7 +461,7 @@ class CinemaMedia3Plugin : Plugin() {
     @PluginMethod
     fun installGitHubUpdate(call: PluginCall) {
         try {
-            val (started, reason) = CinemaUpdater.installDownloadedApk(context)
+            val (started, reason) = CinemaUpdater.installDownloadedApk(context, activity)
             call.resolve(JSObject().apply {
                 put("started", started)
                 put("reason", reason)
