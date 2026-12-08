@@ -28,6 +28,7 @@ import {
   languageCodesMatch,
   matchesYearRange,
   normalizeLanguageCode,
+  selectBestStreamForAudioAndPixels,
 } from '../services/metadata/src/language-utils.ts';
 import type {
   MovieItem,
@@ -72,6 +73,17 @@ import {
   readPersistentState,
   writePersistentState,
 } from './lib/persistent-state.ts';
+import {
+  createHouseholdProfile,
+  deleteHouseholdProfile,
+  getActiveProfileId,
+  type HouseholdProfile,
+  isKidsSafeMovie,
+  isKidsSafeSeries,
+  loadHouseholdProfiles,
+  setActiveProfileId,
+  toggleHouseholdProfileKidsMode,
+} from './lib/profiles.ts';
 import { getDirectoryPathForState, type MainTab, parseCinemaRoute } from './lib/routing.ts';
 import { useOnlineStatus } from './lib/useOnlineStatus.ts';
 
@@ -84,6 +96,8 @@ const DEFAULT_PREFS: UserPreferences = {
   audioLanguage: 'en',
   smartDownloads: true,
   wifiOnlyDownloads: true,
+  downloadQuality: 'standard',
+  downloadAudioMode: 'both',
 };
 
 const PRESET_LANGUAGES = ['en', 'hi'];
@@ -164,6 +178,26 @@ function readSavedWifiOnlyDownloads(): boolean {
   }
 }
 
+function readSavedDownloadQuality(): 'standard' | 'high' {
+  try {
+    const raw = readPersistentState('cinema_download_quality_v1');
+    if (raw === 'high' || raw === 'standard') return raw;
+  } catch {
+    // Ignore storage error
+  }
+  return 'standard';
+}
+
+function readSavedDownloadAudioMode(): 'both' | 'en' | 'hi' {
+  try {
+    const raw = readPersistentState('cinema_download_audio_mode_v1');
+    if (raw === 'both' || raw === 'en' || raw === 'hi') return raw;
+  } catch {
+    // Ignore storage error
+  }
+  return 'both';
+}
+
 function isUnmeteredOrWifiConnection(): boolean {
   if (typeof navigator === 'undefined') return true;
   const conn = (navigator as Navigator & { connection?: { type?: string; saveData?: boolean } }).connection;
@@ -186,6 +220,8 @@ export default function App() {
     audioLanguage: typeof window !== 'undefined' ? readSavedAudioLang() : 'en',
     smartDownloads: typeof window !== 'undefined' ? readSavedSmartDownloads() : true,
     wifiOnlyDownloads: typeof window !== 'undefined' ? readSavedWifiOnlyDownloads() : true,
+    downloadQuality: typeof window !== 'undefined' ? readSavedDownloadQuality() : 'standard',
+    downloadAudioMode: typeof window !== 'undefined' ? readSavedDownloadAudioMode() : 'both',
   }));
   const [activeTab, setActiveTab] = useState<MainTab>(() => {
     if (typeof window === 'undefined') return 'home';
@@ -194,6 +230,14 @@ export default function App() {
   const [selectedLanguage, setSelectedLanguage] = useState<string>('all');
   const [selectedYearRange, setSelectedYearRange] = useState<CatalogYearRange>('all');
   const [selectedGenre, setSelectedGenre] = useState<string>('All');
+  const [homeFocusTab, setHomeFocusTab] = useState<'all' | 'movies' | 'series' | 'hindi' | 'toprated'>('all');
+  const [profiles, setProfiles] = useState<HouseholdProfile[]>(() =>
+    typeof window !== 'undefined' ? loadHouseholdProfiles() : [],
+  );
+  const [activeProfileId, setActiveProfileIdState] = useState<string>(() =>
+    typeof window !== 'undefined' ? getActiveProfileId() : 'primary',
+  );
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const [feed, setFeed] = useState<HomeFeedPayload | null>(null);
   const [loadingFeed, setLoadingFeed] = useState(true);
   const [scraping, setScraping] = useState(false);
@@ -529,19 +573,6 @@ export default function App() {
   }, [isOnline, activeTab, offlineEntries.length]);
 
   useEffect(() => {
-    if (!isOnline) return;
-    const preloadPlayer = () => {
-      void import('./components/VideoPlayerModal.tsx');
-    };
-    if (activeTab === 'downloads' || offlineEntries.length > 0) {
-      preloadPlayer();
-      return;
-    }
-    const timer = window.setTimeout(preloadPlayer, 500);
-    return () => window.clearTimeout(timer);
-  }, [isOnline, activeTab, offlineEntries.length]);
-
-  useEffect(() => {
     if (playerSession) return;
     if (!getNativeMedia3Bridge()) return;
     const check = pendingUpdateCheckRef.current;
@@ -830,20 +861,26 @@ export default function App() {
       const offline = await getOfflinePlayableByContent(contentType, contentId);
       if (offline) {
         const nativeBridge = getNativeMedia3Bridge();
+        const resolvedAudioTracks = offline.audioTracks?.length ? offline.audioTracks : [audioLanguage];
+        const pickedOfflineLang = pickPreferredAudioLanguage(resolvedAudioTracks, audioLanguage);
+        const pickedOfflineStream =
+          offline.availableStreams?.find((st) =>
+            st.audioTracks.some((t) => languageCodesMatch(t, pickedOfflineLang)),
+          ) || offline.availableStreams?.[0];
         if (nativeBridge && offline.nativeLocalUri) {
-          const resolvedAudioTracks = offline.audioTracks?.length ? offline.audioTracks : [audioLanguage];
           const res = await nativeBridge.playMedia({
             contentType,
             contentId,
             title,
             subtitleText,
-            streamUrl: offline.nativeLocalUri,
-            offlineLocalUri: offline.nativeLocalUri,
+            streamUrl: pickedOfflineStream?.streamUrl || offline.nativeLocalUri,
+            offlineLocalUri: pickedOfflineStream?.streamUrl || offline.nativeLocalUri,
             cacheKey: offline.cacheKey || offline.assetId,
-            format: offline.format,
-            qualityLabel,
-            audioLanguage: pickPreferredAudioLanguage(resolvedAudioTracks, audioLanguage),
+            format: pickedOfflineStream?.format || offline.format,
+            qualityLabel: pickedOfflineStream?.qualityLabel || qualityLabel,
+            audioLanguage: pickedOfflineLang,
             audioTracks: resolvedAudioTracks,
+            availableStreams: offline.availableStreams,
             preferredSubtitleLanguage: preferences.subtitleLanguage,
             preferredSubtitleSize: preferences.subtitleSize,
             preferredQuality: preferences.preferredQuality,
@@ -869,7 +906,6 @@ export default function App() {
           }
           return;
         }
-        const resolvedAudioTracks = offline.audioTracks?.length ? offline.audioTracks : [audioLanguage];
         setPlayerSession({
           contentType,
           contentId,
@@ -877,11 +913,12 @@ export default function App() {
           subtitleText,
           overview,
           backdropUrl,
-          streamUrl: offline.objectUrl,
-          format: offline.format,
-          qualityLabel,
-          audioLanguage: pickPreferredAudioLanguage(resolvedAudioTracks, audioLanguage),
+          streamUrl: pickedOfflineStream?.streamUrl || offline.objectUrl,
+          format: pickedOfflineStream?.format || offline.format,
+          qualityLabel: pickedOfflineStream?.qualityLabel || qualityLabel,
+          audioLanguage: pickedOfflineLang,
           audioTracks: resolvedAudioTracks,
+          availableStreams: offline.availableStreams,
           startPositionSeconds,
           subtitles: offline.subtitles,
           isOfflinePlayback: true,
@@ -1036,17 +1073,22 @@ export default function App() {
       resolvedAudioTracks.find((t) => languageCodesMatch(t, preferences.audioLanguage)) ||
       resolvedAudioTracks[0] ||
       audioLanguage;
+    const pickedAudioStream =
+      media.availableStreams?.find((st) => st.audioTracks.some((t) => languageCodesMatch(t, pickedAudioLang))) ||
+      media.availableStreams?.[0];
     if (nativeBridge && media.nativeLocalUri) {
       const res = await nativeBridge.playMedia({
         contentType,
         contentId,
         title,
-        streamUrl: media.nativeLocalUri,
-        offlineLocalUri: media.nativeLocalUri,
+        streamUrl: pickedAudioStream?.streamUrl || media.nativeLocalUri,
+        offlineLocalUri: pickedAudioStream?.streamUrl || media.nativeLocalUri,
         cacheKey: media.cacheKey || assetId,
-        format: media.format,
+        format: pickedAudioStream?.format || media.format,
+        qualityLabel: pickedAudioStream?.qualityLabel,
         audioLanguage: pickedAudioLang,
         audioTracks: resolvedAudioTracks,
+        availableStreams: media.availableStreams,
         preferredSubtitleLanguage: preferences.subtitleLanguage,
         preferredSubtitleSize: preferences.subtitleSize,
         preferredQuality: preferences.preferredQuality,
@@ -1101,10 +1143,12 @@ export default function App() {
       contentId,
       title,
       backdropUrl,
-      streamUrl: media.objectUrl,
-      format: media.format,
+      streamUrl: pickedAudioStream?.streamUrl || media.objectUrl,
+      format: pickedAudioStream?.format || media.format,
+      qualityLabel: pickedAudioStream?.qualityLabel,
       audioLanguage: pickedAudioLang,
       audioTracks: resolvedAudioTracks,
+      availableStreams: media.availableStreams,
       startPositionSeconds,
       subtitles: media.subtitles,
       isOfflinePlayback: true,
@@ -1144,41 +1188,108 @@ export default function App() {
     }
 
     try {
+      const dlQualityMode = preferences.downloadQuality || 'standard';
+      const dlAudioMode = preferences.downloadAudioMode || 'both';
+      const maxDownloadHeight = dlQualityMode === 'high' ? 2160 : 720;
+      const requestedQualityPref = dlQualityMode === 'high' ? '1080p' : '720p';
+      const primaryAudioPref =
+        dlAudioMode === 'en' ? 'en' : dlAudioMode === 'hi' ? 'hi' : preferences.audioLanguage || 'en';
+
       const auth = await cinemaApi.authorizePlayback({
         contentType,
         contentId,
-        preferredQuality: preferences.preferredQuality,
-        preferredAudioLanguage: preferences.audioLanguage,
+        preferredQuality: requestedQualityPref,
+        preferredAudioLanguage: primaryAudioPref,
         action: 'download',
       });
 
       const resolvedAudioTracks =
         auth.audioTracks && auth.audioTracks.length > 0 ? auth.audioTracks : [contentAudioFallback];
+      const streamPool = (auth.availableStreams || []).filter(
+        (st) => st.streamUrl && !st.streamUrl.includes('/api/media/remux'),
+      );
+      const pickedPrimary =
+        selectBestStreamForAudioAndPixels(streamPool, primaryAudioPref, maxDownloadHeight) ||
+        {
+          assetId: auth.assetId,
+          streamUrl: auth.streamUrl,
+          format: auth.format,
+          qualityLabel: auth.qualityLabel,
+          fileSizeBytes: auth.fileSizeBytes,
+          audioTracks: resolvedAudioTracks,
+        };
+
       const nativeBridge = getNativeMedia3Bridge();
-      if (nativeBridge) {
-        const primaryMatchesPreferred = resolvedAudioTracks.some((lang) =>
-          languageCodesMatch(lang, preferences.audioLanguage),
-        );
-        // Prefer fast MP4 when it already covers preferred audio; only swap to direct MKV for true multi-audio or missing dub
-        const directMkv = auth.availableStreams?.find(
+      const primaryMatchesPreferred = pickedPrimary.audioTracks.some((lang) =>
+        languageCodesMatch(lang, primaryAudioPref),
+      );
+      const directMkv =
+        nativeBridge &&
+        streamPool.find(
           (st) =>
             st.format === 'mkv' &&
-            st.streamUrl &&
-            !st.streamUrl.includes('/api/media/remux') &&
             (st.audioTracks.length > 1 ||
               (!primaryMatchesPreferred &&
-                st.audioTracks.some((lang) => languageCodesMatch(lang, preferences.audioLanguage)))),
+                st.audioTracks.some((lang) => languageCodesMatch(lang, primaryAudioPref)))),
         );
-        const dlAssetId = directMkv ? directMkv.assetId : auth.assetId;
-        const dlUrl = directMkv ? directMkv.streamUrl : auth.streamUrl;
-        const dlFormat = directMkv ? directMkv.format : auth.format;
-        const dlQuality = directMkv ? directMkv.qualityLabel : auth.qualityLabel;
-        const dlTotalBytes = directMkv ? directMkv.fileSizeBytes : auth.fileSizeBytes;
-        const dlAudioTracks =
-          directMkv && directMkv.audioTracks.length > 0 ? directMkv.audioTracks : resolvedAudioTracks;
 
+      const dlAssetId = directMkv ? directMkv.assetId : pickedPrimary.assetId || auth.assetId;
+      const dlUrl = directMkv ? directMkv.streamUrl : pickedPrimary.streamUrl || auth.streamUrl;
+      const dlFormat = directMkv ? directMkv.format : pickedPrimary.format || auth.format;
+      const dlQuality = directMkv ? directMkv.qualityLabel : pickedPrimary.qualityLabel || auth.qualityLabel;
+      const dlTotalBytes = directMkv ? directMkv.fileSizeBytes : pickedPrimary.fileSizeBytes || auth.fileSizeBytes;
+      const dlAudioTracks =
+        directMkv && directMkv.audioTracks.length > 0
+          ? directMkv.audioTracks
+          : pickedPrimary.audioTracks.length > 0
+            ? pickedPrimary.audioTracks
+            : resolvedAudioTracks;
+
+      // When user wants both Hindi + English available offline, also package the companion language stream if distinct
+      const companionAudioStreams: Array<{
+        languageCode: string;
+        label: string;
+        streamUrl: string;
+        format: typeof dlFormat;
+        qualityLabel: string;
+        totalBytes: number;
+      }> = [];
+      if (dlAudioMode === 'both') {
+        for (const targetLang of ['en', 'hi'] as const) {
+          if (dlAudioTracks.some((lang) => languageCodesMatch(lang, targetLang))) continue;
+          const langMatches = streamPool.filter((st) =>
+            st.audioTracks.some((lang) => languageCodesMatch(lang, targetLang)),
+          );
+          const candidate =
+            langMatches.length > 0
+              ? selectBestStreamForAudioAndPixels(langMatches, targetLang, maxDownloadHeight)
+              : undefined;
+          if (
+            candidate &&
+            candidate.streamUrl &&
+            candidate.streamUrl !== dlUrl &&
+            !companionAudioStreams.some((ex) => ex.streamUrl === candidate.streamUrl)
+          ) {
+            companionAudioStreams.push({
+              languageCode: targetLang,
+              label: getLanguageLabel(targetLang),
+              streamUrl: candidate.streamUrl,
+              format: candidate.format,
+              qualityLabel: candidate.qualityLabel,
+              totalBytes: candidate.fileSizeBytes,
+            });
+          }
+        }
+      }
+
+      const combinedAudioTracks = Array.from(
+        new Set([...dlAudioTracks, ...companionAudioStreams.map((ex) => ex.languageCode)]),
+      );
+
+      if (nativeBridge) {
         const storageInfo = await nativeBridge.getStorageInfo().catch(() => null);
-        if (storageInfo && dlTotalBytes > 0 && dlTotalBytes > storageInfo.availableBytes) {
+        const estimatedTotal = dlTotalBytes + companionAudioStreams.reduce((s, ex) => s + (ex.totalBytes || 0), 0);
+        if (storageInfo && estimatedTotal > 0 && estimatedTotal > storageInfo.availableBytes) {
           setBannerNotice('Not enough free in-app storage space on this device.');
           return;
         }
@@ -1202,12 +1313,21 @@ export default function App() {
           format: dlFormat,
           quality: dlQuality,
           totalBytes: dlTotalBytes,
-          checksumSha256: auth.checksumSha256,
-          audioTracks: dlAudioTracks,
+          checksumSha256: dlAssetId === auth.assetId ? auth.checksumSha256 : null,
+          audioTracks: combinedAudioTracks,
           seriesId,
           seriesTitle,
           seasonNumber,
           episodeNumber,
+          wifiOnly: preferences.wifiOnlyDownloads !== false,
+          extraAudioStreams: companionAudioStreams.map((ex) => ({
+            languageCode: ex.languageCode,
+            label: ex.label,
+            downloadUrl: ex.streamUrl,
+            format: ex.format,
+            qualityLabel: ex.qualityLabel,
+            totalBytes: ex.totalBytes,
+          })),
           subtitles: absoluteSubtitles,
         });
         await saveNativeDownloadMetadata({
@@ -1219,7 +1339,7 @@ export default function App() {
           quality: dlQuality,
           format: dlFormat,
           totalBytes: dlTotalBytes,
-          audioTracks: dlAudioTracks,
+          audioTracks: combinedAudioTracks,
           seriesId,
           seriesTitle,
           seasonNumber,
@@ -1227,24 +1347,29 @@ export default function App() {
           subtitles: absoluteSubtitles,
         });
         await refreshOfflineList();
-        setBannerNotice(`Downloading "${title}" inside CINEMA app storage...`);
+        const langSummary =
+          companionAudioStreams.length > 0 || (combinedAudioTracks.includes('en') && combinedAudioTracks.includes('hi'))
+            ? ' (English + Hindi)'
+            : '';
+        setBannerNotice(`Downloading "${title}"${langSummary} inside CINEMA app storage...`);
         return;
       }
 
       setBannerNotice(`Saving "${title}" into in-app offline storage...`);
       await startOfflineDownload({
-        assetId: auth.assetId,
+        assetId: dlAssetId,
         contentType,
         contentId,
         title,
         posterUrl,
-        quality: auth.qualityLabel,
-        format: auth.format,
-        streamUrl: auth.streamUrl,
-        totalBytes: auth.fileSizeBytes,
-        checksumSha256: auth.checksumSha256,
+        quality: dlQuality,
+        format: dlFormat,
+        streamUrl: dlUrl,
+        totalBytes: dlTotalBytes,
+        checksumSha256: dlAssetId === auth.assetId ? auth.checksumSha256 : null,
         subtitles: auth.subtitles,
-        audioTracks: resolvedAudioTracks,
+        audioTracks: combinedAudioTracks,
+        extraAudioStreams: companionAudioStreams,
         seriesId,
         seriesTitle,
         seasonNumber,
@@ -1318,8 +1443,89 @@ export default function App() {
     [loadFeed],
   );
 
-  const movies = feed?.movies || [];
-  const series = feed?.series || [];
+  const handleRemoveContinueWatching = useCallback(
+    async (contentType: 'movie' | 'episode', contentId: string) => {
+      setFeed((prev) =>
+        prev
+          ? {
+              ...prev,
+              continueWatching: prev.continueWatching.filter(
+                (p) => !(p.contentType === contentType && p.contentId === contentId),
+              ),
+              recentlyWatched: prev.recentlyWatched.filter(
+                (p) => !(p.contentType === contentType && p.contentId === contentId),
+              ),
+            }
+          : prev,
+      );
+      try {
+        await cinemaApi.removeProgress(contentType, contentId);
+        await loadFeed();
+      } catch {
+        // Optimistic UI already updated; ignore transient backend failure
+      }
+    },
+    [loadFeed],
+  );
+
+  const activeProfile = useMemo<HouseholdProfile>(
+    () =>
+      profiles.find((p) => p.id === activeProfileId) ||
+      profiles[0] || {
+        id: 'primary',
+        name: 'Primary',
+        isKids: false,
+        color: '#e50914',
+        createdAt: '',
+      },
+    [profiles, activeProfileId],
+  );
+
+  const handleSelectProfile = useCallback(
+    (profileId: string) => {
+      const nextId = setActiveProfileId(profileId);
+      setActiveProfileIdState(nextId);
+      setProfileMenuOpen(false);
+      loadFeed();
+    },
+    [loadFeed],
+  );
+
+  const handleCreateProfile = useCallback(
+    (name: string, isKids: boolean) => {
+      const res = createHouseholdProfile(name, isKids);
+      setProfiles(res.profiles);
+      setActiveProfileId(res.created.id);
+      setActiveProfileIdState(res.created.id);
+      loadFeed();
+    },
+    [loadFeed],
+  );
+
+  const handleToggleProfileKids = useCallback((profileId: string) => {
+    setProfiles(toggleHouseholdProfileKidsMode(profileId));
+  }, []);
+
+  const handleDeleteProfile = useCallback(
+    (profileId: string) => {
+      const res = deleteHouseholdProfile(profileId);
+      setProfiles(res.profiles);
+      setActiveProfileIdState(res.activeId);
+      loadFeed();
+    },
+    [loadFeed],
+  );
+
+  const rawMovies = useMemo(() => feed?.movies || [], [feed?.movies]);
+  const rawSeries = useMemo(() => feed?.series || [], [feed?.series]);
+  const movies = useMemo(
+    () => (activeProfile.isKids ? rawMovies.filter(isKidsSafeMovie) : rawMovies),
+    [rawMovies, activeProfile.isKids],
+  );
+  const series = useMemo(
+    () => (activeProfile.isKids ? rawSeries.filter(isKidsSafeSeries) : rawSeries),
+    [rawSeries, activeProfile.isKids],
+  );
 
   const availableLanguages = useMemo(() => {
     const counts = new Map<string, number>();
@@ -1513,10 +1719,42 @@ export default function App() {
 
   const continueWatching = feed?.continueWatching || [];
   const recommendations = feed?.recommendations || [];
-  const hasActiveFilter = selectedLanguage !== 'all' || selectedYearRange !== 'all';
+  const hasActiveFilter = selectedLanguage !== 'all' || selectedYearRange !== 'all' || homeFocusTab !== 'all';
   const activeEraLabel = ERA_FILTER_OPTIONS.find((o) => o.value === selectedYearRange)?.label || 'All Years';
   const activeLanguageLabel =
     selectedLanguage === 'all' ? 'Languages' : getLanguageLabel(selectedLanguage);
+
+  const isHindiAccessibleMovie = useCallback(
+    (m: MovieItem) =>
+      normalizeLanguageCode(m.language, 'en') === 'hi' ||
+      Boolean(m.subtitleLanguages?.some((l) => normalizeLanguageCode(l, 'en') === 'hi')) ||
+      /\bhindi\b/i.test(m.title),
+    [],
+  );
+
+  const isHindiAccessibleSeries = useCallback(
+    (s: SeriesItem) =>
+      normalizeLanguageCode(s.language, 'en') === 'hi' || /\bhindi\b/i.test(s.title),
+    [],
+  );
+
+  const homeFocusedMovies = useMemo(() => {
+    if (homeFocusTab === 'series') return [];
+    if (homeFocusTab === 'hindi') return filteredMovies.filter(isHindiAccessibleMovie);
+    if (homeFocusTab === 'toprated') {
+      return [...filteredMovies].sort((a, b) => (b.rating || 0) - (a.rating || 0) || (b.releaseYear || 0) - (a.releaseYear || 0));
+    }
+    return filteredMovies;
+  }, [filteredMovies, homeFocusTab, isHindiAccessibleMovie]);
+
+  const homeFocusedSeries = useMemo(() => {
+    if (homeFocusTab === 'movies') return [];
+    if (homeFocusTab === 'hindi') return filteredSeries.filter(isHindiAccessibleSeries);
+    if (homeFocusTab === 'toprated') {
+      return [...filteredSeries].sort((a, b) => (b.rating || 0) - (a.rating || 0) || (b.firstAirYear || 0) - (a.firstAirYear || 0));
+    }
+    return filteredSeries;
+  }, [filteredSeries, homeFocusTab, isHindiAccessibleSeries]);
 
   const relatedMedia = useMemo(() => {
     if (!selectedMovie && !selectedSeries) {
@@ -1642,6 +1880,8 @@ export default function App() {
       writePersistentState('cinema_audio_lang_v1', next.audioLanguage);
       writePersistentState('cinema_smart_downloads_v1', String(next.smartDownloads ?? true));
       writePersistentState('cinema_wifi_only_downloads_v1', String(next.wifiOnlyDownloads ?? true));
+      writePersistentState('cinema_download_quality_v1', next.downloadQuality || 'standard');
+      writePersistentState('cinema_download_audio_mode_v1', next.downloadAudioMode || 'both');
       return next;
     });
   }, []);
@@ -1713,8 +1953,8 @@ export default function App() {
             ))}
           </nav>
 
-          {/* Zone 3: Search & App Install */}
-          <div className="flex items-center gap-2.5 shrink-0">
+          {/* Zone 3: Search, Profile Switcher & App Install */}
+          <div className="relative flex items-center gap-2 shrink-0">
             <button
               type="button"
               aria-label="Search"
@@ -1728,6 +1968,72 @@ export default function App() {
               <Search className="h-4 w-4 shrink-0" aria-hidden="true" />
               <span className="hidden sm:inline">Search</span>
             </button>
+
+            <button
+              type="button"
+              aria-label={`Switch profile (${activeProfile.name})`}
+              onClick={() => setProfileMenuOpen((open) => !open)}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-md px-2 py-1.5 text-xs font-medium text-zinc-200 hover:text-white hover:bg-white/10 transition-colors"
+            >
+              <span
+                className="flex h-6 w-6 items-center justify-center rounded text-[11px] font-bold text-white"
+                style={{ backgroundColor: activeProfile.color }}
+              >
+                {activeProfile.name.slice(0, 1).toUpperCase()}
+              </span>
+              <span className="hidden lg:inline max-w-[80px] truncate">{activeProfile.name}</span>
+              {activeProfile.isKids && (
+                <span className="rounded bg-blue-500/25 px-1.5 py-0.5 text-[10px] font-bold text-blue-300">
+                  Kids
+                </span>
+              )}
+              <ChevronDown className="h-3.5 w-3.5 opacity-75" aria-hidden="true" />
+            </button>
+
+            {profileMenuOpen && (
+              <div
+                role="menu"
+                aria-label="Switch household profile"
+                className="absolute right-0 top-12 z-40 w-52 rounded-lg border border-white/15 bg-[#181818] p-2 shadow-2xl space-y-1"
+              >
+                {profiles.map((prof) => (
+                  <button
+                    key={prof.id}
+                    type="button"
+                    onClick={() => handleSelectProfile(prof.id)}
+                    className={`flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-2 text-left text-xs transition-colors ${
+                      prof.id === activeProfile.id
+                        ? 'bg-white/15 text-white font-semibold'
+                        : 'text-zinc-300 hover:bg-white/10'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2 truncate">
+                      <span
+                        className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-[10px] font-bold text-white"
+                        style={{ backgroundColor: prof.color }}
+                      >
+                        {prof.name.slice(0, 1).toUpperCase()}
+                      </span>
+                      <span className="truncate">{prof.name}</span>
+                    </span>
+                    {prof.isKids && (
+                      <span className="text-[10px] font-semibold text-blue-300">Kids</span>
+                    )}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProfileMenuOpen(false);
+                    setActiveTab('profile');
+                  }}
+                  className="mt-1 flex w-full items-center justify-center rounded-md border-t border-white/10 pt-2 pb-1 text-[11px] font-medium text-[#b3b3b3] hover:text-white"
+                >
+                  Manage Profiles
+                </button>
+              </div>
+            )}
+
             <PWAInstallButton />
           </div>
         </div>
@@ -1762,7 +2068,7 @@ export default function App() {
               onToggleWatchlist={(m) => handleToggleWatchlist('movie', m.id)}
             />
 
-            {/* Netflix Horizontal Pill Filter Strip */}
+            {/* Home Quick-Switch Tabs + Catalog Filter Strip */}
             <section
               aria-label="Catalog filters"
               className="mx-auto max-w-[1440px] px-4 sm:px-6 lg:px-12 flex items-center gap-2 overflow-x-auto scrollbar-hide pb-1"
@@ -1781,6 +2087,26 @@ export default function App() {
               >
                 Movies
               </button>
+              {(
+                [
+                  { id: 'all', label: 'All' },
+                  { id: 'hindi', label: 'Hindi & Dubbed' },
+                  { id: 'toprated', label: 'Top Rated' },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setHomeFocusTab((prev) => (prev === tab.id && tab.id !== 'all' ? 'all' : tab.id))}
+                  className={`min-h-[40px] rounded-full border px-4 py-1.5 text-xs active:scale-95 transition-all whitespace-nowrap shrink-0 ${
+                    homeFocusTab === tab.id
+                      ? 'border-white bg-white text-black font-semibold'
+                      : 'border-white/25 bg-black/30 font-medium text-zinc-200 hover:border-white hover:text-white'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
               <button
                 type="button"
                 aria-label="Filter catalog by era"
@@ -1813,6 +2139,7 @@ export default function App() {
                   onClick={() => {
                     setSelectedLanguage('all');
                     setSelectedYearRange('all');
+                    setHomeFocusTab('all');
                   }}
                   className="inline-flex min-h-[40px] items-center gap-1 rounded-full border border-white/20 bg-white/10 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-white/20 active:scale-95 transition-all whitespace-nowrap shrink-0"
                 >
@@ -1843,6 +2170,7 @@ export default function App() {
                         remainingText={formatRemaining(metrics.remainingSeconds)}
                         isTestFixture={mov.isTestFixture}
                         onQuickPlay={() => handlePlay('movie', mov.id, false)}
+                        onRemoveFromContinueWatching={() => handleRemoveContinueWatching('movie', mov.id)}
                         onSelect={() => setSelectedMovie(mov)}
                       />
                     );
@@ -1865,6 +2193,7 @@ export default function App() {
                       remainingText={formatRemaining(metrics.remainingSeconds)}
                       isTestFixture={ser.isTestFixture}
                       onQuickPlay={() => handlePlay('episode', ep.id, false)}
+                      onRemoveFromContinueWatching={() => handleRemoveContinueWatching('episode', ep.id)}
                       onSelect={() => setSelectedSeries(ser)}
                     />
                   );
@@ -1879,7 +2208,7 @@ export default function App() {
                   <div key={i} className="aspect-[2/3] rounded-md bg-[#181818] animate-pulse" />
                 ))}
               </div>
-            ) : hasActiveFilter && filteredMovies.length === 0 && filteredSeries.length === 0 ? (
+            ) : hasActiveFilter && homeFocusedMovies.length === 0 && homeFocusedSeries.length === 0 ? (
               <div className="mx-auto max-w-[1440px] px-4 sm:px-6 lg:px-12">
                 <div className="rounded-lg border border-white/[0.08] bg-[#181818] p-8 text-center space-y-3">
                   <p className="text-sm text-zinc-200">
@@ -1898,9 +2227,19 @@ export default function App() {
               </div>
             ) : hasActiveFilter ? (
               <div className="space-y-8">
-                {filteredMovies.length > 0 && (
-                  <CarouselRow title="Movies" actionLabel="View all" onAction={() => setActiveTab('movies')}>
-                    {filteredMovies.map((m) =>
+                {homeFocusedMovies.length > 0 && (
+                  <CarouselRow
+                    title={
+                      homeFocusTab === 'hindi'
+                        ? 'Hindi & Hindi-Dubbed Movies'
+                        : homeFocusTab === 'toprated'
+                          ? 'Top Rated Movies'
+                          : 'Movies'
+                    }
+                    actionLabel="View all"
+                    onAction={() => setActiveTab('movies')}
+                  >
+                    {homeFocusedMovies.slice(0, 36).map((m) =>
                       renderMixedCard({
                         kind: 'movie',
                         item: m,
@@ -1910,9 +2249,19 @@ export default function App() {
                     )}
                   </CarouselRow>
                 )}
-                {filteredSeries.length > 0 && (
-                  <CarouselRow title="Series" actionLabel="View all" onAction={() => setActiveTab('series')}>
-                    {filteredSeries.map((s) =>
+                {homeFocusedSeries.length > 0 && (
+                  <CarouselRow
+                    title={
+                      homeFocusTab === 'hindi'
+                        ? 'Hindi Series'
+                        : homeFocusTab === 'toprated'
+                          ? 'Top Rated Series'
+                          : 'Series'
+                    }
+                    actionLabel="View all"
+                    onAction={() => setActiveTab('series')}
+                  >
+                    {homeFocusedSeries.slice(0, 36).map((s) =>
                       renderMixedCard({
                         kind: 'series',
                         item: s,
@@ -2335,8 +2684,12 @@ export default function App() {
                 entries={offlineEntries}
                 smartDownloads={preferences.smartDownloads ?? true}
                 wifiOnlyDownloads={preferences.wifiOnlyDownloads ?? true}
+                downloadQuality={preferences.downloadQuality || 'standard'}
+                downloadAudioMode={preferences.downloadAudioMode || 'both'}
                 onToggleSmartDownloads={(enabled) => handleUpdatePreferences({ smartDownloads: enabled })}
                 onToggleWifiOnly={(enabled) => handleUpdatePreferences({ wifiOnlyDownloads: enabled })}
+                onChangeDownloadQuality={(quality) => handleUpdatePreferences({ downloadQuality: quality })}
+                onChangeDownloadAudioMode={(mode) => handleUpdatePreferences({ downloadAudioMode: mode })}
                 onPause={async (assetId) => {
                   await pauseOfflineDownload(assetId);
                   await refreshOfflineList();
@@ -2365,6 +2718,12 @@ export default function App() {
                 watchedCount={(feed?.recentlyWatched || []).length}
                 catalogCounts={{ movies: movies.length, series: series.length }}
                 scraping={scraping}
+                profiles={profiles}
+                activeProfile={activeProfile}
+                onSelectProfile={handleSelectProfile}
+                onCreateProfile={handleCreateProfile}
+                onToggleProfileKids={handleToggleProfileKids}
+                onDeleteProfile={handleDeleteProfile}
                 onUpdatePreferences={handleUpdatePreferences}
                 onSyncCatalog={handleScrapeRefresh}
                 onOpenDownloads={() => setActiveTab('downloads')}
@@ -2379,6 +2738,8 @@ export default function App() {
                     audioLanguage: readSavedAudioLang(),
                     smartDownloads: readSavedSmartDownloads(),
                     wifiOnlyDownloads: readSavedWifiOnlyDownloads(),
+                    downloadQuality: readSavedDownloadQuality(),
+                    downloadAudioMode: readSavedDownloadAudioMode(),
                   }));
                   loadFeed();
                 }}

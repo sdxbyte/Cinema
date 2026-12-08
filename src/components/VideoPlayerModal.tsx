@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Hls from 'hls.js';
 import {
   ArrowLeft,
+  Cast,
   Check,
   Gauge,
   ListVideo,
@@ -2849,6 +2850,47 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                 <span className="hidden md:inline">
                   {cleanPixelCompact}
                 </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={async () => {
+                  const vid = videoRef.current as (HTMLVideoElement & {
+                    webkitShowPlaybackTargetPicker?: () => void;
+                    remote?: { prompt?: () => Promise<void> };
+                  }) | null;
+                  if (vid?.webkitShowPlaybackTargetPicker) {
+                    try {
+                      vid.webkitShowPlaybackTargetPicker();
+                      return;
+                    } catch {
+                      // Fall through to Remote Playback / copy link
+                    }
+                  }
+                  if (vid?.remote?.prompt) {
+                    try {
+                      await vid.remote.prompt();
+                      return;
+                    } catch (err) {
+                      if (err instanceof DOMException && err.name === 'NotAllowedError') return;
+                    }
+                  }
+                  if (session.isOfflinePlayback || activeStreamUrl.startsWith('blob:')) {
+                    showToast({ type: 'info', label: 'Offline copy plays locally. Stream online to Cast to TV.' });
+                    return;
+                  }
+                  try {
+                    await navigator.clipboard.writeText(activeStreamUrl);
+                    showToast({ type: 'info', label: 'Stream link copied — open in TV or VLC Cast' });
+                  } catch {
+                    showToast({ type: 'info', label: 'Cast not supported in this browser' });
+                  }
+                }}
+                aria-label="Cast or play on TV"
+                title="Cast / Play on TV"
+                className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-md text-white hover:bg-white/15 transition-colors"
+              >
+                <Cast className="h-4 w-4" />
               </button>
 
               {pipSupported && (

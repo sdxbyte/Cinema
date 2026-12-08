@@ -190,6 +190,8 @@ export interface UserPreferences {
   audioLanguage: string;
   smartDownloads?: boolean;
   wifiOnlyDownloads?: boolean;
+  downloadQuality?: 'standard' | 'high';
+  downloadAudioMode?: 'both' | 'en' | 'hi';
 }
 
 export interface DownloadRecord {

@@ -28,6 +28,17 @@ export interface OfflineDownloadEntry {
   nativeLocalUri?: string;
   cacheKey?: string;
   streamUrl?: string;
+  extraAudioStreams?: Array<{
+    languageCode: string;
+    label?: string;
+    streamUrl?: string;
+    localUri?: string;
+    opfsFileName?: string;
+    format: MediaFormat;
+    qualityLabel?: string;
+    fileSizeBytes?: number;
+    blob?: Blob;
+  }>;
   nativeSubtitles?: Array<{ languageCode: string; label: string; url: string }>;
   blob?: Blob;
   subtitles?: Array<{ languageCode: string; label: string; vttText: string }>;
@@ -202,6 +213,17 @@ export async function listOfflineDownloads(): Promise<OfflineDownloadEntry[]> {
           storageBackend: 'android_media3',
           nativeLocalUri: item.localUri,
           cacheKey: item.cacheKey || existing?.cacheKey || item.assetId,
+          extraAudioStreams:
+            item.extraAudioStreams && item.extraAudioStreams.length > 0
+              ? item.extraAudioStreams.map((ex) => ({
+                  languageCode: ex.languageCode,
+                  label: ex.label,
+                  localUri: ex.localUri,
+                  format: (ex.format as MediaFormat) || 'mp4',
+                  qualityLabel: ex.qualityLabel,
+                  fileSizeBytes: ex.fileSizeBytes,
+                }))
+              : existing?.extraAudioStreams,
           nativeSubtitles:
             item.subtitles && item.subtitles.length > 0 ? item.subtitles : existing?.nativeSubtitles || [],
           expiresAt: null,
@@ -234,6 +256,15 @@ async function resolveEntryMediaBlob(entry: OfflineDownloadEntry): Promise<Blob 
   return null;
 }
 
+export interface OfflinePlayableStreamVariant {
+  assetId: string;
+  qualityLabel: string;
+  streamUrl: string;
+  format: MediaFormat;
+  fileSizeBytes: number;
+  audioTracks: string[];
+}
+
 export async function getOfflinePlayableMedia(assetId: string): Promise<{
   objectUrl: string;
   format: MediaFormat;
@@ -241,18 +272,44 @@ export async function getOfflinePlayableMedia(assetId: string): Promise<{
   nativeLocalUri?: string;
   cacheKey?: string;
   audioTracks?: string[];
+  availableStreams?: OfflinePlayableStreamVariant[];
 } | null> {
   const all = await listOfflineDownloads();
   const entry = all.find((d) => d.assetId === assetId);
   if (!entry || entry.status !== 'completed') return null;
 
+  const primaryAudio = entry.audioTracks && entry.audioTracks.length > 0 ? entry.audioTracks : ['en'];
+
   if (entry.storageBackend === 'android_media3' && entry.nativeLocalUri) {
+    const nativeStreams: OfflinePlayableStreamVariant[] = [
+      {
+        assetId: entry.assetId,
+        qualityLabel: entry.quality || '720p',
+        streamUrl: entry.nativeLocalUri,
+        format: entry.format,
+        fileSizeBytes: entry.totalBytes,
+        audioTracks: primaryAudio,
+      },
+      ...(entry.extraAudioStreams || [])
+        .filter((ex) => Boolean(ex.localUri))
+        .map((ex, idx) => ({
+          assetId: `${entry.assetId}__dub_${ex.languageCode}_${idx}`,
+          qualityLabel: ex.qualityLabel || entry.quality || '720p',
+          streamUrl: ex.localUri!,
+          format: ex.format || entry.format,
+          fileSizeBytes: ex.fileSizeBytes || 0,
+          audioTracks: [ex.languageCode],
+        })),
+    ];
     return {
       objectUrl: entry.nativeLocalUri,
       nativeLocalUri: entry.nativeLocalUri,
       cacheKey: entry.cacheKey || entry.assetId,
       format: entry.format,
-      audioTracks: entry.audioTracks,
+      audioTracks: Array.from(
+        new Set([...primaryAudio, ...(entry.extraAudioStreams || []).map((ex) => ex.languageCode)]),
+      ),
+      availableStreams: nativeStreams,
       subtitles: entry.nativeSubtitles || [],
     };
   }
@@ -261,12 +318,51 @@ export async function getOfflinePlayableMedia(assetId: string): Promise<{
   if (!mediaBlob) return null;
 
   const objectUrl = URL.createObjectURL(mediaBlob);
+  const browserStreams: OfflinePlayableStreamVariant[] = [
+    {
+      assetId: entry.assetId,
+      qualityLabel: entry.quality || '720p',
+      streamUrl: objectUrl,
+      format: entry.format,
+      fileSizeBytes: mediaBlob.size,
+      audioTracks: primaryAudio,
+    },
+  ];
+  for (let i = 0; i < (entry.extraAudioStreams || []).length; i += 1) {
+    const ex = entry.extraAudioStreams![i];
+    let exBlob: Blob | null = null;
+    if (ex.opfsFileName) {
+      exBlob = await readOpfsFile(ex.opfsFileName);
+    }
+    if ((!exBlob || exBlob.size === 0) && ex.blob && ex.blob.size > 0) {
+      exBlob = ex.blob;
+    }
+    if (exBlob && exBlob.size > 0) {
+      browserStreams.push({
+        assetId: `${entry.assetId}__dub_${ex.languageCode}_${i}`,
+        qualityLabel: ex.qualityLabel || entry.quality || '720p',
+        streamUrl: URL.createObjectURL(exBlob),
+        format: ex.format || entry.format,
+        fileSizeBytes: exBlob.size,
+        audioTracks: [ex.languageCode],
+      });
+    }
+  }
+  const mergedAudioTracks = Array.from(
+    new Set([...primaryAudio, ...browserStreams.flatMap((st) => st.audioTracks)]),
+  );
   const subtitles = (entry.subtitles || []).map((s) => ({
     languageCode: s.languageCode,
     label: s.label,
     url: URL.createObjectURL(new Blob([s.vttText], { type: 'text/vtt' })),
   }));
-  return { objectUrl, format: entry.format, audioTracks: entry.audioTracks, subtitles };
+  return {
+    objectUrl,
+    format: entry.format,
+    audioTracks: mergedAudioTracks,
+    availableStreams: browserStreams,
+    subtitles,
+  };
 }
 
 export async function getOfflinePlayableByContent(
@@ -280,6 +376,7 @@ export async function getOfflinePlayableByContent(
   nativeLocalUri?: string;
   cacheKey?: string;
   audioTracks?: string[];
+  availableStreams?: OfflinePlayableStreamVariant[];
 } | null> {
   const all = await listOfflineDownloads();
   const match = all.find(
@@ -479,6 +576,14 @@ export async function startOfflineDownload(params: {
   checksumSha256: string | null;
   subtitles: Array<{ languageCode: string; label: string; url: string }>;
   audioTracks?: string[];
+  extraAudioStreams?: Array<{
+    languageCode: string;
+    label?: string;
+    streamUrl: string;
+    format: MediaFormat;
+    qualityLabel?: string;
+    totalBytes?: number;
+  }>;
   seriesId?: string;
   seriesTitle?: string;
   seasonNumber?: number;
@@ -555,6 +660,14 @@ export async function startOfflineDownload(params: {
     errorMessage: null,
     checksumSha256: params.checksumSha256,
     audioTracks: params.audioTracks,
+    extraAudioStreams: params.extraAudioStreams?.map((ex) => ({
+      languageCode: ex.languageCode,
+      label: ex.label,
+      streamUrl: ex.streamUrl,
+      format: ex.format,
+      qualityLabel: ex.qualityLabel,
+      fileSizeBytes: ex.totalBytes,
+    })),
     seriesId: params.seriesId,
     seriesTitle: params.seriesTitle,
     seasonNumber: params.seasonNumber,
@@ -867,6 +980,56 @@ export async function startOfflineDownload(params: {
       }
     }
 
+    const cachedExtraStreams: NonNullable<OfflineDownloadEntry['extraAudioStreams']> = [];
+    for (const ex of params.extraAudioStreams || []) {
+      if (!ex.streamUrl || !isSafeBrowserDownloadUrl(ex.streamUrl) || ex.format === 'hls' || ex.format === 'dash') {
+        continue;
+      }
+      try {
+        const exResp = await fetch(ex.streamUrl, { signal: controller.signal });
+        if (!exResp.ok) continue;
+        const exBlob = await exResp.blob();
+        if (exBlob.size <= 0) continue;
+        const exExt = ex.format === 'webm' ? 'webm' : 'mp4';
+        const exOpfsName = `${sanitizeFileName(params.assetId)}__dub_${sanitizeFileName(ex.languageCode)}.${exExt}`;
+        if (useOpfs && opfsDir) {
+          const exHandle = await opfsDir.getFileHandle(exOpfsName, { create: true });
+          const exWritable = await exHandle.createWritable();
+          await exWritable.write(exBlob);
+          await exWritable.close();
+          cachedExtraStreams.push({
+            languageCode: ex.languageCode,
+            label: ex.label,
+            streamUrl: ex.streamUrl,
+            opfsFileName: exOpfsName,
+            format: ex.format,
+            qualityLabel: ex.qualityLabel || params.quality,
+            fileSizeBytes: exBlob.size,
+          });
+        } else {
+          cachedExtraStreams.push({
+            languageCode: ex.languageCode,
+            label: ex.label,
+            streamUrl: ex.streamUrl,
+            format: ex.format,
+            qualityLabel: ex.qualityLabel || params.quality,
+            fileSizeBytes: exBlob.size,
+            blob: exBlob,
+          });
+        }
+        finalSize += exBlob.size;
+      } catch {
+        // Non-fatal if companion dubbed track fails mid-transfer
+      }
+    }
+
+    const mergedAudioTracks = Array.from(
+      new Set([
+        ...(params.audioTracks || []),
+        ...cachedExtraStreams.map((ex) => ex.languageCode),
+      ]),
+    );
+
     entry = {
       ...entry,
       status: 'completed',
@@ -874,6 +1037,8 @@ export async function startOfflineDownload(params: {
       totalBytes: finalSize,
       speedBytesPerSec: 0,
       etaSeconds: 0,
+      audioTracks: mergedAudioTracks.length > 0 ? mergedAudioTracks : entry.audioTracks,
+      extraAudioStreams: cachedExtraStreams.length > 0 ? cachedExtraStreams : undefined,
       blob: finalBlob,
       subtitles: cachedSubtitles,
       errorMessage: null,
@@ -971,6 +1136,16 @@ export async function resumeOfflineDownload(
     checksumSha256: entry.checksumSha256,
     subtitles: entry.nativeSubtitles || [],
     audioTracks: entry.audioTracks,
+    extraAudioStreams: (entry.extraAudioStreams || [])
+      .filter((ex) => Boolean(ex.streamUrl))
+      .map((ex) => ({
+        languageCode: ex.languageCode,
+        label: ex.label,
+        streamUrl: ex.streamUrl!,
+        format: ex.format,
+        qualityLabel: ex.qualityLabel,
+        totalBytes: ex.fileSizeBytes,
+      })),
     seriesId: entry.seriesId,
     seriesTitle: entry.seriesTitle,
     seasonNumber: entry.seasonNumber,
@@ -990,6 +1165,11 @@ export async function deleteOfflineDownload(assetId: string): Promise<void> {
   const existing = await getOfflineDownload(assetId);
   if (existing?.opfsFileName) {
     await deleteOpfsFile(existing.opfsFileName);
+  }
+  for (const ex of existing?.extraAudioStreams || []) {
+    if (ex.opfsFileName) {
+      await deleteOpfsFile(ex.opfsFileName);
+    }
   }
   const db = await getDb();
   await db.delete('downloads', assetId);

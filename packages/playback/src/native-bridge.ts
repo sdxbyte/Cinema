@@ -52,6 +52,15 @@ export interface NativeDownloadRequest {
   seriesTitle?: string;
   seasonNumber?: number;
   episodeNumber?: number;
+  wifiOnly?: boolean;
+  extraAudioStreams?: Array<{
+    languageCode: string;
+    label?: string;
+    downloadUrl: string;
+    format: string;
+    qualityLabel?: string;
+    totalBytes?: number;
+  }>;
   subtitles?: Array<{ languageCode: string; label: string; url: string }>;
 }
 
@@ -122,6 +131,14 @@ export interface CinemaMedia3Plugin {
       errorMessage?: string;
       localUri?: string;
       cacheKey?: string;
+      extraAudioStreams?: Array<{
+        languageCode: string;
+        label?: string;
+        localUri: string;
+        format: string;
+        qualityLabel?: string;
+        fileSizeBytes?: number;
+      }>;
       subtitles?: Array<{ languageCode: string; label: string; url: string }>;
     }>;
   }>;

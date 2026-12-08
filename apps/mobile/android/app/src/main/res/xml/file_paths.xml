@@ -1,4 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
     <files-path name="cinema_updates" path="cinema_updates/" />
+    <files-path name="cinema_offline_fast" path="cinema_offline_fast/" />
+    <cache-path name="cinema_cache" path="." />
 </paths>
+

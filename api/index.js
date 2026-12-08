@@ -23716,6 +23716,10 @@ var CinemaDatabase = class {
     const rows = this.db.prepare("SELECT * FROM watch_progress WHERE user_id = ? ORDER BY last_playback_at DESC").all(userId);
     return rows.map((r) => this.mapProgress(r));
   }
+  removeWatchProgress(userId, contentType, contentId) {
+    const result = this.db.prepare("DELETE FROM watch_progress WHERE user_id = ? AND content_type = ? AND content_id = ?").run(userId, contentType, contentId);
+    return result.changes > 0;
+  }
   getWatchlist(userId) {
     const rows = this.db.prepare("SELECT content_type, content_id, created_at FROM watchlists WHERE user_id = ? ORDER BY created_at DESC").all(userId);
     return rows.map((r) => ({
@@ -27219,6 +27223,15 @@ function createCinemaApp(db) {
   });
   app.get("/api/progress", requireAuth, (req, res) => {
     res.json({ progress: db.getUserWatchProgress(req.user.id) });
+  });
+  app.delete("/api/progress/:contentType/:contentId", requireAuth, (req, res) => {
+    const typeParsed = z.enum(["movie", "episode"]).safeParse(req.params.contentType);
+    const contentId = String(req.params.contentId || "").trim();
+    if (!typeParsed.success || !contentId) {
+      return res.status(400).json({ error: "Invalid contentType or contentId." });
+    }
+    const removed = db.removeWatchProgress(req.user.id, typeParsed.data, contentId);
+    return res.json({ removed });
   });
   app.post("/api/watchlist/toggle", requireAuth, (req, res) => {
     const schema = z.object({

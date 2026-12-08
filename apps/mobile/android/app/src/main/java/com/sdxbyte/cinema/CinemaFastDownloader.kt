@@ -1,6 +1,8 @@
 package com.sdxbyte.cinema
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import org.json.JSONArray
 import org.json.JSONObject
@@ -57,6 +59,16 @@ object CinemaFastDownloader {
         val length: Long get() = (end - start) + 1L
     }
 
+    data class ExtraAudioStreamSpec(
+        val languageCode: String,
+        val label: String? = null,
+        val url: String,
+        val format: String = "mp4",
+        val qualityLabel: String? = null,
+        val totalBytes: Long = 0L,
+        val localPath: String? = null
+    )
+
     data class FastDownloadEntry(
         val assetId: String,
         val title: String,
@@ -81,7 +93,9 @@ object CinemaFastDownloader {
         val seriesId: String? = null,
         val seriesTitle: String? = null,
         val seasonNumber: Int? = null,
-        val episodeNumber: Int? = null
+        val episodeNumber: Int? = null,
+        val wifiOnly: Boolean = false,
+        val extraAudioStreams: List<ExtraAudioStreamSpec> = emptyList()
     )
 
     private class ActiveJob(
@@ -177,11 +191,14 @@ object CinemaFastDownloader {
         seriesId: String? = null,
         seriesTitle: String? = null,
         seasonNumber: Int? = null,
-        episodeNumber: Int? = null
+        episodeNumber: Int? = null,
+        wifiOnly: Boolean = false,
+        extraAudioStreams: List<ExtraAudioStreamSpec> = emptyList()
     ) {
         if (!CinemaDownloadStore.isSafeDownloadUrl(url)) {
             throw IllegalArgumentException("Unsupported download URL")
         }
+        val safeExtras = extraAudioStreams.filter { CinemaDownloadStore.isSafeDownloadUrl(it.url) }
         val appContext = context.applicationContext
         val existing = readEntry(appContext, assetId)
         if (existing?.status == "completed" && existing.localPath != null) {
@@ -205,6 +222,8 @@ object CinemaFastDownloader {
                 seriesTitle = seriesTitle ?: existing.seriesTitle,
                 seasonNumber = seasonNumber ?: existing.seasonNumber,
                 episodeNumber = episodeNumber ?: existing.episodeNumber,
+                wifiOnly = wifiOnly,
+                extraAudioStreams = if (safeExtras.isNotEmpty()) safeExtras else existing.extraAudioStreams,
                 updatedAt = System.currentTimeMillis()
             )
         } else {
@@ -232,7 +251,9 @@ object CinemaFastDownloader {
                 seriesId = seriesId,
                 seriesTitle = seriesTitle,
                 seasonNumber = seasonNumber,
-                episodeNumber = episodeNumber
+                episodeNumber = episodeNumber,
+                wifiOnly = wifiOnly,
+                extraAudioStreams = safeExtras
             )
         }
         writeEntry(appContext, initialEntry)
@@ -337,8 +358,34 @@ object CinemaFastDownloader {
         }
     }
 
+    private fun isWifiConnected(context: Context): Boolean {
+        return try {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return true
+            val network = cm.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(network) ?: return false
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) ||
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+        } catch (_: Exception) {
+            true
+        }
+    }
+
     private fun executeDownload(context: Context, assetId: String, job: ActiveJob) {
         var entry = readEntry(context, assetId) ?: return
+        if (entry.wifiOnly && !isWifiConnected(context)) {
+            writeEntry(
+                context,
+                entry.copy(
+                    status = "paused",
+                    speedBytesPerSec = 0L,
+                    etaSeconds = 0L,
+                    errorMessage = "Waiting for Wi-Fi (Wi-Fi Only is On)",
+                    updatedAt = System.currentTimeMillis()
+                )
+            )
+            return
+        }
         val assetDir = getAssetDir(context, assetId)
         val ext = when (entry.format.lowercase()) {
             "mkv" -> "mkv"
@@ -428,13 +475,57 @@ object CinemaFastDownloader {
             partFile.delete()
         }
 
+        val completedExtras = mutableListOf<ExtraAudioStreamSpec>()
+        var extraBytesTotal = 0L
+        for (ex in latest.extraAudioStreams) {
+            if (job.cancelFlag.get()) break
+            if (!CinemaDownloadStore.isSafeDownloadUrl(ex.url)) continue
+            val exExt = when (ex.format.lowercase()) {
+                "mkv" -> "mkv"
+                "webm" -> "webm"
+                else -> "mp4"
+            }
+            val exPart = File(assetDir, "dub_${safeId(ex.languageCode)}.$exExt.part")
+            val exFinal = File(assetDir, "dub_${safeId(ex.languageCode)}.$exExt")
+            try {
+                if (exFinal.exists() && exFinal.length() > 0L) {
+                    extraBytesTotal += exFinal.length()
+                    completedExtras.add(ex.copy(totalBytes = exFinal.length(), localPath = Uri.fromFile(exFinal).toString()))
+                    continue
+                }
+                val exProbe = probeRemoteSource(ex.url)
+                val exTotal = if (exProbe.totalBytes > 0L) exProbe.totalBytes else ex.totalBytes
+                val exEntry = latest.copy(url = exProbe.resolvedUrl, totalBytes = exTotal)
+                runSingleStreamDownload(context, exEntry, exProbe.resolvedUrl, exPart, exProbe.supportsRanges, job)
+                if (!job.cancelFlag.get() && exPart.exists() && exPart.length() > 0L) {
+                    if (exFinal.exists()) exFinal.delete()
+                    if (!exPart.renameTo(exFinal)) {
+                        exPart.copyTo(exFinal, overwrite = true)
+                        exPart.delete()
+                    }
+                    extraBytesTotal += exFinal.length()
+                    completedExtras.add(ex.copy(totalBytes = exFinal.length(), localPath = Uri.fromFile(exFinal).toString()))
+                }
+            } catch (_: Exception) {
+                if (exPart.exists()) exPart.delete()
+            }
+        }
+
+        val finalTotalBytes = finalFile.length() + extraBytesTotal
+        val mergedAudio = (latest.audioTracks + completedExtras.map { it.languageCode })
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+
         writeEntry(
             context,
             latest.copy(
                 status = "completed",
-                totalBytes = finalFile.length(),
-                bytesDownloaded = finalFile.length(),
+                totalBytes = finalTotalBytes,
+                bytesDownloaded = finalTotalBytes,
                 localPath = Uri.fromFile(finalFile).toString(),
+                audioTracks = mergedAudio,
+                extraAudioStreams = completedExtras,
                 speedBytesPerSec = 0L,
                 etaSeconds = 0L,
                 errorMessage = null,
@@ -837,6 +928,22 @@ object CinemaFastDownloader {
                 entry.seriesTitle?.let { put("seriesTitle", it) }
                 entry.seasonNumber?.let { put("seasonNumber", it) }
                 entry.episodeNumber?.let { put("episodeNumber", it) }
+                put("wifiOnly", entry.wifiOnly)
+                if (entry.extraAudioStreams.isNotEmpty()) {
+                    val extrasArr = JSONArray()
+                    for (ex in entry.extraAudioStreams) {
+                        extrasArr.put(JSONObject().apply {
+                            put("languageCode", ex.languageCode)
+                            ex.label?.let { put("label", it) }
+                            put("url", ex.url)
+                            put("format", ex.format)
+                            ex.qualityLabel?.let { put("qualityLabel", it) }
+                            put("totalBytes", ex.totalBytes)
+                            ex.localPath?.let { put("localPath", it) }
+                        })
+                    }
+                    put("extraAudioStreams", extrasArr)
+                }
                 val segArr = JSONArray()
                 for (s in entry.segments) {
                     segArr.put(JSONObject().apply {
@@ -877,6 +984,28 @@ object CinemaFastDownloader {
                 tracksArr.optString(i).takeIf { it.isNotBlank() }?.let { tracks.add(it) }
             }
         }
+        val extras = mutableListOf<ExtraAudioStreamSpec>()
+        val extrasArr = json.optJSONArray("extraAudioStreams")
+        if (extrasArr != null) {
+            for (i in 0 until extrasArr.length()) {
+                val eo = extrasArr.optJSONObject(i) ?: continue
+                val exUrl = eo.optString("url", "").trim()
+                val exLang = eo.optString("languageCode", "").trim()
+                if (exUrl.isNotBlank() && exLang.isNotBlank()) {
+                    extras.add(
+                        ExtraAudioStreamSpec(
+                            languageCode = exLang,
+                            label = eo.optString("label").takeIf { it.isNotBlank() },
+                            url = exUrl,
+                            format = eo.optString("format", "mp4"),
+                            qualityLabel = eo.optString("qualityLabel").takeIf { it.isNotBlank() },
+                            totalBytes = eo.optLong("totalBytes", 0L),
+                            localPath = eo.optString("localPath").takeIf { it.isNotBlank() }
+                        )
+                    )
+                }
+            }
+        }
         return FastDownloadEntry(
             assetId = json.getString("assetId"),
             title = json.optString("title", "CINEMA Title"),
@@ -901,7 +1030,9 @@ object CinemaFastDownloader {
             seriesId = json.optString("seriesId").takeIf { it.isNotBlank() },
             seriesTitle = json.optString("seriesTitle").takeIf { it.isNotBlank() },
             seasonNumber = if (json.has("seasonNumber")) json.optInt("seasonNumber") else null,
-            episodeNumber = if (json.has("episodeNumber")) json.optInt("episodeNumber") else null
+            episodeNumber = if (json.has("episodeNumber")) json.optInt("episodeNumber") else null,
+            wifiOnly = json.optBoolean("wifiOnly", false),
+            extraAudioStreams = extras
         )
     }
 }

@@ -191,9 +191,16 @@ export interface CinemaLibraryBackup {
 const BACKUP_PREF_KEYS = [
   'cinema_subtitle_lang_v1',
   'cinema_subtitle_size_v1',
+  'cinema_subtitle_style_v1',
   'cinema_audio_lang_v1',
   'cinema_preferred_quality_v1',
   'cinema_autoplay_next_v1',
+  'cinema_smart_downloads_v1',
+  'cinema_wifi_only_downloads_v1',
+  'cinema_download_quality_v1',
+  'cinema_download_audio_mode_v1',
+  'cinema_profiles_v1',
+  'cinema_active_profile_v1',
 ];
 
 export function exportCinemaLibraryBackup(): CinemaLibraryBackup {

@@ -41,6 +41,7 @@ import {
   removePersistentState,
   writePersistentState,
 } from './persistent-state.ts';
+import { getScopedGuestKey } from './profiles.ts';
 
 // Hydrate guest library & user preferences from Android native bridge on startup
 if (typeof window !== 'undefined') {
@@ -241,13 +242,13 @@ export interface HomeFeedPayload {
 
 function mergeGuestStateIntoFeed(feed: HomeFeedPayload): HomeFeedPayload {
   if (inMemoryToken) return feed;
-  const guestProg = readGuestJson<WatchProgressRecord[]>(GUEST_PROGRESS_KEY, []);
+  const guestProg = readGuestJson<WatchProgressRecord[]>(getScopedGuestKey(GUEST_PROGRESS_KEY), []);
   const guestWatchlist = readGuestJson<Array<{ contentType: 'movie' | 'series'; contentId: string; createdAt: string }>>(
-    GUEST_WATCHLIST_KEY,
+    getScopedGuestKey(GUEST_WATCHLIST_KEY),
     [],
   );
   const guestFavorites = readGuestJson<Array<{ contentType: 'movie' | 'series'; contentId: string; createdAt: string }>>(
-    GUEST_FAVORITES_KEY,
+    getScopedGuestKey(GUEST_FAVORITES_KEY),
     [],
   );
   return {
@@ -304,7 +305,7 @@ export const cinemaApi = {
       }
 
       // Return bundled seed immediately on fresh install and trigger live multi-source discovery in background
-      const seed = getBundledSeedCatalog();
+      const seed = await getBundledSeedCatalog();
       const feed: HomeFeedPayload = {
         featured: seed.movies.find((m) => m.isFeatured) || seed.movies[0] || null,
         movies: seed.movies,
@@ -332,7 +333,7 @@ export const cinemaApi = {
             await hydrateStandaloneMediaIndex(cached).catch(() => 0);
             return mergeGuestStateIntoFeed(cached);
           }
-          const seed = getBundledSeedCatalog();
+          const seed = await getBundledSeedCatalog();
           if (seed.movies.length > 0 || seed.series.length > 0) {
             const feed: HomeFeedPayload = {
               featured: seed.movies.find((m) => m.isFeatured) || seed.movies[0] || null,
@@ -558,7 +559,8 @@ export const cinemaApi = {
     lastPlaybackAt: string;
   }) => {
     if (!inMemoryToken) {
-      const list = readGuestJson<WatchProgressRecord[]>(GUEST_PROGRESS_KEY, []);
+      const scopedProgKey = getScopedGuestKey(GUEST_PROGRESS_KEY);
+      const list = readGuestJson<WatchProgressRecord[]>(scopedProgKey, []);
       const idx = list.findIndex((p) => p.contentType === body.contentType && p.contentId === body.contentId);
       const record: WatchProgressRecord = {
         id: idx >= 0 ? list[idx].id : `guest-${body.contentType}-${body.contentId}`,
@@ -573,7 +575,7 @@ export const cinemaApi = {
       };
       if (idx >= 0) list[idx] = record;
       else list.unshift(record);
-      writeGuestJson(GUEST_PROGRESS_KEY, list.slice(0, 40));
+      writeGuestJson(scopedProgKey, list.slice(0, 40));
       return { accepted: true, reason: 'Saved locally', progress: record };
     }
 
@@ -609,6 +611,23 @@ export const cinemaApi = {
     }
   },
 
+  removeProgress: async (contentType: 'movie' | 'episode', contentId: string) => {
+    const scopedProgKey = getScopedGuestKey(GUEST_PROGRESS_KEY);
+    const list = readGuestJson<WatchProgressRecord[]>(scopedProgKey, []);
+    const filtered = list.filter((p) => !(p.contentType === contentType && p.contentId === contentId));
+    if (filtered.length !== list.length) {
+      writeGuestJson(scopedProgKey, filtered);
+    }
+    await removeQueuedOfflineProgress(`${contentType}:${contentId}`).catch(() => {});
+    if (!inMemoryToken) {
+      return { removed: filtered.length !== list.length };
+    }
+    return apiFetch<{ removed: boolean }>(
+      `/api/progress/${encodeURIComponent(contentType)}/${encodeURIComponent(contentId)}`,
+      { method: 'DELETE' },
+    );
+  },
+
   flushOfflineProgress: async () => {
     if (!inMemoryToken || (typeof navigator !== 'undefined' && !navigator.onLine)) return 0;
     const queued = await listQueuedOfflineProgress();
@@ -637,15 +656,16 @@ export const cinemaApi = {
 
   toggleWatchlist: async (contentType: 'movie' | 'series', contentId: string) => {
     if (!inMemoryToken) {
+      const scopedWatchKey = getScopedGuestKey(GUEST_WATCHLIST_KEY);
       const list = readGuestJson<Array<{ contentType: 'movie' | 'series'; contentId: string; createdAt: string }>>(
-        GUEST_WATCHLIST_KEY,
+        scopedWatchKey,
         [],
       );
       const exists = list.some((w) => w.contentType === contentType && w.contentId === contentId);
       const next = exists
         ? list.filter((w) => !(w.contentType === contentType && w.contentId === contentId))
         : [{ contentType, contentId, createdAt: new Date().toISOString() }, ...list];
-      writeGuestJson(GUEST_WATCHLIST_KEY, next);
+      writeGuestJson(scopedWatchKey, next);
       return { saved: !exists };
     }
     return apiFetch<{ saved: boolean }>('/api/watchlist/toggle', {
@@ -656,15 +676,16 @@ export const cinemaApi = {
 
   toggleFavorite: async (contentType: 'movie' | 'series', contentId: string) => {
     if (!inMemoryToken) {
+      const scopedFavKey = getScopedGuestKey(GUEST_FAVORITES_KEY);
       const list = readGuestJson<Array<{ contentType: 'movie' | 'series'; contentId: string; createdAt: string }>>(
-        GUEST_FAVORITES_KEY,
+        scopedFavKey,
         [],
       );
       const exists = list.some((w) => w.contentType === contentType && w.contentId === contentId);
       const next = exists
         ? list.filter((w) => !(w.contentType === contentType && w.contentId === contentId))
         : [{ contentType, contentId, createdAt: new Date().toISOString() }, ...list];
-      writeGuestJson(GUEST_FAVORITES_KEY, next);
+      writeGuestJson(scopedFavKey, next);
       return { favorited: !exists };
     }
     return apiFetch<{ favorited: boolean }>('/api/favorites/toggle', {

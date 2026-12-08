@@ -1,15 +1,19 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Check,
   CheckCircle2,
   Download,
   ExternalLink,
   HardDrive,
+  Plus,
   RefreshCw,
   Share2,
   ShieldCheck,
   Smartphone,
+  Trash2,
   Upload,
   User,
+  Users,
 } from 'lucide-react';
 import {
   getNativeMedia3Bridge,
@@ -23,6 +27,7 @@ import type {
 } from '../../packages/shared/src/types.ts';
 import { getLanguageLabel } from '../../services/metadata/src/language-utils.ts';
 import { cinemaApi } from '../lib/api.ts';
+import type { HouseholdProfile } from '../lib/profiles.ts';
 import { exportCinemaLibraryBackup, restoreCinemaLibraryBackup } from '../lib/recommendations.ts';
 import { getPublicShareOrigin } from '../lib/routing.ts';
 
@@ -34,6 +39,12 @@ interface ProfileViewProps {
   watchedCount: number;
   catalogCounts: { movies: number; series: number };
   scraping: boolean;
+  profiles?: HouseholdProfile[];
+  activeProfile?: HouseholdProfile;
+  onSelectProfile?: (profileId: string) => void;
+  onCreateProfile?: (name: string, isKids: boolean) => void;
+  onToggleProfileKids?: (profileId: string) => void;
+  onDeleteProfile?: (profileId: string) => void;
   onUpdatePreferences: (patch: Partial<Omit<UserPreferences, 'userId'>>) => void;
   onSyncCatalog: () => void;
   onOpenDownloads: () => void;
@@ -63,6 +74,12 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   watchedCount,
   catalogCounts,
   scraping,
+  profiles = [],
+  activeProfile,
+  onSelectProfile,
+  onCreateProfile,
+  onToggleProfileKids,
+  onDeleteProfile,
   onUpdatePreferences,
   onSyncCatalog,
   onOpenDownloads,
@@ -85,6 +102,8 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   const [updateProgress, setUpdateProgress] = useState<GitHubUpdateProgress | null>(null);
   const [updateError, setUpdateError] = useState<string | null>(null);
   const [backupNotice, setBackupNotice] = useState<string | null>(null);
+  const [newProfileName, setNewProfileName] = useState('');
+  const [newProfileKids, setNewProfileKids] = useState(false);
 
   const [scraperStatus, setScraperStatus] = useState<{
     scheduledIntervalMinutes: number;
@@ -328,6 +347,129 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         </div>
       )}
 
+      {profiles.length > 0 && activeProfile && onSelectProfile && (
+        <div className="rounded-xl border border-white/[0.08] bg-[#181818] p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <Users className="h-5 w-5 text-[#e50914]" aria-hidden="true" />
+              <div>
+                <h2 className="font-display text-base font-bold text-white">Household Profiles</h2>
+                <p className="text-xs text-[#b3b3b3]">
+                  Separate Watchlist, Continue Watching, and optional Kids Mode filtering per viewer.
+                </p>
+              </div>
+            </div>
+            {activeProfile.isKids && (
+              <span className="rounded-md bg-blue-500/20 border border-blue-400/30 px-2.5 py-1 text-[11px] font-semibold text-blue-300">
+                Kids Mode Active
+              </span>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+            {profiles.map((prof) => {
+              const isActive = prof.id === activeProfile.id;
+              return (
+                <div
+                  key={prof.id}
+                  className={`flex items-center justify-between gap-2 rounded-lg border px-3 py-2.5 transition-colors ${
+                    isActive
+                      ? 'border-white/50 bg-white/10'
+                      : 'border-white/[0.08] bg-[#141414] hover:border-white/25'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => onSelectProfile(prof.id)}
+                    className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+                  >
+                    <span
+                      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-xs font-bold text-white"
+                      style={{ backgroundColor: prof.color }}
+                    >
+                      {prof.name.slice(0, 1).toUpperCase()}
+                    </span>
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-white truncate flex items-center gap-1.5">
+                        {prof.name}
+                        {isActive && <Check className="h-3.5 w-3.5 text-emerald-400 shrink-0" />}
+                      </p>
+                      <p className="text-[11px] text-[#b3b3b3]">
+                        {prof.isKids ? 'Kids Safe Filter' : 'All Titles'}
+                      </p>
+                    </div>
+                  </button>
+                  <div className="flex items-center gap-1 shrink-0">
+                    {onToggleProfileKids && (
+                      <button
+                        type="button"
+                        onClick={() => onToggleProfileKids(prof.id)}
+                        className={`rounded px-2 py-1 text-[10px] font-semibold transition-colors ${
+                          prof.isKids
+                            ? 'bg-blue-500/25 text-blue-200 hover:bg-blue-500/35'
+                            : 'bg-white/5 text-zinc-400 hover:text-white'
+                        }`}
+                      >
+                        Kids
+                      </button>
+                    )}
+                    {onDeleteProfile && prof.id !== 'primary' && (
+                      <button
+                        type="button"
+                        onClick={() => onDeleteProfile(prof.id)}
+                        aria-label={`Delete ${prof.name} profile`}
+                        className="rounded p-1.5 text-zinc-400 hover:text-[#e50914]"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {onCreateProfile && (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!newProfileName.trim()) return;
+                onCreateProfile(newProfileName.trim(), newProfileKids);
+                setNewProfileName('');
+                setNewProfileKids(false);
+              }}
+              className="flex flex-wrap items-center gap-2 pt-1 border-t border-white/[0.06]"
+            >
+              <input
+                type="text"
+                value={newProfileName}
+                onChange={(e) => setNewProfileName(e.target.value)}
+                placeholder="New profile name (e.g. Family)"
+                maxLength={24}
+                className="min-h-[38px] flex-1 min-w-[180px] rounded-md border border-white/15 bg-[#141414] px-3 text-xs text-white placeholder:text-zinc-500"
+              />
+              <label className="inline-flex items-center gap-1.5 text-xs text-zinc-300 px-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={newProfileKids}
+                  onChange={(e) => setNewProfileKids(e.target.checked)}
+                  className="h-3.5 w-3.5 accent-[#e50914]"
+                />
+                Kids Mode
+              </label>
+              <button
+                type="submit"
+                disabled={!newProfileName.trim()}
+                className="inline-flex min-h-[38px] items-center gap-1 rounded-md bg-white px-3.5 py-1.5 text-xs font-bold text-black hover:bg-white/90 disabled:opacity-40"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Add Profile
+              </button>
+            </form>
+          )}
+        </div>
+      )}
+
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
         {/* 1. GitHub Releases App Updater */}
         <div className="rounded-xl border border-white/[0.08] bg-[#181818] p-5 space-y-4">
@@ -559,6 +701,35 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 <option value="small">Small</option>
                 <option value="medium">Medium</option>
                 <option value="large">Large</option>
+              </select>
+            </label>
+
+            <label className="space-y-1.5 block">
+              <span className="text-xs font-medium text-[#b3b3b3]">Download Quality</span>
+              <select
+                value={preferences.downloadQuality || 'standard'}
+                onChange={(e) =>
+                  onUpdatePreferences({ downloadQuality: e.target.value as 'standard' | 'high' })
+                }
+                className="w-full min-h-[42px] rounded-md border border-white/15 bg-[#141414] px-3 text-xs font-medium text-white"
+              >
+                <option value="standard">Standard (Fast 720p)</option>
+                <option value="high">High (1080p Full HD)</option>
+              </select>
+            </label>
+
+            <label className="space-y-1.5 block">
+              <span className="text-xs font-medium text-[#b3b3b3]">Offline Audio Languages</span>
+              <select
+                value={preferences.downloadAudioMode || 'both'}
+                onChange={(e) =>
+                  onUpdatePreferences({ downloadAudioMode: e.target.value as 'both' | 'en' | 'hi' })
+                }
+                className="w-full min-h-[42px] rounded-md border border-white/15 bg-[#141414] px-3 text-xs font-medium text-white"
+              >
+                <option value="both">English + Hindi (Both)</option>
+                <option value="en">English Only</option>
+                <option value="hi">Hindi Only</option>
               </select>
             </label>
           </div>

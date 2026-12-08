@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Check, Film, Info, Play, Plus, Smartphone } from 'lucide-react';
+import { Check, Film, Info, Play, Plus, Smartphone, X } from 'lucide-react';
 import { upgradeHdImageUrl } from '../lib/image-utils.ts';
 
 interface MediaPosterCardProps {
@@ -17,6 +17,7 @@ interface MediaPosterCardProps {
   inWatchlist?: boolean;
   onQuickPlay?: () => void;
   onToggleWatchlist?: () => void;
+  onRemoveFromContinueWatching?: () => void;
   onSelect: () => void;
 }
 
@@ -35,6 +36,7 @@ export const MediaPosterCard: React.FC<MediaPosterCardProps> = ({
   inWatchlist,
   onQuickPlay,
   onToggleWatchlist,
+  onRemoveFromContinueWatching,
   onSelect,
 }) => {
   const [imgFailed, setImgFailed] = useState(false);
@@ -113,10 +115,28 @@ export const MediaPosterCard: React.FC<MediaPosterCardProps> = ({
         {isOfflineCached && (
           <div
             title="Downloaded on device"
-            className="pointer-events-none absolute top-2 right-2 z-10 flex h-6 w-6 items-center justify-center rounded-full bg-black/75 border border-emerald-400/50 text-emerald-400"
+            className={`pointer-events-none absolute top-2 ${
+              variant === 'landscape' && onRemoveFromContinueWatching ? 'left-2' : 'right-2'
+            } z-10 flex h-6 w-6 items-center justify-center rounded-full bg-black/75 border border-emerald-400/50 text-emerald-400`}
           >
             <Smartphone className="h-3 w-3" aria-hidden="true" />
           </div>
+        )}
+
+        {/* Continue Watching Dismiss Button */}
+        {variant === 'landscape' && onRemoveFromContinueWatching && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onRemoveFromContinueWatching();
+            }}
+            aria-label={`Remove ${title} from Continue Watching`}
+            title="Remove from Continue Watching"
+            className="absolute top-2 right-2 z-20 flex h-7 w-7 items-center justify-center rounded-full bg-black/75 border border-white/25 text-zinc-200 hover:bg-[#e50914] hover:border-[#e50914] hover:text-white transition-colors"
+          >
+            <X className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
         )}
 
         {/* Landscape Continue Watching Centered Play Ring */}

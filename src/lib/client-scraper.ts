@@ -1,5 +1,5 @@
 import type { AuthorizedPlaybackPayload, MediaFormat, MovieItem, SeriesItem } from '../../packages/shared/src/types.ts';
-import { SCRAPED_SEED } from '../../packages/database/src/scraped-seed.ts';
+import type { SCRAPED_SEED as ScrapedSeedType } from '../../packages/database/src/scraped-seed.ts';
 import {
   type ExtractedSubtitleTrack,
   extractArchiveSubtitleTracks,
@@ -126,15 +126,17 @@ export function isStrictEnHiCatalogSeries(s: SeriesItem): boolean {
   });
 }
 
-function hydrateBundledSeedCatalog(): { movies: MovieItem[]; series: SeriesItem[] } {
+function hydrateBundledSeedCatalogFromData(
+  seedData: typeof ScrapedSeedType,
+): { movies: MovieItem[]; series: SeriesItem[] } {
   const now = new Date().toISOString();
   const featuredIndex = Math.max(
     0,
-    SCRAPED_SEED.movies.findIndex(
+    seedData.movies.findIndex(
       (m) => (m.releaseYear || 0) >= 2020 && ((m.subtitles?.length || 0) > 0 || Boolean(m.subtitleUrl)),
     ),
   );
-  const movies: MovieItem[] = SCRAPED_SEED.movies.map((m, idx) => {
+  const movies: MovieItem[] = seedData.movies.map((m, idx) => {
     const id = m.externalRef;
     const subs: ExtractedSubtitleTrack[] =
       m.subtitles && m.subtitles.length > 0
@@ -206,7 +208,7 @@ function hydrateBundledSeedCatalog(): { movies: MovieItem[]; series: SeriesItem[
     };
   });
 
-  const series: SeriesItem[] = SCRAPED_SEED.series.map((s) => {
+  const series: SeriesItem[] = seedData.series.map((s) => {
     const seriesId = s.externalRef;
     const seasonGroups = new Map<number, typeof s.episodes>();
     for (const ep of s.episodes) {
@@ -308,18 +310,28 @@ function hydrateBundledSeedCatalog(): { movies: MovieItem[]; series: SeriesItem[
   return { movies, series };
 }
 
-const BUNDLED_SEED_CATALOG = hydrateBundledSeedCatalog();
-cachedStandaloneCatalog = {
-  movies: BUNDLED_SEED_CATALOG.movies,
-  series: BUNDLED_SEED_CATALOG.series,
-  fetchedAt: 0,
-};
+let bundledSeedCatalogCache: { movies: MovieItem[]; series: SeriesItem[] } | null = null;
+let bundledSeedCatalogPromise: Promise<{ movies: MovieItem[]; series: SeriesItem[] }> | null = null;
 
-export function getBundledSeedCatalog(): { movies: MovieItem[]; series: SeriesItem[] } {
-  return {
-    movies: BUNDLED_SEED_CATALOG.movies,
-    series: BUNDLED_SEED_CATALOG.series,
-  };
+export async function getBundledSeedCatalog(): Promise<{ movies: MovieItem[]; series: SeriesItem[] }> {
+  if (bundledSeedCatalogCache) {
+    return bundledSeedCatalogCache;
+  }
+  if (!bundledSeedCatalogPromise) {
+    bundledSeedCatalogPromise = import('../../packages/database/src/scraped-seed.ts').then((mod) => {
+      const hydrated = hydrateBundledSeedCatalogFromData(mod.SCRAPED_SEED);
+      bundledSeedCatalogCache = hydrated;
+      if (!cachedStandaloneCatalog || (cachedStandaloneCatalog.movies.length === 0 && cachedStandaloneCatalog.series.length === 0)) {
+        cachedStandaloneCatalog = {
+          movies: hydrated.movies,
+          series: hydrated.series,
+          fetchedAt: cachedStandaloneCatalog?.fetchedAt || 0,
+        };
+      }
+      return hydrated;
+    });
+  }
+  return bundledSeedCatalogPromise;
 }
 
 export async function hydrateStandaloneMediaIndex(cachedCatalog?: {
@@ -327,8 +339,8 @@ export async function hydrateStandaloneMediaIndex(cachedCatalog?: {
   series?: SeriesItem[];
 }): Promise<number> {
   if (cachedCatalog && (cachedCatalog.movies?.length || cachedCatalog.series?.length)) {
-    const prevMovies = cachedStandaloneCatalog?.movies || BUNDLED_SEED_CATALOG.movies;
-    const prevSeries = cachedStandaloneCatalog?.series || BUNDLED_SEED_CATALOG.series;
+    const prevMovies = cachedStandaloneCatalog?.movies || [];
+    const prevSeries = cachedStandaloneCatalog?.series || [];
     const mergedMovies = [...prevMovies];
     for (const m of cachedCatalog.movies || []) {
       if (!isStrictEnHiCatalogMovie(m)) continue;
@@ -1126,8 +1138,9 @@ export async function scrapeStandaloneCatalog(
   };
 
   // Always fold newly discovered items into cachedStandaloneCatalog so they remain browsable across tabs
-  const baseMovies = cachedStandaloneCatalog?.movies || BUNDLED_SEED_CATALOG.movies;
-  const baseSeries = cachedStandaloneCatalog?.series || BUNDLED_SEED_CATALOG.series;
+  const seedFallback = cachedStandaloneCatalog ? null : await getBundledSeedCatalog().catch(() => null);
+  const baseMovies = cachedStandaloneCatalog?.movies || seedFallback?.movies || [];
+  const baseSeries = cachedStandaloneCatalog?.series || seedFallback?.series || [];
   const allMovies = [...baseMovies];
   let addedMovies = 0;
   for (const m of liveMovies) {
@@ -1286,6 +1299,10 @@ export async function authorizeStandalonePlaybackAsync(
   let entry = standaloneMediaIndex.get(`${contentType}:${contentId}`);
   if (!entry) {
     await hydrateStandaloneMediaIndex();
+    entry = standaloneMediaIndex.get(`${contentType}:${contentId}`);
+  }
+  if (!entry) {
+    await getBundledSeedCatalog().catch(() => null);
     entry = standaloneMediaIndex.get(`${contentType}:${contentId}`);
   }
   if (!entry) return null;

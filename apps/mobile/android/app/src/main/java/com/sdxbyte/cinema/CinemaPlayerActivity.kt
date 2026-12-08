@@ -37,6 +37,7 @@ import android.widget.TextView
 import androidx.activity.OnBackPressedCallback
 import androidx.annotation.OptIn
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.FileProvider
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -57,6 +58,9 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
 import org.json.JSONArray
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.max
@@ -121,6 +125,8 @@ class CinemaPlayerActivity : AppCompatActivity() {
     private var preferredSubLang = "en"
     private var preferredSubSize = "medium"
     private var preferredSubStyle = "classic"
+    private var subtitleOffsetMs = 0L
+    private val cachedSubTextByUrl = mutableMapOf<String, String>()
     private var manualSubChoiceMade = false
     private var reappliedInitialSubPref = false
     private var selectedMaxHeight = -1
@@ -433,9 +439,10 @@ class CinemaPlayerActivity : AppCompatActivity() {
                     val isProxiedVtt = subPath.contains("/api/subtitles/") || subPath.endsWith(".vtt")
                     val isSrt = !isProxiedVtt && subPath.endsWith(".srt")
                     val subMime = if (isSrt) MimeTypes.APPLICATION_SUBRIP else MimeTypes.TEXT_VTT
+                    val resolvedSubUri = resolveSubtitleUriWithOffset(subUrl, i, isSrt)
                     val subMatches = targetDefaultLang.isNotBlank() && normSubCode == targetDefaultLang
                     configs.add(
-                        MediaItem.SubtitleConfiguration.Builder(Uri.parse(subUrl))
+                        MediaItem.SubtitleConfiguration.Builder(resolvedSubUri)
                             .setMimeType(subMime)
                             .setLanguage(normSubCode)
                             .setLabel(label)
@@ -450,6 +457,103 @@ class CinemaPlayerActivity : AppCompatActivity() {
             }
         }
         return builder.build()
+    }
+
+    private fun shiftSubtitleTimestamps(rawText: String, offsetMs: Long): String {
+        if (offsetMs == 0L) return rawText
+        val tsRegex = Regex("""(?:(\d{1,2}):)?(\d{2}):(\d{2})([.,])(\d{3})""")
+        return tsRegex.replace(rawText) { m ->
+            val h = m.groupValues[1].toLongOrNull() ?: 0L
+            val minVal = m.groupValues[2].toLongOrNull() ?: 0L
+            val secVal = m.groupValues[3].toLongOrNull() ?: 0L
+            val sep = m.groupValues[4].ifEmpty { "." }
+            val msVal = m.groupValues[5].toLongOrNull() ?: 0L
+            val totalMs = ((h * 3600L) + (minVal * 60L) + secVal) * 1000L + msVal
+            val shifted = max(0L, totalMs + offsetMs)
+            val nh = shifted / 3_600_000L
+            val nm = (shifted % 3_600_000L) / 60_000L
+            val ns = (shifted % 60_000L) / 1_000L
+            val nms = shifted % 1_000L
+            String.format(Locale.US, "%02d:%02d:%02d%s%03d", nh, nm, ns, sep, nms)
+        }
+    }
+
+    private fun resolveSubtitleUriWithOffset(subUrl: String, index: Int, isSrt: Boolean): Uri {
+        if (subtitleOffsetMs == 0L) return Uri.parse(subUrl)
+        val rawText = try {
+            when {
+                cachedSubTextByUrl.containsKey(subUrl) -> cachedSubTextByUrl[subUrl]
+                subUrl.startsWith("file://") -> {
+                    val p = Uri.parse(subUrl).path
+                    if (!p.isNullOrBlank() && File(p).exists()) File(p).readText(Charsets.UTF_8) else null
+                }
+                else -> null
+            }
+        } catch (_: Exception) {
+            null
+        } ?: return Uri.parse(subUrl)
+
+        return try {
+            val ext = if (isSrt) "srt" else "vtt"
+            val outDir = File(cacheDir, "cinema_sub_sync").apply { mkdirs() }
+            val outFile = File(outDir, "sub_${index}_${subtitleOffsetMs}.$ext")
+            outFile.writeText(shiftSubtitleTimestamps(rawText, subtitleOffsetMs), Charsets.UTF_8)
+            Uri.fromFile(outFile)
+        } catch (_: Exception) {
+            Uri.parse(subUrl)
+        }
+    }
+
+    private fun applySubtitleSyncOffset(newOffsetMs: Long, reopenModal: Boolean = true) {
+        val clamped = newOffsetMs.coerceIn(-10_000L, 10_000L)
+        val exo = player ?: return
+        val absPosMs = remuxBaseOffsetMs + max(0L, exo.currentPosition)
+        val missingUrls = mutableListOf<String>()
+        try {
+            val arr = JSONArray(subsRawJson)
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val u = obj.optString("url")
+                if (u.isNotBlank() && !u.startsWith("file://") && !cachedSubTextByUrl.containsKey(u)) {
+                    missingUrls.add(u)
+                }
+            }
+        } catch (_: Exception) {
+        }
+
+        val finishApply = {
+            subtitleOffsetMs = clamped
+            val secLabel = if (clamped > 0L) "+${clamped / 1000.0}s" else "${clamped / 1000.0}s"
+            loadStreamMediaItem(currentStreamUrl, currentFormat, absPosMs)
+            showOsd("Subtitle Sync: $secLabel")
+            if (reopenModal) openAudioSubtitlesModal()
+        }
+
+        if (missingUrls.isEmpty() || clamped == 0L) {
+            finishApply()
+            return
+        }
+
+        showOsd("Adjusting subtitle timing...")
+        Thread {
+            for (u in missingUrls) {
+                try {
+                    val conn = (URL(u).openConnection() as HttpURLConnection).apply {
+                        connectTimeout = 5000
+                        readTimeout = 5000
+                    }
+                    if (conn.responseCode in 200..299) {
+                        val txt = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                        if (txt.isNotBlank()) cachedSubTextByUrl[u] = txt
+                    }
+                    conn.disconnect()
+                } catch (_: Exception) {
+                }
+            }
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed) finishApply()
+            }
+        }.start()
     }
 
     private fun loadStreamMediaItem(streamUrl: String, format: String, positionMs: Long) {
@@ -626,6 +730,13 @@ class CinemaPlayerActivity : AppCompatActivity() {
             toggleAspectMode()
         }
         topBar.addView(aspectBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(38)).apply {
+            marginEnd = dp(6)
+        })
+
+        val castBtn = actionChip("Cast / App") {
+            openInExternalPlayerOrCast()
+        }
+        topBar.addView(castBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(38)).apply {
             marginEnd = dp(6)
         })
 
@@ -906,6 +1017,36 @@ class CinemaPlayerActivity : AppCompatActivity() {
         setContentView(rootLayout)
     }
 
+    private fun openInExternalPlayerOrCast() {
+        player?.pause()
+        val shareUri: Uri = try {
+            if (currentStreamUrl.startsWith("file://")) {
+                val path = Uri.parse(currentStreamUrl).path ?: ""
+                val localFile = File(path)
+                if (!localFile.exists()) {
+                    showOsd("Offline file unavailable")
+                    return
+                }
+                FileProvider.getUriForFile(this, "$packageName.fileprovider", localFile)
+            } else {
+                Uri.parse(stripRemuxStartParam(currentStreamUrl))
+            }
+        } catch (_: Exception) {
+            showOsd("Unable to prepare external stream")
+            return
+        }
+
+        val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(shareUri, "video/*")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        try {
+            startActivity(Intent.createChooser(viewIntent, "Cast or Play with External App"))
+        } catch (_: Exception) {
+            showOsd("No compatible Cast or external player installed")
+        }
+    }
+
     private fun toggleAspectMode(explicitFill: Boolean? = null) {
         val next = explicitFill ?: !isFillMode
         if (next == isFillMode && explicitFill != null) return
@@ -1064,6 +1205,10 @@ class CinemaPlayerActivity : AppCompatActivity() {
         val tracks = exo.currentTracks
         val audioGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
         val totalEmbeddedAudio = audioGroups.sumOf { it.length }
+        val activeCleanUrl = stripRemuxStartParam(currentStreamUrl)
+        val streamCandidates = parseStreamCandidates()
+        val origAudioLang = normalizeLangCode(intent.getStringExtra(EXTRA_AUDIO_LANGUAGE) ?: "en")
+        val activeSingleLang = resolveActiveCandidateLanguage(activeCleanUrl, streamCandidates)
         val hintTrackLangs = try {
             val arr = JSONArray(audioTracksJson)
             (0 until arr.length()).mapNotNull { idx ->
@@ -1074,6 +1219,9 @@ class CinemaPlayerActivity : AppCompatActivity() {
         }
         var audioOptionIdx = 0
         var hasActiveEmbedded = false
+        val addedAudioCodes = mutableSetOf<String>()
+        val addedAudioUrls = mutableSetOf<String>()
+        val isOfflineMedia = currentStreamUrl.startsWith("file://") || currentCacheKey.isNotBlank()
 
         if (audioGroups.isNotEmpty()) {
             audioGroups.forEach { group ->
@@ -1085,17 +1233,24 @@ class CinemaPlayerActivity : AppCompatActivity() {
                         rawLang.equals("und", ignoreCase = true) ||
                         rawLang.equals("unknown", ignoreCase = true)
                     val normCode = when {
+                        totalEmbeddedAudio == 1 && !activeSingleLang.isNullOrBlank() -> activeSingleLang
                         !isUnknownLang -> normalizeLangCode(rawLang)
                         totalEmbeddedAudio == 1 -> primaryAudioLanguage
                         audioOptionIdx < hintTrackLangs.size -> hintTrackLangs[audioOptionIdx]
                         else -> ""
                     }
-                    val label = fmt.label ?: when {
-                        normCode.isNotBlank() -> "${languageDisplayName(normCode)}${if (audioOptionIdx == 0) " [Original]" else " (Track ${audioOptionIdx + 1})"}"
-                        else -> "Audio Track ${audioOptionIdx + 1}"
+                    val baseDisplay = when {
+                        normCode.isNotBlank() -> {
+                            val role = if (normCode == origAudioLang) "[Original]" else "(Dubbed)"
+                            "${languageDisplayName(normCode)} $role${if (isOfflineMedia) " · Offline" else ""}"
+                        }
+                        else -> fmt.label ?: "Audio Track ${audioOptionIdx + 1}"
                     }
+                    val label = if (totalEmbeddedAudio > 1 && fmt.label != null && normCode.isBlank()) fmt.label!! else baseDisplay
                     val isSelected = group.isTrackSelected(trackIdx)
                     if (isSelected) hasActiveEmbedded = true
+                    if (normCode.isNotBlank()) addedAudioCodes.add(normCode)
+                    addedAudioUrls.add(activeCleanUrl)
                     audioOptionIdx += 1
                     val audioCodes = if (normCode.isNotBlank()) {
                         listOfNotNull(normCode, toIso639Two(normCode)).toTypedArray()
@@ -1122,9 +1277,7 @@ class CinemaPlayerActivity : AppCompatActivity() {
             }
         }
 
-        // Expose deduplicated Audio languages from availableStreamsJson, preserving the chosen Pixel resolution
-        val activeCleanUrl = stripRemuxStartParam(currentStreamUrl)
-        val streamCandidates = parseStreamCandidates()
+        // Expose deduplicated Audio languages from availableStreamsJson (including dual-audio offline file:// variants)
         val langBuckets = linkedMapOf<String, MutableList<StreamCandidate>>()
 
         for (cand in streamCandidates) {
@@ -1136,6 +1289,7 @@ class CinemaPlayerActivity : AppCompatActivity() {
             langs.forEachIndexed { j, rawLang ->
                 val isUnknown = rawLang.isBlank() || rawLang.equals("und", ignoreCase = true) || rawLang.equals("unknown", ignoreCase = true)
                 val code = if (isUnknown) "und" else normalizeLangCode(rawLang)
+                if (code != "und" && addedAudioCodes.contains(code)) return@forEachIndexed
                 val bucketKey = if (cand.isRemux) {
                     "remux:$code:${cand.audioStreamIndex ?: j}"
                 } else if (code == "und") {
@@ -1161,26 +1315,31 @@ class CinemaPlayerActivity : AppCompatActivity() {
                 bucketKey.startsWith("remux:") -> bucketKey.removePrefix("remux:").substringBefore(":")
                 else -> "und"
             }
+            if (code != "und" && addedAudioCodes.contains(code)) continue
             val best = selectBestStreamForAudioAndPixels(
                 bucketCands,
                 if (code == "und") null else code,
                 selectedMaxHeight
             ) ?: bucketCands.firstOrNull() ?: continue
+            val cleanBestUrl = stripRemuxStartParam(best.url)
+            if (hasActiveEmbedded && addedAudioUrls.contains(cleanBestUrl)) continue
 
             val langDisplay = if (code == "und") "Audio Track ${audioOptionIdx + entries.size + 1}" else languageDisplayName(code)
-            val isOrig = code != "und" && code == normalizeLangCode(intent.getStringExtra(EXTRA_AUDIO_LANGUAGE) ?: "en")
+            val isOrig = code != "und" && code == origAudioLang
+            val offlineSuffix = if (best.url.startsWith("file://")) " · Offline" else ""
             val rowLabel = when {
                 code == "und" -> langDisplay
                 best.fmt.equals("mkv", ignoreCase = true) && !best.isRemux -> "$langDisplay (MKV)"
-                isOrig -> "$langDisplay [Original]"
-                else -> "$langDisplay (Dubbed)"
+                isOrig -> "$langDisplay [Original]$offlineSuffix"
+                else -> "$langDisplay (Dubbed)$offlineSuffix"
             }
-            val isSelected = stripRemuxStartParam(best.url) == activeCleanUrl && (code == "und" || primaryAudioLanguage == code)
+            val isSelected = cleanBestUrl == activeCleanUrl && (code == "und" || primaryAudioLanguage == code)
             val focusRank = when (code) {
                 "en" -> 0
                 "hi" -> 1
                 else -> 2
             }
+            if (code != "und") addedAudioCodes.add(code)
             entries.add(StreamAudioEntry(rowLabel, code, best, isSelected, focusRank))
         }
 
@@ -1338,6 +1497,31 @@ class CinemaPlayerActivity : AppCompatActivity() {
             }, chipParams())
         }
         card.addView(styleRow)
+
+        val syncRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(4), 0, 0)
+        }
+        syncRow.addView(TextView(this).apply {
+            text = "Sync  "
+            setTextColor(Color.parseColor("#B3B3B3"))
+            textSize = 12f
+        })
+        syncRow.addView(actionChip("-0.5s") {
+            applySubtitleSyncOffset(subtitleOffsetMs - 500L)
+        }, chipParams())
+        val syncLabel = if (subtitleOffsetMs > 0L) "+${subtitleOffsetMs / 1000.0}s" else "${subtitleOffsetMs / 1000.0}s"
+        syncRow.addView(actionChip(syncLabel) {
+            applySubtitleSyncOffset(0L)
+        }.apply {
+            setBackgroundColor(if (subtitleOffsetMs != 0L) Color.WHITE else Color.argb(45, 255, 255, 255))
+            setTextColor(if (subtitleOffsetMs != 0L) Color.BLACK else Color.WHITE)
+        }, chipParams())
+        syncRow.addView(actionChip("+0.5s") {
+            applySubtitleSyncOffset(subtitleOffsetMs + 500L)
+        }, chipParams())
+        card.addView(syncRow)
 
         modalContainer.addView(
             card,
@@ -1726,11 +1910,29 @@ class CinemaPlayerActivity : AppCompatActivity() {
         }
     }
 
+    private fun resolveActiveCandidateLanguage(
+        activeCleanUrl: String,
+        candidates: List<StreamCandidate>
+    ): String? {
+        val exact = candidates.firstOrNull { stripRemuxStartParam(it.url) == activeCleanUrl } ?: return null
+        val distinct = exact.audioTracks.map { normalizeLangCode(it) }.distinct()
+        return if (distinct.size == 1) distinct.first() else null
+    }
+
     private fun updateSubtitleStatusLabel(tracks: Tracks) {
         val activeAudioGroup = tracks.groups.firstOrNull { it.type == C.TRACK_TYPE_AUDIO && it.isSelected }
         val activeAudioIdx = activeAudioGroup?.let { g -> (0 until g.length).firstOrNull { g.isTrackSelected(it) } ?: 0 } ?: 0
         val activeAudio = activeAudioGroup?.getTrackFormat(activeAudioIdx)
-        val audioName = activeAudio?.label ?: languageDisplayName(activeAudio?.language ?: primaryAudioLanguage)
+        val totalEmbedded = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }.sumOf { it.length }
+        val activeCandLang = if (totalEmbedded <= 1) {
+            resolveActiveCandidateLanguage(stripRemuxStartParam(currentStreamUrl), parseStreamCandidates())
+        } else null
+        val audioName = when {
+            !activeCandLang.isNullOrBlank() -> languageDisplayName(activeCandLang)
+            activeAudio?.label != null -> activeAudio.label!!
+            !activeAudio?.language.isNullOrBlank() && !activeAudio!!.language.equals("und", true) -> languageDisplayName(activeAudio.language!!)
+            else -> languageDisplayName(primaryAudioLanguage)
+        }
         val textDisabled = player?.trackSelectionParameters?.disabledTrackTypes?.contains(C.TRACK_TYPE_TEXT) == true
         val activeSubGroup = if (!textDisabled) {
             tracks.groups.firstOrNull { it.type == C.TRACK_TYPE_TEXT && it.isSelected }

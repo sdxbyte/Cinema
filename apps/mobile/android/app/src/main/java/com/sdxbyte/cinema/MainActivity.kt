@@ -46,6 +46,10 @@ class MainActivity : BridgeActivity() {
             "cinema_autoplay_next_v1",
             "cinema_smart_downloads_v1",
             "cinema_wifi_only_downloads_v1",
+            "cinema_download_quality_v1",
+            "cinema_download_audio_mode_v1",
+            "cinema_active_profile_v1",
+            "cinema_profiles_v1",
             "cinema_server_url",
             "cinema_standalone_scrape_meta_v1"
         )

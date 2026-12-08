@@ -1204,6 +1204,16 @@ export function createCinemaApp(db: CinemaDatabase) {
     res.json({ progress: db.getUserWatchProgress(req.user!.id) });
   });
 
+  app.delete('/api/progress/:contentType/:contentId', requireAuth, (req: AuthenticatedRequest, res) => {
+    const typeParsed = z.enum(['movie', 'episode']).safeParse(req.params.contentType);
+    const contentId = String(req.params.contentId || '').trim();
+    if (!typeParsed.success || !contentId) {
+      return res.status(400).json({ error: 'Invalid contentType or contentId.' });
+    }
+    const removed = db.removeWatchProgress(req.user!.id, typeParsed.data, contentId);
+    return res.json({ removed });
+  });
+
   app.post('/api/watchlist/toggle', requireAuth, (req: AuthenticatedRequest, res) => {
     const schema = z.object({
       contentType: z.enum(['movie', 'series']),

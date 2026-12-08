@@ -2549,6 +2549,13 @@ export class CinemaDatabase {
     return rows.map((r) => this.mapProgress(r));
   }
 
+  removeWatchProgress(userId: string, contentType: 'movie' | 'episode', contentId: string): boolean {
+    const result = this.db
+      .prepare('DELETE FROM watch_progress WHERE user_id = ? AND content_type = ? AND content_id = ?')
+      .run(userId, contentType, contentId);
+    return result.changes > 0;
+  }
+
   getWatchlist(userId: string): Array<{ contentType: 'movie' | 'series'; contentId: string; createdAt: string }> {
     const rows = this.db
       .prepare('SELECT content_type, content_id, created_at FROM watchlists WHERE user_id = ? ORDER BY created_at DESC')

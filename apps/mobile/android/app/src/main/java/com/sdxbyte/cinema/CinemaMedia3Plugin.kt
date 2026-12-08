@@ -140,6 +140,29 @@ class CinemaMedia3Plugin : Plugin() {
             }
         }
 
+        val wifiOnly = call.getBoolean("wifiOnly") ?: false
+        val extraAudioList = mutableListOf<CinemaFastDownloader.ExtraAudioStreamSpec>()
+        val extraJs = call.getArray("extraAudioStreams")
+        if (extraJs != null) {
+            for (i in 0 until extraJs.length()) {
+                val eo = extraJs.optJSONObject(i) ?: continue
+                val exLang = eo.optString("languageCode", "").trim()
+                val exUrl = eo.optString("downloadUrl", "").trim()
+                if (exLang.isNotEmpty() && exUrl.isNotEmpty() && CinemaDownloadStore.isSafeDownloadUrl(exUrl)) {
+                    extraAudioList.add(
+                        CinemaFastDownloader.ExtraAudioStreamSpec(
+                            languageCode = exLang,
+                            label = eo.optString("label").takeIf { it.isNotBlank() },
+                            url = exUrl,
+                            format = eo.optString("format", "mp4"),
+                            qualityLabel = eo.optString("qualityLabel").takeIf { it.isNotBlank() },
+                            totalBytes = eo.optLong("totalBytes", 0L)
+                        )
+                    )
+                }
+            }
+        }
+
         if (CinemaFastDownloader.supportsProgressiveFastDownload(format, downloadUrl)) {
             CinemaFastDownloader.enqueue(
                 context = context,
@@ -157,7 +180,9 @@ class CinemaMedia3Plugin : Plugin() {
                 seriesId = call.getString("seriesId"),
                 seriesTitle = call.getString("seriesTitle"),
                 seasonNumber = call.getInt("seasonNumber"),
-                episodeNumber = call.getInt("episodeNumber")
+                episodeNumber = call.getInt("episodeNumber"),
+                wifiOnly = wifiOnly,
+                extraAudioStreams = extraAudioList
             )
         } else {
             val request = CinemaDownloadStore.buildRequest(assetId, downloadUrl, title)
@@ -233,6 +258,21 @@ class CinemaMedia3Plugin : Plugin() {
                 put("supportsParallelSegments", fast.supportsRanges)
                 put("localUri", fast.localPath ?: fast.url)
                 put("cacheKey", fast.assetId)
+                val extrasCompleted = fast.extraAudioStreams.filter { !it.localPath.isNullOrBlank() }
+                if (extrasCompleted.isNotEmpty()) {
+                    val exArr = JSArray()
+                    for (ex in extrasCompleted) {
+                        exArr.put(JSObject().apply {
+                            put("languageCode", ex.languageCode)
+                            ex.label?.let { put("label", it) }
+                            put("localUri", ex.localPath)
+                            put("format", ex.format)
+                            ex.qualityLabel?.let { put("qualityLabel", it) }
+                            put("fileSizeBytes", ex.totalBytes)
+                        })
+                    }
+                    put("extraAudioStreams", exArr)
+                }
                 fast.errorMessage?.let { put("errorMessage", it) }
                 put("subtitles", subsJs)
             })

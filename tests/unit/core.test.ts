@@ -66,6 +66,12 @@ import {
   authorizeStandalonePlaybackAsync,
   scrapeStandaloneCatalog,
 } from '../../src/lib/client-scraper.ts';
+import {
+  createHouseholdProfile,
+  getScopedGuestKey,
+  isKidsSafeMovie,
+  isKidsSafeSeries,
+} from '../../src/lib/profiles.ts';
 import { CinemaDatabase } from '../../packages/database/src/sqlite-store.ts';
 import type { MediaSource, MovieItem, SourceAdapterConfig } from '../../packages/shared/src/types.ts';
 
@@ -1264,8 +1270,70 @@ describe('Deterministic Recommendations, SQLite Migrations & Semver Updater Help
       expect(remainingIds.has(badShort.id)).toBe(false);
       // Haider (Hindi feature) remains
       expect(db.listMovies(false).some((m) => /Haider/i.test(m.title))).toBe(true);
+
+      // Watch progress removal clears Continue Watching entry cleanly
+      db.syncWatchProgress({
+        userId: actorId,
+        contentType: 'movie',
+        contentId: 'movie-remove-test',
+        positionSeconds: 420,
+        durationSeconds: 3600,
+        completed: false,
+        lastPlaybackAt: new Date().toISOString(),
+      });
+      expect(db.getUserWatchProgress(actorId).some((p) => p.contentId === 'movie-remove-test')).toBe(true);
+      expect(db.removeWatchProgress(actorId, 'movie', 'movie-remove-test')).toBe(true);
+      expect(db.getUserWatchProgress(actorId).some((p) => p.contentId === 'movie-remove-test')).toBe(false);
     } finally {
       db.close();
+    }
+  });
+
+  it('scopes guest library keys per household profile and enforces Kids Mode safety filters', () => {
+    expect(getScopedGuestKey('cinema_guest_watchlist_v1', 'primary')).toBe('cinema_guest_watchlist_v1');
+    expect(getScopedGuestKey('cinema_guest_watchlist_v1', 'kids')).toBe('cinema_guest_watchlist_v1__kids');
+
+    expect(
+      isKidsSafeMovie({
+        title: 'Jungle Adventure',
+        overview: 'Family animated expedition.',
+        genres: ['Animation', 'Family'],
+      }),
+    ).toBe(true);
+    expect(
+      isKidsSafeMovie({
+        title: 'Midnight Slasher',
+        overview: 'A brutal serial killer stalks the city.',
+        genres: ['Horror', 'Thriller'],
+      }),
+    ).toBe(false);
+    expect(
+      isKidsSafeSeries({
+        title: 'Space Explorers',
+        overview: 'Fun science adventure for everyone.',
+        genres: ['Sci-Fi', 'Adventure'],
+      }),
+    ).toBe(true);
+
+    const localMap = new Map<string, string>();
+    const prevWindow = (globalThis as unknown as { window?: unknown }).window;
+    (globalThis as unknown as { window: unknown }).window = {
+      localStorage: {
+        getItem: (k: string) => localMap.get(k) ?? null,
+        setItem: (k: string, v: string) => localMap.set(k, v),
+        removeItem: (k: string) => localMap.delete(k),
+      },
+    };
+    try {
+      const created = createHouseholdProfile('Aarav', false);
+      expect(created.created.id).toBe('aarav');
+      expect(created.profiles.some((p) => p.name === 'Aarav')).toBe(true);
+    } finally {
+      if (prevWindow === undefined) {
+        delete (globalThis as unknown as { window?: unknown }).window;
+      } else {
+        (globalThis as unknown as { window: unknown }).window = prevWindow;
+      }
     }
   });
 });

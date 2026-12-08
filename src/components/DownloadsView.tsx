@@ -22,8 +22,12 @@ interface DownloadsViewProps {
   entries: OfflineDownloadEntry[];
   smartDownloads?: boolean;
   wifiOnlyDownloads?: boolean;
+  downloadQuality?: 'standard' | 'high';
+  downloadAudioMode?: 'both' | 'en' | 'hi';
   onToggleSmartDownloads?: (enabled: boolean) => void;
   onToggleWifiOnly?: (enabled: boolean) => void;
+  onChangeDownloadQuality?: (quality: 'standard' | 'high') => void;
+  onChangeDownloadAudioMode?: (mode: 'both' | 'en' | 'hi') => void;
   onPause: (assetId: string) => void;
   onResumeOrRetry: (entry: OfflineDownloadEntry) => void;
   onDelete: (assetId: string) => void;
@@ -99,8 +103,12 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
   entries,
   smartDownloads = true,
   wifiOnlyDownloads = true,
+  downloadQuality = 'standard',
+  downloadAudioMode = 'both',
   onToggleSmartDownloads,
   onToggleWifiOnly,
+  onChangeDownloadQuality,
+  onChangeDownloadAudioMode,
   onPause,
   onResumeOrRetry,
   onDelete,
@@ -444,52 +452,115 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
         </div>
       </div>
 
-      {/* Netflix Smart Downloads Controls */}
-      {onToggleSmartDownloads && (
-        <div className="rounded-lg border border-white/[0.08] bg-[#181818] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-start gap-3">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[#e50914]/15 border border-[#e50914]/35 text-[#e50914]">
-              <Sparkles className="h-4 w-4" aria-hidden="true" />
-            </div>
-            <div>
-              <p className="text-sm font-semibold text-white">Smart Downloads</p>
-              <p className="text-xs text-[#b3b3b3]">
-                Deletes finished episodes and queues the next episode automatically{wifiOnlyDownloads ? ' on Wi-Fi' : ''}.
-              </p>
-            </div>
-          </div>
+      {/* Netflix Smart Downloads & Offline Audio/Quality Controls */}
+      {(onToggleSmartDownloads || onChangeDownloadQuality || onChangeDownloadAudioMode) && (
+        <div className="rounded-lg border border-white/[0.08] bg-[#181818] p-4 space-y-3.5">
+          {onToggleSmartDownloads && (
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[#e50914]/15 border border-[#e50914]/35 text-[#e50914]">
+                  <Sparkles className="h-4 w-4" aria-hidden="true" />
+                </div>
+                <div>
+                  <p className="text-sm font-semibold text-white">Smart Downloads</p>
+                  <p className="text-xs text-[#b3b3b3]">
+                    Deletes finished episodes and queues the next episode automatically{wifiOnlyDownloads ? ' on Wi-Fi' : ''}.
+                  </p>
+                </div>
+              </div>
 
-          <div className="flex flex-wrap items-center gap-3 shrink-0">
-            {onToggleWifiOnly && smartDownloads && (
-              <button
-                type="button"
-                role="switch"
-                aria-checked={wifiOnlyDownloads}
-                onClick={() => onToggleWifiOnly(!wifiOnlyDownloads)}
-                className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium transition-colors ${
-                  wifiOnlyDownloads
-                    ? 'border-white/30 bg-white/10 text-white'
-                    : 'border-white/10 bg-[#141414] text-zinc-400 hover:text-white'
-                }`}
-              >
-                <Wifi className="h-3.5 w-3.5" aria-hidden="true" />
-                Wi-Fi Only: {wifiOnlyDownloads ? 'On' : 'Off'}
-              </button>
-            )}
-            <button
-              type="button"
-              role="switch"
-              aria-checked={smartDownloads}
-              onClick={() => onToggleSmartDownloads(!smartDownloads)}
-              className={`min-h-[38px] rounded-md px-3.5 py-1.5 text-xs font-bold transition-colors ${
-                smartDownloads
-                  ? 'bg-[#e50914] text-white hover:bg-[#f40612]'
-                  : 'bg-white/10 text-zinc-300 hover:bg-white/20'
-              }`}
-            >
-              {smartDownloads ? 'On' : 'Off'}
-            </button>
-          </div>
+              <div className="flex flex-wrap items-center gap-3 shrink-0">
+                {onToggleWifiOnly && (
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={wifiOnlyDownloads}
+                    onClick={() => onToggleWifiOnly(!wifiOnlyDownloads)}
+                    className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium transition-colors ${
+                      wifiOnlyDownloads
+                        ? 'border-white/30 bg-white/10 text-white'
+                        : 'border-white/10 bg-[#141414] text-zinc-400 hover:text-white'
+                    }`}
+                  >
+                    <Wifi className="h-3.5 w-3.5" aria-hidden="true" />
+                    Wi-Fi Only: {wifiOnlyDownloads ? 'On' : 'Off'}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={smartDownloads}
+                  onClick={() => onToggleSmartDownloads(!smartDownloads)}
+                  className={`min-h-[38px] rounded-md px-3.5 py-1.5 text-xs font-bold transition-colors ${
+                    smartDownloads
+                      ? 'bg-[#e50914] text-white hover:bg-[#f40612]'
+                      : 'bg-white/10 text-zinc-300 hover:bg-white/20'
+                  }`}
+                >
+                  {smartDownloads ? 'On' : 'Off'}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {(onChangeDownloadQuality || onChangeDownloadAudioMode) && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-3 border-t border-white/[0.06]">
+              {onChangeDownloadQuality && (
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-[#b3b3b3]">Download Quality</span>
+                  <div className="inline-flex rounded-md border border-white/10 bg-[#141414] p-0.5">
+                    {(
+                      [
+                        { id: 'standard', label: 'Standard (Fast 720p)' },
+                        { id: 'high', label: 'High (1080p)' },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => onChangeDownloadQuality(opt.id)}
+                        className={`min-h-[34px] rounded px-2.5 py-1 text-xs font-semibold transition-colors ${
+                          downloadQuality === opt.id
+                            ? 'bg-white text-black'
+                            : 'text-zinc-300 hover:text-white'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {onChangeDownloadAudioMode && (
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-[#b3b3b3]">Offline Audio</span>
+                  <div className="inline-flex rounded-md border border-white/10 bg-[#141414] p-0.5">
+                    {(
+                      [
+                        { id: 'both', label: 'English + Hindi' },
+                        { id: 'en', label: 'English' },
+                        { id: 'hi', label: 'Hindi' },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => onChangeDownloadAudioMode(opt.id)}
+                        className={`min-h-[34px] rounded px-2.5 py-1 text-xs font-semibold transition-colors ${
+                          downloadAudioMode === opt.id
+                            ? 'bg-white text-black'
+                            : 'text-zinc-300 hover:text-white'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
 
