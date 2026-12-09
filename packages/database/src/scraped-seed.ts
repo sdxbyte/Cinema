@@ -1,54 +1,8 @@
-// Strictly verified Movies (>=40m) & Series (>=3 eps) with HD posters/backdrops across 2000-2026 & classics
+// Strictly verified English & Hindi spoken Movies (>=40m) & Series (>=3 eps) with HD posters/backdrops across 2000-2026 & classics
 import type { ScrapedMovieCandidate, ScrapedSeriesCandidate } from "../../../services/metadata/src/multi-scraper.ts";
 
 export const SCRAPED_SEED: { movies: ScrapedMovieCandidate[]; series: ScrapedSeriesCandidate[] } = {
   "movies": [
-    {
-      "externalRef": "ia-movie:the-shadows-edge-2025-720p",
-      "sourceSite": "Internet Archive",
-      "title": "The Shadows Edge 捕风追影☯ (720p)",
-      "overview": "The Shadow's Edge (simplified Chinese: 捕风追影 ; traditional Chinese: 捕風追影 ) is a 2025 action thriller film directed and written by Larry Yang . Co-produced by China and Hong Kong, the film is loosely adapted from the Hong Kong action thriller Eye in the Sky (2007) by Yau Nai-hoi . It stars Jackie Chan as a retired surveillance expert who returns to investigate a series of heists orchestrated by a long-time fugitive played by Tony Leung Ka-fai , and in turn he is joined by a rookie policewoman played by Zhang Zifeng . The cast also includes Ci Sha and Wen Junhui . The film entered pre-production",
-      "releaseYear": 2025,
-      "runtimeMinutes": 141,
-      "language": "en",
-      "posterUrl": "https://archive.org/download/the-shadows-edge-2025-720p/The%20Shadow's%20edge_itemimage.jpg",
-      "backdropUrl": "https://archive.org/download/the-shadows-edge-2025-720p/the-shadows-edge-2025-720p.thumbs/The%20Shadows%20Edge%20(2025)%20(720p)_005034.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://ia600709.us.archive.org/33/items/the-shadows-edge-2025-720p/The%20Shadows%20Edge%20(2025)%20(720p).mp4",
-      "format": "mp4",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 2027943260,
-      "durationSeconds": 8462,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "Internet Archive (Public Domain Feature Film)"
-    },
-    {
-      "externalRef": "ar-exa:mami-wata-2023",
-      "sourceSite": "Agent-Reach Exa",
-      "title": "Mami Wata (2023) : C.J. 'Fiery' Obasi",
-      "overview": "Highlights: Mami Wata (2023) : C.J. 'Fiery' Obasi : Free Download, Borrow, and Streaming : Internet Archive ## Video Item Preview # Mami Wata (2023) by : C.J. 'Fiery' Obasi Publication date : 2023 Topics : film Language : English Item Size : 27.5G In the oceanside village of Iyi, the revered Mama Efe acts as an intermediary between the people and the all-powerful water deity Mami Wata. But when a young boy is lost to a virus, Efe’s devoted but rebellious daughter Zinwe and skeptical protégé Pris",
-      "releaseYear": 2023,
-      "runtimeMinutes": 108,
-      "language": "en",
-      "posterUrl": "https://archive.org/download/mami-wata-2023/mami-wata-2023.jpg",
-      "backdropUrl": "https://archive.org/download/mami-wata-2023/mami-wata-2023.thumbs/Mami%20Wata%20(2023)%20USA%20Dekanalog%20Bluray_004320.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://ia601407.us.archive.org/29/items/mami-wata-2023/Mami%20Wata%20(2023)%20USA%20Dekanalog%20Bluray.mp4",
-      "format": "mp4",
-      "qualityLabel": "1080p",
-      "fileSizeBytes": 652502018,
-      "durationSeconds": 6451,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "Agent-Reach Exa / Internet Archive"
-    },
     {
       "externalRef": "ar-exa:glass.-onion.-a.-knives.-out.-mystery.-2022.-webrip.x-264-ion-10",
       "sourceSite": "Agent-Reach Exa",
@@ -68,29 +22,6 @@ export const SCRAPED_SEED: { movies: ScrapedMovieCandidate[]; series: ScrapedSer
       "qualityLabel": "720p",
       "fileSizeBytes": 1440029851,
       "durationSeconds": 8463,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "Agent-Reach Exa / Internet Archive"
-    },
-    {
-      "externalRef": "ar-exa:bubble-2022",
-      "sourceSite": "Agent-Reach Exa",
-      "title": "Bubble 2022",
-      "overview": "Highlights: Bubble 2022 : Free Download, Borrow, and Streaming : Internet Archive ## Video Item Preview # Bubble 2022 Gravity-defying bubbles rain down, cutting off Tokyo from the rest of the world. The city skyline becomes a playground for young people competing in parkour team battles. Hibiki plummets into the sea but is saved by a girl with mysterious powers.",
-      "releaseYear": 2022,
-      "runtimeMinutes": 101,
-      "language": "en",
-      "posterUrl": "https://archive.org/download/bubble-2022/bubble-2022.thumbs/Bubble%202022_002397.jpg",
-      "backdropUrl": "https://archive.org/download/bubble-2022/bubble-2022.thumbs/Bubble%202022_002397.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://dn720305.ca.archive.org/0/items/bubble-2022/Bubble%202022.mp4",
-      "format": "mp4",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 1093688114,
-      "durationSeconds": 6061,
       "subtitleUrl": null,
       "subtitles": [],
       "attributionText": "Agent-Reach Exa / Internet Archive"
@@ -211,29 +142,6 @@ export const SCRAPED_SEED: { movies: ScrapedMovieCandidate[]; series: ScrapedSer
       "attributionText": "Agent-Reach Exa / Internet Archive"
     },
     {
-      "externalRef": "ar-exa:love-me-love-me-not-2020-1080p-blu-ray",
-      "sourceSite": "Agent-Reach Exa",
-      "title": "Love Me, Love Me Not (2020)",
-      "overview": "Highlights: Love Me, Love Me Not (2020) : Free Download, Borrow, and Streaming : Internet Archive ... # Love Me, Love Me Not (2020) ## Video Item Preview remove-circle ... Begin playing at: EMBED <iframe src=\"https://archive.org/embed/love-me-love-me-not-2020-1080p-blu-ray\" width=\"560\" height=\"384\" frameborder=\"0\" webkitallowfullscreen=\"true\" mozallowfullscreen=\"true\" allowfullscreen></iframe> EMBED (for Archive.org item Description fields) [archiveorg love-me-love-me-not-2020-1080p-blu-ray widt",
-      "releaseYear": 2020,
-      "runtimeMinutes": 124,
-      "language": "en",
-      "posterUrl": "https://m.media-amazon.com/images/M/MV5BYTEzZjk5MmMtZTFlOS00MWZjLTk1NDEtNzM3MTQzNDZjODY0XkEyXkFqcGc@._V1_SX1000.jpg",
-      "backdropUrl": "https://archive.org/download/love-me-love-me-not-2020-1080p-blu-ray/love-me-love-me-not-2020-1080p-blu-ray.thumbs/Love%20Me%20Love%20Me%20Not%20(2020)%20%5B1080p%5D%20%5BBluRay%5D_000234.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://dn721807.ca.archive.org/0/items/love-me-love-me-not-2020-1080p-blu-ray/Love%20Me%20Love%20Me%20Not%20(2020)%20%5B1080p%5D%20%5BBluRay%5D.mp4",
-      "format": "mp4",
-      "qualityLabel": "1080p",
-      "fileSizeBytes": 2463159193,
-      "durationSeconds": 7468,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "Agent-Reach Exa / Internet Archive"
-    },
-    {
       "externalRef": "ar-exa:we-three-kings-2020-period-drama-bridgestone-faith-w",
       "sourceSite": "Agent-Reach Exa",
       "title": "We Three Kings (2020 Period Drama, Bridgestone, Faith) : Producer: Joseph J. Graber / Directors: Joseph J. Graber, Stacie Graber / Writers: Joseph J. Graber, Stacie Graber / Starri",
@@ -252,29 +160,6 @@ export const SCRAPED_SEED: { movies: ScrapedMovieCandidate[]; series: ScrapedSer
       "qualityLabel": "720p",
       "fileSizeBytes": 224634065,
       "durationSeconds": 3680,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "Agent-Reach Exa / Internet Archive"
-    },
-    {
-      "externalRef": "ar-exa:avistaz.to-metamorphosis-2019-1080p-fhdrip-aac-x-264-non-drm",
-      "sourceSite": "Agent-Reach Exa",
-      "title": "[avistaz.to] Metamorphosis (2019) 1080p FHDRip AAC X 264 Non DRM",
-      "overview": "Highlights: [avistaz.to] Metamorphosis ( 2019) 1080p FHDRip AAC X 264 Non DRM : Free Download, Borrow, and Streaming : Internet Archive ## Video Item Preview",
-      "releaseYear": 2019,
-      "runtimeMinutes": 113,
-      "language": "en",
-      "posterUrl": "https://archive.org/download/avistaz.to-metamorphosis-2019-1080p-fhdrip-aac-x-264-non-drm/avistaz.to-metamorphosis-2019-1080p-fhdrip-aac-x-264-non-drm.thumbs/Metamorphosis.2019.1080p.FHD-NonDRM_004014.jpg",
-      "backdropUrl": "https://archive.org/download/avistaz.to-metamorphosis-2019-1080p-fhdrip-aac-x-264-non-drm/avistaz.to-metamorphosis-2019-1080p-fhdrip-aac-x-264-non-drm.thumbs/Metamorphosis.2019.1080p.FHD-NonDRM_004014.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://dn721603.ca.archive.org/0/items/avistaz.to-metamorphosis-2019-1080p-fhdrip-aac-x-264-non-drm/Metamorphosis.2019.1080p.FHD-NonDRM.mp4",
-      "format": "mp4",
-      "qualityLabel": "1080p",
-      "fileSizeBytes": 4612629717,
-      "durationSeconds": 6773,
       "subtitleUrl": null,
       "subtitles": [],
       "attributionText": "Agent-Reach Exa / Internet Archive"
@@ -303,29 +188,6 @@ export const SCRAPED_SEED: { movies: ScrapedMovieCandidate[]; series: ScrapedSer
       "attributionText": "Agent-Reach Exa / Internet Archive"
     },
     {
-      "externalRef": "ar-exa:Bulbule-20200624webm",
-      "sourceSite": "Agent-Reach Exa",
-      "title": "Bulbule-20200624",
-      "overview": "Highlights: Bulbule-20200624 : Free Download, Borrow, and Streaming : Internet Archive An account of love, loss and longing, located in the context of a state-run de-addiction community clinic in Trilokpuri, a resettlement colony in East Delhi. Award winner at Jakarta and screened at festivals in Kochi and Seattle, among others. / / Directed by Iram Ghufran | 2018 / Producer and Commissioning Editor: Rajiv Mehrotra / / Iram Ghufran is an award winning filmmaker whose work has been shown in sever",
-      "releaseYear": 2018,
-      "runtimeMinutes": 49,
-      "language": "en",
-      "posterUrl": "https://archive.org/download/Bulbule-20200624webm/Bulbule-20200624webm.thumbs/Bulbule-20200624_001857.jpg",
-      "backdropUrl": "https://archive.org/download/Bulbule-20200624webm/Bulbule-20200624webm.thumbs/Bulbule-20200624_001857.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://dn720405.ca.archive.org/0/items/Bulbule-20200624webm/Bulbule-20200624.mp4",
-      "format": "mp4",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 304006206,
-      "durationSeconds": 2929,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "Agent-Reach Exa / Internet Archive"
-    },
-    {
       "externalRef": "ar-exa:ever-after-high-thronecoming-full-movie-easter-special-official-ever-after-high",
       "sourceSite": "Agent-Reach Exa",
       "title": "Ever After High | Thronecoming | Full Movie | EASTER SPECIAL | Official Ever After High : Ever After High",
@@ -349,29 +211,6 @@ export const SCRAPED_SEED: { movies: ScrapedMovieCandidate[]; series: ScrapedSer
       "attributionText": "Agent-Reach Exa / Internet Archive"
     },
     {
-      "externalRef": "ia-movie:TAPAS1",
-      "sourceSite": "Internet Archive",
-      "title": "TAPAS 1",
-      "overview": "Please subscribe our channel .",
-      "releaseYear": 2017,
-      "runtimeMinutes": 65,
-      "language": "hi",
-      "posterUrl": "https://m.media-amazon.com/images/M/MV5BMTQ2NDk1NzcxNl5BMl5BanBnXkFtZTgwODA3NTAzMTE@._V1_SX1000.jpg",
-      "backdropUrl": "https://m.media-amazon.com/images/M/MV5BMTQ2NDk1NzcxNl5BMl5BanBnXkFtZTgwODA3NTAzMTE@._V1_SX1000.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://dn711109.ca.archive.org/0/items/TAPAS1/TAPAS%201.mp4",
-      "format": "mp4",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 506160403,
-      "durationSeconds": 3904,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "Internet Archive (Public Domain Feature Film)"
-    },
-    {
       "externalRef": "ar-exa:teenage-kicks-2016-movie",
       "sourceSite": "Agent-Reach Exa",
       "title": "Teenage Kicks (Full Movie) : Craig Boreham",
@@ -390,29 +229,6 @@ export const SCRAPED_SEED: { movies: ScrapedMovieCandidate[]; series: ScrapedSer
       "qualityLabel": "720p",
       "fileSizeBytes": 659282942,
       "durationSeconds": 5781,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "Agent-Reach Exa / Internet Archive"
-    },
-    {
-      "externalRef": "ar-exa:vimeo-189016018",
-      "sourceSite": "Agent-Reach Exa",
-      "title": "NOTHING TO HIDE - The documentary about surveillance and you : NOTHING TO HIDE - documentary",
-      "overview": "Highlights: ## Video Item Preview # NOTHING TO HIDE - The documentary about surveillance and you by : NOTHING TO HIDE - documentary Publication date : 2016-10-26 Topics : Vimeo, video, Item Size : 5.3G \"Eye-opening\" (Forbes), \"Passionating\" (Les Inrocks), \"Very interesting... scary movie\" (France 24) NOTHING TO HIDE (Oct. 2016) is an independent documentary dealing with surveillance and its acceptance by the general public through the \"I have nothing to hide\" argument. Creative Commons release (",
-      "releaseYear": 2016,
-      "runtimeMinutes": 86,
-      "language": "en",
-      "posterUrl": "https://archive.org/download/vimeo-189016018/NOTHING_TO_HIDE_-_The_documentary_about_surveillance_and_you-189016018.jpg",
-      "backdropUrl": "https://archive.org/download/vimeo-189016018/NOTHING_TO_HIDE_-_The_documentary_about_surveillance_and_you-189016018.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://dn710604.ca.archive.org/0/items/vimeo-189016018/NOTHING_TO_HIDE_-_The_documentary_about_surveillance_and_you-189016018.mp4",
-      "format": "mp4",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 5258861669,
-      "durationSeconds": 5160,
       "subtitleUrl": null,
       "subtitles": [],
       "attributionText": "Agent-Reach Exa / Internet Archive"
@@ -632,42 +448,6 @@ export const SCRAPED_SEED: { movies: ScrapedMovieCandidate[]; series: ScrapedSer
       "attributionText": "Internet Archive (Public Domain Feature Film)"
     },
     {
-      "externalRef": "ar-exa:a-separation-2011",
-      "sourceSite": "Agent-Reach Exa",
-      "title": "A Separation (2011)",
-      "overview": "Highlights: # A Separation (2011) by Asghar Farhadi Publication date 2011 Topics Film Language Persian Item Size 2.0G From Letterboxd: \"A married couple are faced with a difficult decision - to improve the life of their child by moving to another country or to stay in Iran and look after a deteriorating parent who has Alzheimer’s disease.\" Addeddate 2023-07-11 12:45:45 Color color Identifier a-separation-2011 Scanner Internet Archive HTML5 Uploader 1.7.0 Sound sound Year 2011 ## Add Review Revie",
-      "releaseYear": 2011,
-      "runtimeMinutes": 123,
-      "language": "en",
-      "posterUrl": "https://m.media-amazon.com/images/M/MV5BMDM0ZWRmMzctM2M5ZS00ZjU0LWIxN2MtNWNlNGY1ZDhjMDVhXkEyXkFqcGc@._V1_SX1000.jpg",
-      "backdropUrl": "https://archive.org/download/a-separation-2011/a-separation-2011.thumbs/A.Separation.2011.1080p.BluRay.x264-%5BYTS.AM%5D_006123.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://dn720307.ca.archive.org/0/items/a-separation-2011/A.Separation.2011.mp4",
-      "format": "mp4",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 2107943944,
-      "durationSeconds": 7385,
-      "subtitleUrl": "https://archive.org/download/a-separation-2011/A.Separation.2011.eng.srt",
-      "subtitles": [
-        {
-          "languageCode": "en",
-          "label": "English",
-          "format": "srt",
-          "url": "https://archive.org/download/a-separation-2011/A.Separation.2011.eng.srt"
-        },
-        {
-          "languageCode": "vi",
-          "label": "Vietnamese",
-          "format": "srt",
-          "url": "https://archive.org/download/a-separation-2011/A.Separation.2011.vie.srt"
-        }
-      ],
-      "attributionText": "Agent-Reach Exa / Internet Archive"
-    },
-    {
       "externalRef": "ia-movie:rockstar-2011",
       "sourceSite": "Internet Archive",
       "title": "Rockstar (2011)",
@@ -813,52 +593,6 @@ export const SCRAPED_SEED: { movies: ScrapedMovieCandidate[]; series: ScrapedSer
       "attributionText": "Public Domain Free IMDb / Internet Archive"
     },
     {
-      "externalRef": "ar-exa:animal-kingdom-david-michod-2010-spa",
-      "sourceSite": "Agent-Reach Exa",
-      "title": "Animal Kingdom ( David Michôd, 2010) SPA : David Michôd",
-      "overview": "Highlights: Animal Kingdom ( David Michôd, 2010) SPA : David Michôd : Free Download, Borrow, and Streaming : Internet Archive by : David Michôd Publication date : 2010-02-02 Topics : Thriller, Drama, Cine negro, Crimen, Familia, Neo-noir Language : English Item Size : 5.8G Tras la muerte de su madre, Joshua “J” Cody, tiene que trasladarse a casa de su abuela Janine, que vive en Melbourne con sus tres hijos, Andrew, Darren y Craig, todos implicados en negocios ilegales. Inevitablemente, el chico",
-      "releaseYear": 2010,
-      "runtimeMinutes": 109,
-      "language": "en",
-      "posterUrl": "https://archive.org/download/animal-kingdom-david-michod-2010-spa/animal-kingdom-david-michod-2010-spa.thumbs/Animal%20kingdom%20(David%20Mich%C3%B4d%2C%202010)_006174.jpg",
-      "backdropUrl": "https://archive.org/download/animal-kingdom-david-michod-2010-spa/animal-kingdom-david-michod-2010-spa.thumbs/Animal%20kingdom%20(David%20Mich%C3%B4d%2C%202010)_006174.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://dn720409.ca.archive.org/0/items/animal-kingdom-david-michod-2010-spa/Animal%20kingdom%20(David%20Mich%C3%B4d%2C%202010)%20SPA.mp4",
-      "format": "mp4",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 1545477919,
-      "durationSeconds": 6513,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "Agent-Reach Exa / Internet Archive"
-    },
-    {
-      "externalRef": "ia-movie:goodbye.-mr.-cool.-2001.-chinese.-720pb-z-flix-co",
-      "sourceSite": "Internet Archive",
-      "title": "Goodbye, Mr. Cool (2001)",
-      "overview": "Goodbye.Mr.Cool.2001.CHINESE.720pb_zFlix CO",
-      "releaseYear": 2001,
-      "runtimeMinutes": 119,
-      "language": "en",
-      "posterUrl": "https://m.media-amazon.com/images/M/MV5BMzZlNjFmNzYtYmEwMC00MDUzLWIxNDEtYTkwZmU1ZjliMjc5XkEyXkFqcGc@._V1_SX1000.jpg",
-      "backdropUrl": "https://archive.org/download/goodbye.-mr.-cool.-2001.-chinese.-720pb-z-flix-co/goodbye.-mr.-cool.-2001.-chinese.-720pb-z-flix-co.thumbs/2019/Adventure.Of.The.King.2010.CHINESE.1080p_zFlix%20CO_005544.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://dn720402.ca.archive.org/0/items/goodbye.-mr.-cool.-2001.-chinese.-720pb-z-flix-co/2020/01%20-%20China%20-%202020/Knock.Out.2020.1080p_zFlix%20CO.mp4",
-      "format": "mp4",
-      "qualityLabel": "1080p",
-      "fileSizeBytes": 2365899050,
-      "durationSeconds": 7166,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "Internet Archive (Public Domain Feature Film)"
-    },
-    {
       "externalRef": "gh-pd:dom-25409-manufacturingconsentnoamchomsk",
       "sourceSite": "GitHub Public Domain Index",
       "title": "Manufacturing Consent: Noam Chomsky and the Media",
@@ -942,36 +676,6 @@ export const SCRAPED_SEED: { movies: ScrapedMovieCandidate[]; series: ScrapedSer
       "attributionText": "Public Domain Free IMDb / Internet Archive"
     },
     {
-      "externalRef": "gh-pd:HeadHunter",
-      "sourceSite": "GitHub Public Domain Index",
-      "title": "The Head Hunter",
-      "overview": "Curated public-domain feature film from Public Domain Free IMDb & Internet Archive.",
-      "releaseYear": 1982,
-      "runtimeMinutes": 91,
-      "language": "en",
-      "posterUrl": "https://m.media-amazon.com/images/M/MV5BOWZhNTU0YjUtMDEzZi00MDkyLTk5NGQtMDg3M2JmMmU5NDhiXkEyXkFqcGc@._V1_SX1000.jpg",
-      "backdropUrl": "https://m.media-amazon.com/images/M/MV5BOWZhNTU0YjUtMDEzZi00MDkyLTk5NGQtMDg3M2JmMmU5NDhiXkEyXkFqcGc@._V1_SX1000.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://dn710602.ca.archive.org/0/items/HeadHunter/headhunter.mp4",
-      "format": "mp4",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 568768513,
-      "durationSeconds": 5486,
-      "subtitleUrl": "https://archive.org/download/HeadHunter/headhunter.asr.srt",
-      "subtitles": [
-        {
-          "languageCode": "en",
-          "label": "English",
-          "format": "srt",
-          "url": "https://archive.org/download/HeadHunter/headhunter.asr.srt"
-        }
-      ],
-      "attributionText": "Public Domain Free IMDb / Internet Archive"
-    },
-    {
       "externalRef": "gh-pd:LandOfLookBehind",
       "sourceSite": "GitHub Public Domain Index",
       "title": "Land of Look Behind",
@@ -1000,96 +704,6 @@ export const SCRAPED_SEED: { movies: ScrapedMovieCandidate[]; series: ScrapedSer
         }
       ],
       "attributionText": "Public Domain Free IMDb / Internet Archive"
-    },
-    {
-      "externalRef": "gh-pd:TheManWhoSavedTheWorldturkishStarWars1982",
-      "sourceSite": "GitHub Public Domain Index",
-      "title": "Dünyayı Kurtaran Adam",
-      "overview": "Curated public-domain feature film from Public Domain Free IMDb & Internet Archive.",
-      "releaseYear": 1982,
-      "runtimeMinutes": 92,
-      "language": "en",
-      "posterUrl": "https://archive.org/download/TheManWhoSavedTheWorldturkishStarWars1982/TurkishLionmanCompressed-desktop.png",
-      "backdropUrl": "https://archive.org/download/TheManWhoSavedTheWorldturkishStarWars1982/TurkishLionmanCompressed-desktop.png",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://dn720707.ca.archive.org/0/items/TheManWhoSavedTheWorldturkishStarWars1982/TurkishLionmanCompressed-desktop.mp4",
-      "format": "mp4",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 576648065,
-      "durationSeconds": 5541,
-      "subtitleUrl": "https://archive.org/download/TheManWhoSavedTheWorldturkishStarWars1982/TurkishLionmanCompressed-desktop.asr.srt",
-      "subtitles": [
-        {
-          "languageCode": "en",
-          "label": "English",
-          "format": "srt",
-          "url": "https://archive.org/download/TheManWhoSavedTheWorldturkishStarWars1982/TurkishLionmanCompressed-desktop.asr.srt"
-        }
-      ],
-      "attributionText": "Public Domain Free IMDb / Internet Archive"
-    },
-    {
-      "externalRef": "gh-pd:TheGuyWithTheSecretKungFu",
-      "sourceSite": "GitHub Public Domain Index",
-      "title": "The Guy with the Secret Kung Fu",
-      "overview": "Curated public-domain feature film from Public Domain Free IMDb & Internet Archive.",
-      "releaseYear": 1981,
-      "runtimeMinutes": 85,
-      "language": "en",
-      "posterUrl": "https://m.media-amazon.com/images/M/MV5BNjQyYWU3ZjYtMTRkMy00OGU1LTk4YzAtODczODAzMmYzNzY5XkEyXkFqcGc@._V1_SX1000.jpg",
-      "backdropUrl": "https://m.media-amazon.com/images/M/MV5BNjQyYWU3ZjYtMTRkMy00OGU1LTk4YzAtODczODAzMmYzNzY5XkEyXkFqcGc@._V1_SX1000.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://dn800307.us.archive.org/0/items/TheGuyWithTheSecretKungFu/TheGuyWithSecretKungFu.mp4",
-      "format": "mp4",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 688019802,
-      "durationSeconds": 5111,
-      "subtitleUrl": "https://archive.org/download/TheGuyWithTheSecretKungFu/TheGuyWithSecretKungFu.asr.srt",
-      "subtitles": [
-        {
-          "languageCode": "en",
-          "label": "English",
-          "format": "srt",
-          "url": "https://archive.org/download/TheGuyWithTheSecretKungFu/TheGuyWithSecretKungFu.asr.srt"
-        }
-      ],
-      "attributionText": "Public Domain Free IMDb / Internet Archive"
-    },
-    {
-      "externalRef": "wikiflix:Q1459428",
-      "sourceSite": "WikiFlix",
-      "title": "Virus",
-      "overview": "WikiFlix (Wikidata Q1459428) curated feature film.",
-      "releaseYear": 1980,
-      "runtimeMinutes": 156,
-      "language": "ja",
-      "posterUrl": "https://m.media-amazon.com/images/M/MV5BZjUwZDNjMWYtNjljMS00OTY4LWI0MmMtMTVlMmMyYWM2ZjQwXkEyXkFqcGc@._V1_SX1000.jpg",
-      "backdropUrl": "https://m.media-amazon.com/images/M/MV5BZjUwZDNjMWYtNjljMS00OTY4LWI0MmMtMTVlMmMyYWM2ZjQwXkEyXkFqcGc@._V1_SX1000.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://dn800303.us.archive.org/0/items/VirusFukkatsuNoHi1980/Virus_Fukkatsu_no_hi.mp4",
-      "format": "mp4",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 916389143,
-      "durationSeconds": 9375,
-      "subtitleUrl": "https://archive.org/download/VirusFukkatsuNoHi1980/Virus_Fukkatsu_no_hi.asr.srt",
-      "subtitles": [
-        {
-          "languageCode": "hi",
-          "label": "Hindi",
-          "format": "srt",
-          "url": "https://archive.org/download/VirusFukkatsuNoHi1980/Virus_Fukkatsu_no_hi.asr.srt"
-        }
-      ],
-      "attributionText": "WikiFlix / Internet Archive (Public Domain)"
     },
     {
       "externalRef": "ar-exa:10.1979.full.movie",
@@ -1233,36 +847,6 @@ export const SCRAPED_SEED: { movies: ScrapedMovieCandidate[]; series: ScrapedSer
         }
       ],
       "attributionText": "Internet Archive (Public Domain Feature Film)"
-    },
-    {
-      "externalRef": "wikiflix:Q477687",
-      "sourceSite": "WikiFlix",
-      "title": "Fantastic Planet",
-      "overview": "WikiFlix (Wikidata Q477687) curated feature film.",
-      "releaseYear": 1973,
-      "runtimeMinutes": 72,
-      "language": "fr",
-      "posterUrl": "https://archive.org/download/fantastic-planet__1973/fp.jpeg",
-      "backdropUrl": "https://archive.org/download/fantastic-planet__1973/fantastic-planet__1973.thumbs/Fantastic.Planet.1973.DUBBED.REMASTERED.1080p.BluRay.H264.AAC_001554.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Sci-Fi"
-      ],
-      "streamUrl": "https://dn720702.ca.archive.org/0/items/fantastic-planet__1973/Fantastic.Planet.1973.DUBBED.REMASTERED.1080p.BluRay.H264.AAC.mp4",
-      "format": "mp4",
-      "qualityLabel": "1080p",
-      "fileSizeBytes": 1477828220,
-      "durationSeconds": 4336,
-      "subtitleUrl": "https://archive.org/download/fantastic-planet__1973/3_English.srt",
-      "subtitles": [
-        {
-          "languageCode": "en",
-          "label": "English",
-          "format": "srt",
-          "url": "https://archive.org/download/fantastic-planet__1973/3_English.srt"
-        }
-      ],
-      "attributionText": "WikiFlix / Internet Archive (Public Domain)"
     },
     {
       "externalRef": "ia-movie:fantastic-planet__1973",
@@ -1777,42 +1361,6 @@ export const SCRAPED_SEED: { movies: ScrapedMovieCandidate[]; series: ScrapedSer
       "attributionText": "Internet Archive (Public Domain Feature Film)"
     },
     {
-      "externalRef": "wikiflix:Q743203",
-      "sourceSite": "WikiFlix",
-      "title": "Late Spring",
-      "overview": "WikiFlix (Wikidata Q743203) curated feature film.",
-      "releaseYear": 1949,
-      "runtimeMinutes": 110,
-      "language": "ja",
-      "posterUrl": "https://m.media-amazon.com/images/M/MV5BOTAxZjZhOTctY2E1Yi00MTFmLWEzOWEtZGNhYzkwNjdiZTYyXkEyXkFqcGc@._V1_SX1000.jpg",
-      "backdropUrl": "https://commons.wikimedia.org/wiki/Special:FilePath/Banshu%2001.jpg?width=1280",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://ia600902.us.archive.org/17/items/pai-e-filha-1949-8-2/PAI%20E%20FILHA%20(1949)%20%5B8%2C2%5D.mp4",
-      "format": "mp4",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 1835352585,
-      "durationSeconds": 6603,
-      "subtitleUrl": "https://archive.org/download/pai-e-filha-1949-8-2/PAI%20E%20FILHA%20(1949)%20%5B8%2C2%5D.en.srt",
-      "subtitles": [
-        {
-          "languageCode": "en",
-          "label": "English",
-          "format": "srt",
-          "url": "https://archive.org/download/pai-e-filha-1949-8-2/PAI%20E%20FILHA%20(1949)%20%5B8%2C2%5D.en.srt"
-        },
-        {
-          "languageCode": "pt",
-          "label": "Portuguese",
-          "format": "srt",
-          "url": "https://archive.org/download/pai-e-filha-1949-8-2/PAI%20E%20FILHA%20(1949)%20%5B8%2C2%5D.pt.srt"
-        }
-      ],
-      "attributionText": "WikiFlix / Internet Archive (Public Domain)"
-    },
-    {
       "externalRef": "ia-movie:TheBigCatH.264ForVideoPodcasting",
       "sourceSite": "Internet Archive",
       "title": "The Big Cat",
@@ -2071,15 +1619,8 @@ export const SCRAPED_SEED: { movies: ScrapedMovieCandidate[]; series: ScrapedSer
       "qualityLabel": "720p",
       "fileSizeBytes": 432588081,
       "durationSeconds": 4156,
-      "subtitleUrl": "https://archive.org/download/08Mr.WiseGuy/08-Mr.%20Wise%20Guy.autogenerated.vtt",
-      "subtitles": [
-        {
-          "languageCode": "mr",
-          "label": "Marathi",
-          "format": "vtt",
-          "url": "https://archive.org/download/08Mr.WiseGuy/08-Mr.%20Wise%20Guy.autogenerated.vtt"
-        }
-      ],
+      "subtitleUrl": null,
+      "subtitles": [],
       "attributionText": "Internet Archive (Public Domain Feature Film)"
     },
     {
@@ -2142,36 +1683,6 @@ export const SCRAPED_SEED: { movies: ScrapedMovieCandidate[]; series: ScrapedSer
         }
       ],
       "attributionText": "Internet Archive (Public Domain Feature Film)"
-    },
-    {
-      "externalRef": "wikiflix:Q204212",
-      "sourceSite": "WikiFlix",
-      "title": "Rebecca",
-      "overview": "WikiFlix (Wikidata Q204212) curated feature film.",
-      "releaseYear": 1940,
-      "runtimeMinutes": 131,
-      "language": "en",
-      "posterUrl": "https://m.media-amazon.com/images/M/MV5BYTI0MjUyODAtZTBkNC00MmIwLWFlNmYtMWE3ZmJlOWJjM2QyXkEyXkFqcGc@._V1_SX1000.jpg",
-      "backdropUrl": "https://commons.wikimedia.org/wiki/Special:FilePath/Rebecca%20(1939%20poster).jpeg?width=1280",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://dn710805.ca.archive.org/0/items/1940rebecaalfredhitchcock/1940%20-%20Rebeca%20-%20Alfred%20Hitchcock-c.mp4",
-      "format": "mp4",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 941181830,
-      "durationSeconds": 7842,
-      "subtitleUrl": "https://archive.org/download/1940rebecaalfredhitchcock/1940%20-%20Rebeca%20-%20Alfred%20Hitchcock-c.autogenerated.vtt",
-      "subtitles": [
-        {
-          "languageCode": "en",
-          "label": "English",
-          "format": "vtt",
-          "url": "https://archive.org/download/1940rebecaalfredhitchcock/1940%20-%20Rebeca%20-%20Alfred%20Hitchcock-c.autogenerated.vtt"
-        }
-      ],
-      "attributionText": "WikiFlix / Internet Archive (Public Domain)"
     },
     {
       "externalRef": "ia-movie:TheFlyingDeuces",
@@ -2304,29 +1815,6 @@ export const SCRAPED_SEED: { movies: ScrapedMovieCandidate[]; series: ScrapedSer
       "attributionText": "WikiFlix / Internet Archive (Public Domain)"
     },
     {
-      "externalRef": "wikiflix:Q193570",
-      "sourceSite": "WikiFlix",
-      "title": "Boulevard der Dämmerung",
-      "overview": "WikiFlix (Wikidata Q193570) curated feature film.",
-      "releaseYear": 1950,
-      "runtimeMinutes": 110,
-      "language": "en",
-      "posterUrl": "https://commons.wikimedia.org/wiki/Special:FilePath/Sunset%20Boulevard%20(1950%20poster).jpg?width=1280",
-      "backdropUrl": "https://archive.org/download/SunsetBoulevard1950/SunsetBoulevard1950.thumbs/Sunset%20Boulevard%20(1950)_000781.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://dn720006.ca.archive.org/0/items/SunsetBoulevard1950/Sunset%20Boulevard%20(1950).mp4",
-      "format": "mp4",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 741319352,
-      "durationSeconds": 6618,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "WikiFlix / Internet Archive (Public Domain)"
-    },
-    {
       "externalRef": "wikiflix:Q208632",
       "sourceSite": "WikiFlix",
       "title": "It Happened One Night",
@@ -2345,52 +1833,6 @@ export const SCRAPED_SEED: { movies: ScrapedMovieCandidate[]; series: ScrapedSer
       "qualityLabel": "720p",
       "fileSizeBytes": 847964245,
       "durationSeconds": 6317,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "WikiFlix / Internet Archive (Public Domain)"
-    },
-    {
-      "externalRef": "wikiflix:Q374172",
-      "sourceSite": "WikiFlix",
-      "title": "The Kid",
-      "overview": "WikiFlix (Wikidata Q374172) feature film streamed from Wikimedia Commons.",
-      "releaseYear": 1921,
-      "runtimeMinutes": 70,
-      "language": "en",
-      "posterUrl": "https://m.media-amazon.com/images/M/MV5BNjkxMzY1NTQtN2YwOS00NmIwLTlkNTMtMjNkMzk1ZTk3ZDU2XkEyXkFqcGc@._V1_SX1000.jpg",
-      "backdropUrl": "https://commons.wikimedia.org/wiki/Special:FilePath/Chaplin%20The%20Kid.jpg?width=1280",
-      "rating": 7.7,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://upload.wikimedia.org/wikipedia/commons/e/ea/The_Kid_%281921%29.webm?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
-      "format": "webm",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 4100279219,
-      "durationSeconds": 4196,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "WikiFlix / Wikimedia Commons (Public Domain)"
-    },
-    {
-      "externalRef": "wikiflix:Q272036",
-      "sourceSite": "WikiFlix",
-      "title": "Wings",
-      "overview": "WikiFlix (Wikidata Q272036) curated feature film.",
-      "releaseYear": 1927,
-      "runtimeMinutes": 144,
-      "language": "en",
-      "posterUrl": "https://commons.wikimedia.org/wiki/Special:FilePath/Wings%20(1927)%20poster.jpg?width=1280",
-      "backdropUrl": "https://archive.org/download/wings.-1927.720p.-blu-ray.x-264.-yify/wings.-1927.720p.-blu-ray.x-264.-yify.thumbs/Wings.1927.720p.BluRay.x264.YIFY_001434.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://dn720308.ca.archive.org/0/items/wings.-1927.720p.-blu-ray.x-264.-yify/Wings.1927.720p.BluRay.x264.YIFY.mp4",
-      "format": "mp4",
-      "qualityLabel": "1080p",
-      "fileSizeBytes": 1028924772,
-      "durationSeconds": 8658,
       "subtitleUrl": null,
       "subtitles": [],
       "attributionText": "WikiFlix / Internet Archive (Public Domain)"
@@ -2419,36 +1861,13 @@ export const SCRAPED_SEED: { movies: ScrapedMovieCandidate[]; series: ScrapedSer
       "attributionText": "WikiFlix / Wikimedia Commons (Public Domain)"
     },
     {
-      "externalRef": "cinemata:lOjc4JKsa",
-      "sourceSite": "Cinemata",
-      "title": "Taguri: The Kites of Sulu",
-      "overview": "Director: Dempster Samarista Cinematographer: Regiben Romana Producers: Behar Tahil, Darwin Absari, Bianca Balbuena Editor: Clarence Sison",
-      "releaseYear": 2026,
-      "runtimeMinutes": 74,
-      "language": "en",
-      "posterUrl": "https://m.media-amazon.com/images/M/MV5BOTM3YTZmZTEtMTFkMy00OGQ0LTk4MjYtZjY3NGM3YmQ2NTExXkEyXkFqcGc@._V1_SX1000.jpg",
-      "backdropUrl": "https://cinemata.org/media/original/thumbnails/user/malikmata/1ccc77d4bfbd428c8428ab4893e9bfb9_tmyms7K.TaguriTheKitesofSulu.mp4.jpg?v=1787892828866",
-      "rating": 7.6,
-      "genres": [
-        "Documentary"
-      ],
-      "streamUrl": "https://cinemata.org/media/encoded/7/malikmata/1ccc77d4bfbd428c8428ab4893e9bfb9.1ccc77d4bfbd428c8428ab4893e9bfb9.TaguriTheKitesofSulu.mp4.mp4?v=1787892828866",
-      "format": "mp4",
-      "qualityLabel": "1080p",
-      "fileSizeBytes": 2563455958,
-      "durationSeconds": 4429,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "Cinemata Open Cinema Archive (FMHY)"
-    },
-    {
       "externalRef": "cinemata:XH28cQvvp",
       "sourceSite": "Cinemata",
       "title": "Turup",
       "overview": "{72 mins | Hindi with English subtitles| India | 2017}",
       "releaseYear": 2026,
       "runtimeMinutes": 72,
-      "language": "en",
+      "language": "hi",
       "posterUrl": "https://cinemata.org/media/original/thumbnails/user/KritiFilmClub/d18e70d28dea45bc853a3404c472b5e2_kl7hPfO.Turup_Checkmate.mp4.jpg?v=1785154835249",
       "backdropUrl": "https://cinemata.org/media/original/thumbnails/user/KritiFilmClub/d18e70d28dea45bc853a3404c472b5e2_kl7hPfO.Turup_Checkmate.mp4.jpg?v=1785154835249",
       "rating": 7.6,
@@ -2459,52 +1878,6 @@ export const SCRAPED_SEED: { movies: ScrapedMovieCandidate[]; series: ScrapedSer
       "format": "mp4",
       "qualityLabel": "1080p",
       "fileSizeBytes": 1747504786,
-      "durationSeconds": 4310,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "Cinemata Open Cinema Archive (FMHY)"
-    },
-    {
-      "externalRef": "cinemata:7SkRjLhhL",
-      "sourceSite": "Cinemata",
-      "title": "Song for My Children",
-      "overview": "Feature film from Cinemata open cinema archive.",
-      "releaseYear": 2026,
-      "runtimeMinutes": 99,
-      "language": "en",
-      "posterUrl": "https://m.media-amazon.com/images/M/MV5BMjJhMmI5MGEtNjcwNi00ZDZjLThhODItMjE1ZDM3MjJlNDg5XkEyXkFqcGc@._V1_SX1000.jpg",
-      "backdropUrl": "https://cinemata.org/media/original/thumbnails/user/negerifilms/cf9427fe792249859713d2c793fa2d13_nP77Hvz.SONGFORMYCHILDREN.mp4.jpg?v=1791769017931",
-      "rating": 7.6,
-      "genres": [
-        "Documentary"
-      ],
-      "streamUrl": "https://cinemata.org/media/encoded/7/negerifilms/cf9427fe792249859713d2c793fa2d13.cf9427fe792249859713d2c793fa2d13.SONGFORMYCHILDREN.mp4.mp4?v=1791769017931",
-      "format": "mp4",
-      "qualityLabel": "1080p",
-      "fileSizeBytes": 2088537169,
-      "durationSeconds": 5910,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "Cinemata Open Cinema Archive (FMHY)"
-    },
-    {
-      "externalRef": "cinemata:8UcpN8UEZ",
-      "sourceSite": "Cinemata",
-      "title": "Turup (Checkmate)",
-      "overview": "Production Credits Producer: Rinchin and Hassath Story, Script, Screenplay: Rinchin and Maheen Mirza Cinematography: Maheen Mirza Editing: Puloma Pal Sound Design: Bigyna Bhushan Dahal Production Design: Sanjay Raraiya, Priyanka Gaikwad, Tina Sharma Music: Dev Narayan Saroliya, Kaluram Bamniya, Narayanji Delmia, Sangeeta Lahiri Shrivastav Direction: Ektara Collective Principal Cast: Moulina Midde, Anil Singh, Madhu Bhagat, Syed Saim Ali, Nidhi Qazi, Hariram Darshyamkar, Aakash Jhamra, Kuldeep Arakka, Sheela Rawat, Abhinav Kumar, Deepak Nema, Hasanuddin, Madhu Dhurve, Geeta Dhrve, Preeti Jagat,",
-      "releaseYear": 2026,
-      "runtimeMinutes": 72,
-      "language": "en",
-      "posterUrl": "https://m.media-amazon.com/images/M/MV5BYzAwYmFjYzQtNjAzMy00ODRkLWIxZjYtZmIwYTk3ZjRmYTk2XkEyXkFqcGc@._V1_SX1000.jpg",
-      "backdropUrl": "https://cinemata.org/media/original/thumbnails/user/EktaraCollective/Turup_Poster.jpg?v=1794381869634",
-      "rating": 7.6,
-      "genres": [
-        "Documentary"
-      ],
-      "streamUrl": "https://cinemata.org/media/encoded/7/EktaraCollective/0e015d5d4c254e84bec8c578758230f7.0e015d5d4c254e84bec8c578758230f7.Turup_Checkmate.mp4.mp4?v=1794381869634",
-      "format": "mp4",
-      "qualityLabel": "1080p",
-      "fileSizeBytes": 1747124835,
       "durationSeconds": 4310,
       "subtitleUrl": null,
       "subtitles": [],
@@ -2757,15 +2130,8 @@ export const SCRAPED_SEED: { movies: ScrapedMovieCandidate[]; series: ScrapedSer
       "qualityLabel": "720p",
       "fileSizeBytes": 703840279,
       "durationSeconds": 6773,
-      "subtitleUrl": "https://archive.org/download/Cyrano_DeBergerac/Cyrano_De_Bergerac.asr.srt",
-      "subtitles": [
-        {
-          "languageCode": "de",
-          "label": "German",
-          "format": "srt",
-          "url": "https://archive.org/download/Cyrano_DeBergerac/Cyrano_De_Bergerac.asr.srt"
-        }
-      ],
+      "subtitleUrl": null,
+      "subtitles": [],
       "attributionText": "Agent-Reach Jina Reader / Public Domain Film Directory"
     },
     {
@@ -2891,52 +2257,6 @@ export const SCRAPED_SEED: { movies: ScrapedMovieCandidate[]; series: ScrapedSer
       "attributionText": "Public Domain Free IMDb / Internet Archive"
     },
     {
-      "externalRef": "cinemata:2Umnidx6C",
-      "sourceSite": "Cinemata",
-      "title": "YANAN",
-      "overview": "A film by Mae U. Caralde",
-      "releaseYear": 2026,
-      "runtimeMinutes": 62,
-      "language": "en",
-      "posterUrl": "https://cinemata.org/media/original/thumbnails/user/mucaralde/LovethePoor_yanan.jpg?v=1783343952249",
-      "backdropUrl": "https://cinemata.org/media/original/thumbnails/user/mucaralde/LovethePoor_yanan.jpg?v=1783343952249",
-      "rating": 7.6,
-      "genres": [
-        "Documentary"
-      ],
-      "streamUrl": "https://cinemata.org/media/hls/d90af87a12944b2fb359b251c3a92c97/master.m3u8?v=d90af87a12944b2fb359b251c3a92c97",
-      "format": "hls",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 0,
-      "durationSeconds": 3714,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "Cinemata Open Cinema Archive (FMHY)"
-    },
-    {
-      "externalRef": "cinemata:LEjtO3x2B",
-      "sourceSite": "Cinemata",
-      "title": "Hate You, Love You, Summer by Ryan Vladimir V. Mendoza",
-      "overview": "Feature film from Cinemata open cinema archive.",
-      "releaseYear": 2025,
-      "runtimeMinutes": 45,
-      "language": "en",
-      "posterUrl": "https://cinemata.org/media/original/thumbnails/user/CCPFBNMD/6cbe8b746a414da09cf1052eedde1d6b_la0BSHn.HateYouLoveYouSummer_RyanVladimirMendozaRyanVladimirMendoza.mp4.jpg?v=1783343959148",
-      "backdropUrl": "https://cinemata.org/media/original/thumbnails/user/CCPFBNMD/6cbe8b746a414da09cf1052eedde1d6b_la0BSHn.HateYouLoveYouSummer_RyanVladimirMendozaRyanVladimirMendoza.mp4.jpg?v=1783343959148",
-      "rating": 7.6,
-      "genres": [
-        "Documentary"
-      ],
-      "streamUrl": "https://cinemata.org/media/encoded/7/CCPFBNMD/6cbe8b746a414da09cf1052eedde1d6b.6cbe8b746a414da09cf1052eedde1d6b.HateYouLoveYouSummer_RyanVladimirMendozaRyanVladimirMendoza.mp4.mp4?v=1783343959148",
-      "format": "mp4",
-      "qualityLabel": "1080p",
-      "fileSizeBytes": 879195100,
-      "durationSeconds": 2705,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "Cinemata Open Cinema Archive (FMHY)"
-    },
-    {
       "externalRef": "retroflix:a-town-like-alice-1956",
       "sourceSite": "RetroFlix",
       "title": "A Town Like Alice",
@@ -2978,29 +2298,6 @@ export const SCRAPED_SEED: { movies: ScrapedMovieCandidate[]; series: ScrapedSer
       "qualityLabel": "720p",
       "fileSizeBytes": 1775708527,
       "durationSeconds": 12900,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "Agent-Reach Exa / Internet Archive"
-    },
-    {
-      "externalRef": "ar-exa:tino-tonitini-meets-the-hunchback-of-notre-dame-full-movie",
-      "sourceSite": "Agent-Reach Exa",
-      "title": "Tino Tonitini Meets The Hunchback of Notre Dame (Full Movie) : Sonic876",
-      "overview": "Highlights: Tino Tonitini Meets The Hunchback of Notre Dame (Full Movie) : Sonic876 : Free Download, Borrow, and Streaming : Internet Archive by : Sonic876 Publication date : 2023-06-21 Topics : Pooh's Adventures, Tino's Adventures, Tino's Adventures Item Size : 3.6G Here's the full movie of Tino Tonitini Meets The Hunchback of Notre Dame.",
-      "releaseYear": 2023,
-      "runtimeMinutes": 128,
-      "language": "en",
-      "posterUrl": "https://archive.org/download/tino-tonitini-meets-the-hunchback-of-notre-dame-full-movie/tino-tonitini-meets-the-hunchback-of-notre-dame-full-movie.thumbs/Tino%20Tonitini%20Meets%20The%20Hunchback%20of%20Notre%20Dame%20(Full%20Movie)_000834.jpg",
-      "backdropUrl": "https://archive.org/download/tino-tonitini-meets-the-hunchback-of-notre-dame-full-movie/tino-tonitini-meets-the-hunchback-of-notre-dame-full-movie.thumbs/Tino%20Tonitini%20Meets%20The%20Hunchback%20of%20Notre%20Dame%20(Full%20Movie)_000834.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://dn721900.ca.archive.org/0/items/tino-tonitini-meets-the-hunchback-of-notre-dame-full-movie/Tino%20Tonitini%20Meets%20The%20Hunchback%20of%20Notre%20Dame%20(Full%20Movie).mp4",
-      "format": "mp4",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 744253672,
-      "durationSeconds": 7675,
       "subtitleUrl": null,
       "subtitles": [],
       "attributionText": "Agent-Reach Exa / Internet Archive"
@@ -3102,29 +2399,6 @@ export const SCRAPED_SEED: { movies: ScrapedMovieCandidate[]; series: ScrapedSer
           "url": "https://archive.org/download/01EastSideKids/01-East%20Side%20Kids.autogenerated.vtt"
         }
       ],
-      "attributionText": "Internet Archive (Public Domain Feature Film)"
-    },
-    {
-      "externalRef": "ia-movie:goodbyeamerica2006",
-      "sourceSite": "Internet Archive",
-      "title": "Goodbye, America",
-      "overview": "A Sergio Oksman film.",
-      "releaseYear": 2006,
-      "runtimeMinutes": 72,
-      "language": "en",
-      "posterUrl": "https://m.media-amazon.com/images/M/MV5BNGNkZDAxNmUtOGUzZC00YmExLTg0YjYtMTE2OWI0YmQ3ZjRiXkEyXkFqcGc@._V1_SX1000.jpg",
-      "backdropUrl": "https://m.media-amazon.com/images/M/MV5BNGNkZDAxNmUtOGUzZC00YmExLTg0YjYtMTE2OWI0YmQ3ZjRiXkEyXkFqcGc@._V1_SX1000.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://dn710805.ca.archive.org/0/items/goodbyeamerica2006/67_goodbyeam00233rica._documental_..._290f3ORIG.mp4",
-      "format": "mp4",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 450633300,
-      "durationSeconds": 4330,
-      "subtitleUrl": null,
-      "subtitles": [],
       "attributionText": "Internet Archive (Public Domain Feature Film)"
     },
     {
@@ -3265,36 +2539,6 @@ export const SCRAPED_SEED: { movies: ScrapedMovieCandidate[]; series: ScrapedSer
       "attributionText": "Internet Archive (Public Domain Feature Film)"
     },
     {
-      "externalRef": "gh-pd:StarWreckInThePirkining",
-      "sourceSite": "GitHub Public Domain Index",
-      "title": "Star Wreck: In the Pirkinning",
-      "overview": "Curated public-domain feature film from Public Domain Free IMDb & Internet Archive.",
-      "releaseYear": 2005,
-      "runtimeMinutes": 104,
-      "language": "en",
-      "posterUrl": "https://m.media-amazon.com/images/M/MV5BMTk4MjQzNjA3NV5BMl5BanBnXkFtZTcwODkwMTEzMQ@@._V1_SX1000.jpg",
-      "backdropUrl": "https://m.media-amazon.com/images/M/MV5BMTk4MjQzNjA3NV5BMl5BanBnXkFtZTcwODkwMTEzMQ@@._V1_SX1000.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://dn601203.us.archive.org/0/items/StarWreckInThePirkining/StarWreck_512kb.mp4",
-      "format": "mp4",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 451124058,
-      "durationSeconds": 6212,
-      "subtitleUrl": "https://archive.org/download/StarWreckInThePirkining/StarWreck.asr.srt",
-      "subtitles": [
-        {
-          "languageCode": "en",
-          "label": "English",
-          "format": "srt",
-          "url": "https://archive.org/download/StarWreckInThePirkining/StarWreck.asr.srt"
-        }
-      ],
-      "attributionText": "Public Domain Free IMDb / Internet Archive"
-    },
-    {
       "externalRef": "gh-pd:The_Corporation_",
       "sourceSite": "GitHub Public Domain Index",
       "title": "The Corporation",
@@ -3318,121 +2562,6 @@ export const SCRAPED_SEED: { movies: ScrapedMovieCandidate[]; series: ScrapedSer
       "attributionText": "Public Domain Free IMDb / Internet Archive"
     },
     {
-      "externalRef": "gh-pd:lavorare_con_lentezza_radio_alice",
-      "sourceSite": "GitHub Public Domain Index",
-      "title": "Lavorare con lentezza",
-      "overview": "Curated public-domain feature film from Public Domain Free IMDb & Internet Archive.",
-      "releaseYear": 2004,
-      "runtimeMinutes": 108,
-      "language": "en",
-      "posterUrl": "https://archive.org/download/lavorare_con_lentezza_radio_alice/lavorare_con_lentezza_radio_alice.thumbs/lavorareconlentezza_002640.jpg",
-      "backdropUrl": "https://archive.org/download/lavorare_con_lentezza_radio_alice/lavorare_con_lentezza_radio_alice.thumbs/lavorareconlentezza_002640.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://dn600302.us.archive.org/0/items/lavorare_con_lentezza_radio_alice/lavorareconlentezza_512kb.mp4",
-      "format": "mp4",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 469478033,
-      "durationSeconds": 6466,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "Public Domain Free IMDb / Internet Archive"
-    },
-    {
-      "externalRef": "cinemata:VhdiMA4Vd",
-      "sourceSite": "Cinemata",
-      "title": "The Only Time I See You is When I Close My Eyes  by Shawn Jophi Diao",
-      "overview": "Feature film from Cinemata open cinema archive.",
-      "releaseYear": 2025,
-      "runtimeMinutes": 40,
-      "language": "en",
-      "posterUrl": "https://cinemata.org/media/original/thumbnails/user/CCPFBNMD/2a54a990d20744d3b93f6af2a3428cf6_GXv72Q3.TheonlytimeicouldseeyouiswhenmyeyesareclosedDiaoshawnjophirexfordShawnJophiRexfordDiao.mp4.jpg?v=1783343920322",
-      "backdropUrl": "https://cinemata.org/media/original/thumbnails/user/CCPFBNMD/2a54a990d20744d3b93f6af2a3428cf6_GXv72Q3.TheonlytimeicouldseeyouiswhenmyeyesareclosedDiaoshawnjophirexfordShawnJophiRexfordDiao.mp4.jpg?v=1783343920322",
-      "rating": 7.6,
-      "genres": [
-        "Documentary"
-      ],
-      "streamUrl": "https://cinemata.org/media/encoded/7/CCPFBNMD/2a54a990d20744d3b93f6af2a3428cf6.2a54a990d20744d3b93f6af2a3428cf6.TheonlytimeicouldseeyouiswhenmyeyesareclosedDiaoshawnjophirexfordShawnJophiRexfordDiao.mp4.mp4?v=1783343920322",
-      "format": "mp4",
-      "qualityLabel": "1080p",
-      "fileSizeBytes": 1160926943,
-      "durationSeconds": 2401,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "Cinemata Open Cinema Archive (FMHY)"
-    },
-    {
-      "externalRef": "cinemata:iGUfAZFIA",
-      "sourceSite": "Cinemata",
-      "title": "Lilim by Paul John Bautista",
-      "overview": "Feature film from Cinemata open cinema archive.",
-      "releaseYear": 2025,
-      "runtimeMinutes": 42,
-      "language": "en",
-      "posterUrl": "https://cinemata.org/media/original/thumbnails/user/CCPFBNMD/6bab3b87096b4d7abe7d32bd6115c920_bVIZT4v.LILIM_PaulJohnBautistaPaulJohnBautista.mp4.jpg?v=1783343902205",
-      "backdropUrl": "https://cinemata.org/media/original/thumbnails/user/CCPFBNMD/6bab3b87096b4d7abe7d32bd6115c920_bVIZT4v.LILIM_PaulJohnBautistaPaulJohnBautista.mp4.jpg?v=1783343902205",
-      "rating": 7.6,
-      "genres": [
-        "Documentary"
-      ],
-      "streamUrl": "https://cinemata.org/media/encoded/10/CCPFBNMD/6bab3b87096b4d7abe7d32bd6115c920.6bab3b87096b4d7abe7d32bd6115c920.LILIM_PaulJohnBautistaPaulJohnBautista.mp4.mp4?v=1783343902205",
-      "format": "mp4",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 533117022,
-      "durationSeconds": 2522,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "Cinemata Open Cinema Archive (FMHY)"
-    },
-    {
-      "externalRef": "cinemata:mQKH5vhuk",
-      "sourceSite": "Cinemata",
-      "title": "Mga Nakabuhing Agi-Agi by Kristian Sendon Cordero",
-      "overview": "Feature film from Cinemata open cinema archive.",
-      "releaseYear": 2025,
-      "runtimeMinutes": 160,
-      "language": "en",
-      "posterUrl": "https://cinemata.org/media/original/thumbnails/user/CCPFBNMD/987a7d5fb4a74e70aa822fa869d8cba0_C4FiNuk.MGANAKABUHINGAGIAGICOMPRESSED.mp4.jpg?v=1783343903750",
-      "backdropUrl": "https://cinemata.org/media/original/thumbnails/user/CCPFBNMD/987a7d5fb4a74e70aa822fa869d8cba0_C4FiNuk.MGANAKABUHINGAGIAGICOMPRESSED.mp4.jpg?v=1783343903750",
-      "rating": 7.6,
-      "genres": [
-        "Documentary"
-      ],
-      "streamUrl": "https://cinemata.org/media/encoded/7/CCPFBNMD/987a7d5fb4a74e70aa822fa869d8cba0.987a7d5fb4a74e70aa822fa869d8cba0.MGANAKABUHINGAGIAGICOMPRESSED.mp4.mp4?v=1783343903750",
-      "format": "mp4",
-      "qualityLabel": "1080p",
-      "fileSizeBytes": 2328844457,
-      "durationSeconds": 9596,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "Cinemata Open Cinema Archive (FMHY)"
-    },
-    {
-      "externalRef": "retroflix:iga-ninpocho-1982",
-      "sourceSite": "RetroFlix",
-      "title": "Iga ninpôchô",
-      "overview": "Classic public-domain film indexed on RetroFlix (FMHY).",
-      "releaseYear": null,
-      "runtimeMinutes": 102,
-      "language": "en",
-      "posterUrl": "https://archive.org/download/iga-ninpocho-1982/iga-ninpocho-1982.thumbs/Iga%20ninp%C3%B4ch%C3%B4%20(1982)_001794.jpg",
-      "backdropUrl": "https://archive.org/download/iga-ninpocho-1982/iga-ninpocho-1982.thumbs/Iga%20ninp%C3%B4ch%C3%B4%20(1982)_001794.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://dn711208.ca.archive.org/0/items/iga-ninpocho-1982/Iga%20ninp%C3%B4ch%C3%B4%20(1982).mp4",
-      "format": "mp4",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 636885272,
-      "durationSeconds": 6135,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "RetroFlix / Internet Archive (FMHY)"
-    },
-    {
       "externalRef": "retroflix:house-of-mystery-1934",
       "sourceSite": "RetroFlix",
       "title": "House of Mystery",
@@ -3454,36 +2583,6 @@ export const SCRAPED_SEED: { movies: ScrapedMovieCandidate[]; series: ScrapedSer
       "subtitleUrl": null,
       "subtitles": [],
       "attributionText": "RetroFlix / Internet Archive (FMHY)"
-    },
-    {
-      "externalRef": "ar-exa:water-lilies-2007",
-      "sourceSite": "Agent-Reach Exa",
-      "title": "Water Lilies (Celine Sciamma, 2007)",
-      "overview": "Highlights: # Water Lilies (Celine Sciamma, 2007) by Celine Sciamma Topics English soft subbed, Adele Haenel Language French Item Size 1,021.9M Water Liles w/subs Naissance des Pieuvres Addeddate 2024-07-27 12:13:17 Color color Identifier water-lilies-2007 Scanner Internet Archive HTML5 Uploader 1.7.0 Sound sound ## Add Review Reviews 12,525 Views 24 Favorites # DOWNLOAD OPTIONS 2 files H.264 IA BACK 499.0M Water Lilies (2007).ia.mp4 10.7M Water Lilies Naissance des pieuvres Deleted Scenes.ia.mp",
-      "releaseYear": 2007,
-      "runtimeMinutes": 80,
-      "language": "en",
-      "posterUrl": "https://archive.org/download/water-lilies-2007/water-lilies-2007.thumbs/Water%20Lilies%20(2007)_000716.jpg",
-      "backdropUrl": "https://archive.org/download/water-lilies-2007/water-lilies-2007.thumbs/Water%20Lilies%20(2007)_000716.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://dn710205.ca.archive.org/0/items/water-lilies-2007/Water%20Lilies%20(2007).mp4",
-      "format": "mp4",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 523209130,
-      "durationSeconds": 4811,
-      "subtitleUrl": "https://archive.org/download/water-lilies-2007/Water%20Lilies%20(2007).srt",
-      "subtitles": [
-        {
-          "languageCode": "en",
-          "label": "English",
-          "format": "srt",
-          "url": "https://archive.org/download/water-lilies-2007/Water%20Lilies%20(2007).srt"
-        }
-      ],
-      "attributionText": "Agent-Reach Exa / Internet Archive"
     },
     {
       "externalRef": "ar-exa:flatland_a_film_by_ladd_ehlinger_jr",
@@ -3527,29 +2626,6 @@ export const SCRAPED_SEED: { movies: ScrapedMovieCandidate[]; series: ScrapedSer
       "qualityLabel": "720p",
       "fileSizeBytes": 450776820,
       "durationSeconds": 4337,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "Agent-Reach Exa / Internet Archive"
-    },
-    {
-      "externalRef": "ar-exa:can-film-archive",
-      "sourceSite": "Agent-Reach Exa",
-      "title": "Canadian Film Archive",
-      "overview": "Highlights: ## Video Item Preview # Canadian Film Archive An archive of Canadian films. Reviews (6) H.264 Uplevel BACK 528.9M ... download 96 files H.264 IA Uplevel BACK 2.3G 100 Days In The Jungle (2002).ia.mp4 download 1.2G 3 Seasons (2009).ia.mp4 download 1.4G A Beachcombers Christmas (2004).ia.mp4 download 1.6G ... 1.8G A Silent Love (2004).ia.mp4 download 1.5G A Windigo Tale (2010).ia.mp4 download 1.3G Angel at Sea (2009).ia.mp4 download 1.5G ... CADAVERS (2009).ia.mp4 download 974.9M Child",
-      "releaseYear": 2002,
-      "runtimeMinutes": 126,
-      "language": "en",
-      "posterUrl": "https://archive.org/download/can-film-archive/can-film-archive.thumbs/Call%20of%20the%20Wild%20-%20Dog%20of%20the%20Yukon%20(1997)_005295.jpg",
-      "backdropUrl": "https://archive.org/download/can-film-archive/can-film-archive.thumbs/Call%20of%20the%20Wild%20-%20Dog%20of%20the%20Yukon%20(1997)_005295.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://dn720703.ca.archive.org/0/items/can-film-archive/Machine%20Gun%20Molly%20(2004).mp4",
-      "format": "mp4",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 4223571067,
-      "durationSeconds": 7539,
       "subtitleUrl": null,
       "subtitles": [],
       "attributionText": "Agent-Reach Exa / Internet Archive"
@@ -3642,29 +2718,6 @@ export const SCRAPED_SEED: { movies: ScrapedMovieCandidate[]; series: ScrapedSer
       "qualityLabel": "720p",
       "fileSizeBytes": 749491825,
       "durationSeconds": 7474,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "Agent-Reach Exa / Internet Archive"
-    },
-    {
-      "externalRef": "ar-exa:PyarKiJeetNannuDochukunduvate2018720pHindiHDRipconvertVideoOnline.com",
-      "sourceSite": "Agent-Reach Exa",
-      "title": "Pyar Ki Jeet ( Nannu Dochukunduvate) (2018) 720p Hindi HDRip (convert Video Online.com)",
-      "overview": "Highlights: Pyar Ki Jeet ( Nannu Dochukunduvate) ( 2018) 720p Hindi HDRip (convert Video Online.com) : Free Download, Borrow, and Streaming : Internet Archive ## Video Item Preview",
-      "releaseYear": 2018,
-      "runtimeMinutes": 139,
-      "language": "hi",
-      "posterUrl": "https://archive.org/download/PyarKiJeetNannuDochukunduvate2018720pHindiHDRipconvertVideoOnline.com/PyarKiJeetNannuDochukunduvate2018720pHindiHDRipconvertVideoOnline.com.thumbs/Pyar%20ki%20jeet%20(Nannu%20Dochukunduvate)%20(2018)%20720p%20-%20Hindi%20-%20HDRip%20(convert-video-online.com)_001375.jpg",
-      "backdropUrl": "https://archive.org/download/PyarKiJeetNannuDochukunduvate2018720pHindiHDRipconvertVideoOnline.com/PyarKiJeetNannuDochukunduvate2018720pHindiHDRipconvertVideoOnline.com.thumbs/Pyar%20ki%20jeet%20(Nannu%20Dochukunduvate)%20(2018)%20720p%20-%20Hindi%20-%20HDRip%20(convert-video-online.com)_001375.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://dn801202.us.archive.org/0/items/PyarKiJeetNannuDochukunduvate2018720pHindiHDRipconvertVideoOnline.com/Pyar%20ki%20jeet%20(Nannu%20Dochukunduvate)%20(2018)%20720p%20-%20Hindi%20-%20HDRip%20(convert-video-online.com).mp4",
-      "format": "mp4",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 862563350,
-      "durationSeconds": 8329,
       "subtitleUrl": null,
       "subtitles": [],
       "attributionText": "Agent-Reach Exa / Internet Archive"
@@ -4015,29 +3068,6 @@ export const SCRAPED_SEED: { movies: ScrapedMovieCandidate[]; series: ScrapedSer
       "attributionText": "RetroFlix / Internet Archive (FMHY)"
     },
     {
-      "externalRef": "ar-jina:DasTestamentDesDr.MabuseFritzLang1933",
-      "sourceSite": "Agent-Reach Jina",
-      "title": "DasTestamentDesDr.MabuseFritzLang1933",
-      "overview": "Public-domain or open-license feature film archived at Internet Archive.",
-      "releaseYear": null,
-      "runtimeMinutes": 121,
-      "language": "en",
-      "posterUrl": "https://archive.org/download/DasTestamentDesDr.MabuseFritzLang1933/231_box_348x490_original.jpg",
-      "backdropUrl": "https://archive.org/download/DasTestamentDesDr.MabuseFritzLang1933/231_box_348x490_original.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://dn710709.ca.archive.org/0/items/DasTestamentDesDr.MabuseFritzLang1933/Das%20Testament%20des%20Dr.%20Mabuse%20(Fritz%20Lang%2C%201933).mp4",
-      "format": "mp4",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 1481517279,
-      "durationSeconds": 7263,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "Agent-Reach Jina Reader / Public Domain Film Directory"
-    },
-    {
       "externalRef": "ar-jina:The-Wild-Ride",
       "sourceSite": "Agent-Reach Jina",
       "title": "The Wild Ride",
@@ -4111,29 +3141,6 @@ export const SCRAPED_SEED: { movies: ScrapedMovieCandidate[]; series: ScrapedSer
           "url": "https://archive.org/download/utopia/Utopia.asr.srt"
         }
       ],
-      "attributionText": "Agent-Reach Jina Reader / Public Domain Film Directory"
-    },
-    {
-      "externalRef": "ar-jina:cco_virus",
-      "sourceSite": "Agent-Reach Jina",
-      "title": "cco virus",
-      "overview": "Public-domain or open-license feature film archived at Internet Archive.",
-      "releaseYear": null,
-      "runtimeMinutes": 103,
-      "language": "en",
-      "posterUrl": "https://archive.org/download/cco_virus/cco_virus.thumbs/ccoPublicDomainVirus_006060.jpg",
-      "backdropUrl": "https://archive.org/download/cco_virus/cco_virus.thumbs/ccoPublicDomainVirus_006060.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://dn801200.us.archive.org/0/items/cco_virus/ccoPublicDomainVirus.mp4",
-      "format": "mp4",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 643511835,
-      "durationSeconds": 6183,
-      "subtitleUrl": null,
-      "subtitles": [],
       "attributionText": "Agent-Reach Jina Reader / Public Domain Film Directory"
     },
     {
@@ -4526,29 +3533,6 @@ export const SCRAPED_SEED: { movies: ScrapedMovieCandidate[]; series: ScrapedSer
       "attributionText": "Internet Archive (Public Domain Feature Film)"
     },
     {
-      "externalRef": "ia-movie:ChelovekskinoapparatomManWithAMovieCamera",
-      "sourceSite": "Internet Archive",
-      "title": "Chelovek s kinoapparatom (Man With A Movie Camera)",
-      "overview": "Dziga Vertov's Man With A Movie Camera is considered one of the most innovative and influential films of the silent era. Startlingly modern, this film utilizes a groundbreaking style of rapid editing and incorporates innumerable other cinematic effects to create a work of amazing power and energy. Film pioneer Dziga Vertov uses all the cinematic techniques available at the time - dissolves, split screen, slow motion and freeze frames. This movie is silent! But here are some music that i think fit to it The Drum & Bass from Digibeat Music and the groovy sound from Centerpole If you know of musi",
-      "releaseYear": 1929,
-      "runtimeMinutes": 67,
-      "language": "en",
-      "posterUrl": "https://upload.wikimedia.org/wikipedia/commons/f/f6/Man_with_a_movie_camera_1929_2.png?utm_source=en.wikipedia.org&utm_campaign=api&utm_content=thumbnail_unscaled",
-      "backdropUrl": "https://archive.org/download/ChelovekskinoapparatomManWithAMovieCamera/ChelovekskinoapparatomManWithAMovieCamera.thumbs/Chelovek_s_kino-apparatom_003960.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://dn600305.us.archive.org/0/items/ChelovekskinoapparatomManWithAMovieCamera/Chelovek_s_kino-apparatom_512kb.mp4",
-      "format": "mp4",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 257515942,
-      "durationSeconds": 4009,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "Internet Archive (Public Domain Feature Film)"
-    },
-    {
       "externalRef": "ia-movie:AStarIsBorn",
       "sourceSite": "Internet Archive",
       "title": "A Star Is Born",
@@ -4625,52 +3609,6 @@ export const SCRAPED_SEED: { movies: ScrapedMovieCandidate[]; series: ScrapedSer
       "attributionText": "Internet Archive (Public Domain Feature Film)"
     },
     {
-      "externalRef": "wikiflix:Q214723",
-      "sourceSite": "WikiFlix",
-      "title": "Goldrausch",
-      "overview": "WikiFlix (Wikidata Q214723) feature film streamed from Wikimedia Commons.",
-      "releaseYear": 1925,
-      "runtimeMinutes": 87,
-      "language": "en",
-      "posterUrl": "https://commons.wikimedia.org/wiki/Special:FilePath/Chaplin%20the%20gold%20rush%20boot.jpg?width=1280",
-      "backdropUrl": "https://commons.wikimedia.org/wiki/Special:FilePath/Chaplin%20the%20gold%20rush%20boot.jpg?width=1280",
-      "rating": 7.7,
-      "genres": [
-        "Comedy"
-      ],
-      "streamUrl": "https://upload.wikimedia.org/wikipedia/commons/d/d4/The_Gold_Rush.webm?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
-      "format": "webm",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 1638969092,
-      "durationSeconds": 5241,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "WikiFlix / Wikimedia Commons (Public Domain)"
-    },
-    {
-      "externalRef": "wikiflix:Q1569918",
-      "sourceSite": "WikiFlix",
-      "title": "Sherlock, Jr.",
-      "overview": "WikiFlix (Wikidata Q1569918) curated feature film.",
-      "releaseYear": 1924,
-      "runtimeMinutes": 45,
-      "language": "en",
-      "posterUrl": "https://commons.wikimedia.org/wiki/Special:FilePath/Sherlock%20jr%20poster.jpg?width=1280",
-      "backdropUrl": "https://archive.org/download/sherlockjr1924_201909/sherlockjr1924_201909.thumbs/Sherlock%20Jr.%20-%20Buster%20Keaton%20(1924)%20HD%20%5B720p%5D_002034.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Comedy"
-      ],
-      "streamUrl": "https://dn711102.ca.archive.org/0/items/sherlockjr1924_201909/Sherlock%20Jr.%20-%20Buster%20Keaton%20(1924)%20HD%20%5B720p%5D.mp4",
-      "format": "mp4",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 354283591,
-      "durationSeconds": 2674,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "WikiFlix / Internet Archive (Public Domain)"
-    },
-    {
       "externalRef": "wikiflix:Q500296",
       "sourceSite": "WikiFlix",
       "title": "The Little Shop of Horrors",
@@ -4740,29 +3678,6 @@ export const SCRAPED_SEED: { movies: ScrapedMovieCandidate[]; series: ScrapedSer
       "attributionText": "Public Domain Free IMDb / Internet Archive"
     },
     {
-      "externalRef": "gh-pd:ForYurHeightOnly",
-      "sourceSite": "GitHub Public Domain Index",
-      "title": "For Your Height Only",
-      "overview": "Curated public-domain feature film from Public Domain Free IMDb & Internet Archive.",
-      "releaseYear": 1981,
-      "runtimeMinutes": 87,
-      "language": "en",
-      "posterUrl": "https://m.media-amazon.com/images/M/MV5BMjFiYTczNzktZmNiYi00ZGVmLTk4YjUtYzZmYTAwYjU4YTgxXkEyXkFqcGc@._V1_SX1000.jpg",
-      "backdropUrl": "https://m.media-amazon.com/images/M/MV5BMjFiYTczNzktZmNiYi00ZGVmLTk4YjUtYzZmYTAwYjU4YTgxXkEyXkFqcGc@._V1_SX1000.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://dn600302.us.archive.org/0/items/ForYurHeightOnly/For%20Y'ur%20Height%20Only.mp4",
-      "format": "mp4",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 542657333,
-      "durationSeconds": 5223,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "Public Domain Free IMDb / Internet Archive"
-    },
-    {
       "externalRef": "gh-pd:MonsterA.k.a.Monstroid",
       "sourceSite": "GitHub Public Domain Index",
       "title": "Monster",
@@ -4815,7 +3730,7 @@ export const SCRAPED_SEED: { movies: ScrapedMovieCandidate[]; series: ScrapedSer
       "overview": "Hounded for their activities, tortured by the police and incarcerated in jails, these women found a camaraderie that went beyond the revolutionary ideology that had inspired them. The film tells the stories of fifteen young women, moving across Bengal and Bihar to Delhi, Bombay, Hyderabad and Bangalore. Yeh Lo Bayaan Humaare is built around these women's stories, narrated by them to the directors Uma Chakravarti and Priyanka Chhabra in the mid-2010s.",
       "releaseYear": 2024,
       "runtimeMinutes": 142,
-      "language": "en",
+      "language": "hi",
       "posterUrl": "https://cinemata.org/media/original/thumbnails/user/KritiFilmClub/Screenshot_2024-03-07_at_1.43.32_PM.jpg?v=1783343426273",
       "backdropUrl": "https://cinemata.org/media/original/thumbnails/user/KritiFilmClub/Screenshot_2024-03-07_at_1.43.32_PM.jpg?v=1783343426273",
       "rating": 7.6,
@@ -4827,29 +3742,6 @@ export const SCRAPED_SEED: { movies: ScrapedMovieCandidate[]; series: ScrapedSer
       "qualityLabel": "1080p",
       "fileSizeBytes": 3604434104,
       "durationSeconds": 8530,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "Cinemata Open Cinema Archive (FMHY)"
-    },
-    {
-      "externalRef": "cinemata:Fxv5UGDKW",
-      "sourceSite": "Cinemata",
-      "title": "DRAPAC Series: Censorship and Surveillance",
-      "overview": "Lobsang also sheds light on the efforts of the exile community to raise awareness amidst increasing censorship and surveillance, emphasizing the struggle in a hostile online environment. The DRAPAC Series aims to generate and sustain conversations about the challenges and opportunities for the region with regards to human rights in the networked society. Learn more about the DRAPAC Series.",
-      "releaseYear": 2023,
-      "runtimeMinutes": 59,
-      "language": "en",
-      "posterUrl": "https://cinemata.org/media/original/thumbnails/user/EngageMedia/DRAPAC23_talk_-_AI_-_3_days_2.jpg?v=1783343536993",
-      "backdropUrl": "https://cinemata.org/media/original/thumbnails/user/EngageMedia/DRAPAC23_talk_-_AI_-_3_days_2.jpg?v=1783343536993",
-      "rating": 7.6,
-      "genres": [
-        "Documentary"
-      ],
-      "streamUrl": "https://cinemata.org/media/encoded/7/EngageMedia/d6e5bd2ee2df4d42bc75486b5ac80d3e.d6e5bd2ee2df4d42bc75486b5ac80d3e.DRAPAC_Series_Lobsang.mp4.mp4?v=1783343536993",
-      "format": "mp4",
-      "qualityLabel": "1080p",
-      "fileSizeBytes": 535394444,
-      "durationSeconds": 3542,
       "subtitleUrl": null,
       "subtitles": [],
       "attributionText": "Cinemata Open Cinema Archive (FMHY)"
@@ -4975,106 +3867,6 @@ export const SCRAPED_SEED: { movies: ScrapedMovieCandidate[]; series: ScrapedSer
           "url": "https://archive.org/download/Sita_Sings_the_Blues/SITA_SINGS_MOVIE_ONLY.asr.srt"
         }
       ],
-      "attributionText": "Agent-Reach Exa / Internet Archive"
-    },
-    {
-      "externalRef": "ar-exa:ana.-mon.-amour.-2017.m-1080p.-tr-1250707835634",
-      "sourceSite": "Agent-Reach Exa",
-      "title": "Ana, mon amour",
-      "overview": "Highlights: # Ana, mon amour by Călin Peter Netzer Publication date 2017-02-17 Topics romance, sex, drama, psychological disorder Publisher Parada Film, Augenschein Filmproduktion and Sophie Dulac Productions Language Romanian Item Size 3.7G Ana, mon amour (2017) is a Romanian new-wave film directed by Călin Peter Netzer. Screened at the 67th Berlinale, it won Silver Bear for its outstanding editing. Addeddate 2024-04-09 16:14:10 Color color Director Călin Peter Netzer Identifier ana.-mon.-amour",
-      "releaseYear": 2017,
-      "runtimeMinutes": 126,
-      "language": "en",
-      "posterUrl": "https://m.media-amazon.com/images/M/MV5BNTdhNmQyNDAtMDQ4Yy00NjFiLWE5MzItYmNiNzNlNDZjNGMxXkEyXkFqcGc@._V1_SX1000.jpg",
-      "backdropUrl": "https://archive.org/download/ana.-mon.-amour.-2017.m-1080p.-tr-1250707835634/ana.-mon.-amour.-2017.m-1080p.-tr-1250707835634.thumbs/Ana.Mon.Amour.2017.m1080p.TR%20%5B1250707835634%5D_000081.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://dn721800.ca.archive.org/0/items/ana.-mon.-amour.-2017.m-1080p.-tr-1250707835634/Ana.Mon.Amour.2017.m1080p.TR%20%5B1250707835634%5D.mp4",
-      "format": "mp4",
-      "qualityLabel": "1080p",
-      "fileSizeBytes": 3936878924,
-      "durationSeconds": 7580,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "Agent-Reach Exa / Internet Archive"
-    },
-    {
-      "externalRef": "cinemata:jxWKtofVz",
-      "sourceSite": "Cinemata",
-      "title": "IKTV 402 - The Triannual News Roundup",
-      "overview": "IKTV 402 - The Triannual News Roundup See Detail It has been over three years since the last show from Season Three. Why wait another three years for the recession to be over, and then for Access Tucson to get its funding back? Get your IKTV world news roundup right here. People are waking up all around the planet, but here in the United States, when we wake up, we are told and therefore we think we are alone. Nothing could be farther from the truth. It takes 5% to have critical mass, and I'd venture to guess that about 15-20% of the US population is now becoming aware. We are not alone, and w",
-      "releaseYear": 2015,
-      "runtimeMinutes": 54,
-      "language": "en",
-      "posterUrl": "https://cinemata.org/media/original/thumbnails/user/IKTV/45ed04984d0a4e35b433655fe73f64_LL9erru.avi_L0rgPWu.jpg?v=1621501798689",
-      "backdropUrl": "https://cinemata.org/media/original/thumbnails/user/IKTV/45ed04984d0a4e35b433655fe73f64_LL9erru.avi_L0rgPWu.jpg?v=1621501798689",
-      "rating": 7.6,
-      "genres": [
-        "Sci-Fi"
-      ],
-      "streamUrl": "https://cinemata.org/media/encoded/13/IKTV/45ed04984d0a4e35b433655fe73f6450._bipRFj2.mp4?v=1621501798689",
-      "format": "mp4",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 239911726,
-      "durationSeconds": 3225,
-      "subtitleUrl": null,
-      "subtitles": [],
-      "attributionText": "Cinemata Open Cinema Archive (FMHY)"
-    },
-    {
-      "externalRef": "ar-exa:crossing-jordan-reunion-2020",
-      "sourceSite": "Agent-Reach Exa",
-      "title": "Crossing Jordan (2001–07) + Reunion (2020)",
-      "overview": "Highlights: # Crossing Jordan (2001–07) + Reunion (2020) by Tom Kring, NBC Publication date 2001-09-24 Topics Crossing Jordan, crime drama, Jill Hennessy, Miguel Ferrer, Ravi Kapoor, Tom Kring, NBC, Crossing Jordan (2001–07), Mahershala Ali, Ken Howard, Kathryn Hahn, Steve Valentine, Lorraine Toussaint, Ivan Sergei, Jerry O'Connell, Leslie Bibb, crime, drama, Kyle Secor, Lois Nettleton, Marlene Forte, María Celedonio, Mia Korf, Monnae Michaell, Tom McCleister, Michelle Anne Johnson, Gabe Cohen,",
-      "releaseYear": 2001,
-      "runtimeMinutes": 52,
-      "language": "en",
-      "posterUrl": "https://archive.org/download/crossing-jordan-reunion-2020/List-of-Crossing-Jordan-episodes-2021-11-07.png",
-      "backdropUrl": "https://archive.org/download/crossing-jordan-reunion-2020/crossing-jordan-reunion-2020.thumbs/Crossing%20Jordan%20Reunion%20(2020)_005025.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Drama"
-      ],
-      "streamUrl": "https://dn710109.ca.archive.org/0/items/crossing-jordan-reunion-2020/Season%203%20-%20BIG%20eps/309%20%20Crossing%20Jordan%20S3%2C%20E9%20%20-BIG-%20All%20the%20News%20Fit%20to%20Print%20-%20Reporter%20is%20killed%20Apr%2025%2C%202004.mp4",
-      "format": "mp4",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 883736300,
-      "durationSeconds": 3132,
-      "subtitleUrl": "https://archive.org/download/crossing-jordan-reunion-2020/CJ%20Season%203%20betterw%2013%20eps/301%20subtitles%20-%20crossing-jordan-S3E1%20Subtitles.vtt",
-      "subtitles": [
-        {
-          "languageCode": "en",
-          "label": "English",
-          "format": "vtt",
-          "url": "https://archive.org/download/crossing-jordan-reunion-2020/CJ%20Season%203%20betterw%2013%20eps/301%20subtitles%20-%20crossing-jordan-S3E1%20Subtitles.vtt"
-        }
-      ],
-      "attributionText": "Agent-Reach Exa / Internet Archive"
-    },
-    {
-      "externalRef": "ar-exa:HindooPicturesStartWithC1",
-      "sourceSite": "Agent-Reach Exa",
-      "title": "HindooPicturesStartWithC1",
-      "overview": "Highlights: ## Video Item Preview # HindooPicturesStartWithC1 हिंदीचलचित्र संपुट स से १ download 17 files H.264 Uplevel BACK 631.7M 14_Phere_2021_1080_Hindi_2CH_Comedy_Romance.mp4 download 954.6M Chachi_420_1997_1080_Hindi_6CH_Comedy_Drama.mp4 download 859.3M Chak_de_India_2007_1080_Hindi_6CH_Sport_Drama.mp4 download 621.8M Chakravyuham_The_Trap_2023_1080_Hindi_6CH_Thriller_Crime.mp4 download 642.6M Chaman_Bahaar_2020_1080_Hindi_6CH_Comedy_Drama.mp4 download 587.6M Chameli_2003_1080_Hindi_6CH_Th",
-      "releaseYear": null,
-      "runtimeMinutes": 165,
-      "language": "hi",
-      "posterUrl": "https://archive.org/download/HindooPicturesStartWithC1/HindooPicturesStartWithC1.thumbs/Chennai_Express_2013_1080_Hindi_6CH_Action_Comedy_000046.jpg",
-      "backdropUrl": "https://archive.org/download/HindooPicturesStartWithC1/HindooPicturesStartWithC1.thumbs/Chennai_Express_2013_1080_Hindi_6CH_Action_Comedy_000046.jpg",
-      "rating": 7.5,
-      "genres": [
-        "Comedy",
-        "Drama"
-      ],
-      "streamUrl": "https://ia600601.us.archive.org/19/items/HindooPicturesStartWithC1/Chachi_420_1997_1080_Hindi_6CH_Comedy_Drama.mp4",
-      "format": "mp4",
-      "qualityLabel": "720p",
-      "fileSizeBytes": 1000918658,
-      "durationSeconds": 9911,
-      "subtitleUrl": null,
-      "subtitles": [],
       "attributionText": "Agent-Reach Exa / Internet Archive"
     },
     {
@@ -6425,207 +5217,6 @@ export const SCRAPED_SEED: { movies: ScrapedMovieCandidate[]; series: ScrapedSer
       ]
     },
     {
-      "externalRef": "ia-series:s-01-e-01_20240818",
-      "sourceSite": "Internet Archive TV",
-      "title": "Shekhar Home 2024 720p S01 COMPLETE",
-      "overview": "Set against the backdrop of a sleepy town called Lonpur in Bengal in the early 1990s. Shekhar meets Jayvrat Sahni, who becomes his housemate due to a twist of fate. The duo end up solving mysteries across East India.",
-      "firstAirYear": 2024,
-      "language": "hi",
-      "posterUrl": "https://archive.org/download/s-01-e-01_20240818/s-01-e-01_20240818.thumbs/S01E02_000594.jpg",
-      "backdropUrl": "https://archive.org/download/s-01-e-01_20240818/s-01-e-01_20240818.thumbs/S01E02_000594.jpg",
-      "rating": 7.7,
-      "genres": [
-        "Drama"
-      ],
-      "episodes": [
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 1,
-          "title": "S01E01",
-          "overview": "Set against the backdrop of a sleepy town called Lonpur in Bengal in the early 1990s. Shekhar meets Jayvrat Sahni, who becomes his housemate due to a twist of fate. The duo end up solving mysteries across East India.",
-          "runtimeMinutes": 42,
-          "streamUrl": "https://dn721800.ca.archive.org/0/items/s-01-e-01_20240818/S01E01.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 245077916,
-          "durationSeconds": 2494,
-          "stillUrl": "https://archive.org/download/s-01-e-01_20240818/s-01-e-01_20240818.thumbs/S01E02_000594.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 2,
-          "title": "S01E02",
-          "overview": "Set against the backdrop of a sleepy town called Lonpur in Bengal in the early 1990s. Shekhar meets Jayvrat Sahni, who becomes his housemate due to a twist of fate. The duo end up solving mysteries across East India.",
-          "runtimeMinutes": 39,
-          "streamUrl": "https://archive.org/download/s-01-e-01_20240818/S01E02.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 231103192,
-          "durationSeconds": 2342,
-          "stillUrl": "https://archive.org/download/s-01-e-01_20240818/s-01-e-01_20240818.thumbs/S01E02_000594.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 3,
-          "title": "S01E03",
-          "overview": "Set against the backdrop of a sleepy town called Lonpur in Bengal in the early 1990s. Shekhar meets Jayvrat Sahni, who becomes his housemate due to a twist of fate. The duo end up solving mysteries across East India.",
-          "runtimeMinutes": 42,
-          "streamUrl": "https://archive.org/download/s-01-e-01_20240818/S01E03.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 251577415,
-          "durationSeconds": 2547,
-          "stillUrl": "https://archive.org/download/s-01-e-01_20240818/s-01-e-01_20240818.thumbs/S01E02_000594.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 4,
-          "title": "S01E04",
-          "overview": "Set against the backdrop of a sleepy town called Lonpur in Bengal in the early 1990s. Shekhar meets Jayvrat Sahni, who becomes his housemate due to a twist of fate. The duo end up solving mysteries across East India.",
-          "runtimeMinutes": 43,
-          "streamUrl": "https://archive.org/download/s-01-e-01_20240818/S01E04.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 252187369,
-          "durationSeconds": 2552,
-          "stillUrl": "https://archive.org/download/s-01-e-01_20240818/s-01-e-01_20240818.thumbs/S01E02_000594.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 5,
-          "title": "S01E05",
-          "overview": "Set against the backdrop of a sleepy town called Lonpur in Bengal in the early 1990s. Shekhar meets Jayvrat Sahni, who becomes his housemate due to a twist of fate. The duo end up solving mysteries across East India.",
-          "runtimeMinutes": 43,
-          "streamUrl": "https://archive.org/download/s-01-e-01_20240818/S01E05.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 252317834,
-          "durationSeconds": 2552,
-          "stillUrl": "https://archive.org/download/s-01-e-01_20240818/s-01-e-01_20240818.thumbs/S01E02_000594.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 6,
-          "title": "S01E06",
-          "overview": "Set against the backdrop of a sleepy town called Lonpur in Bengal in the early 1990s. Shekhar meets Jayvrat Sahni, who becomes his housemate due to a twist of fate. The duo end up solving mysteries across East India.",
-          "runtimeMinutes": 47,
-          "streamUrl": "https://archive.org/download/s-01-e-01_20240818/S01E06.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 280135531,
-          "durationSeconds": 2840,
-          "stillUrl": "https://archive.org/download/s-01-e-01_20240818/s-01-e-01_20240818.thumbs/S01E02_000594.jpg",
-          "subtitles": []
-        }
-      ]
-    },
-    {
-      "externalRef": "ia-series:pill-s-01-e-01-the-transfer-720p",
-      "sourceSite": "Internet Archive TV",
-      "title": "Pill 2024 S01 COMPLETE 720p",
-      "overview": "Whistle blowers expose a corrupt nexus of pharma giants, middlemen, and doctors responsible for unethical drug proliferation in India. AUDIO: TELUGU, TAMIL, HINDI, KANNADA",
-      "firstAirYear": 2024,
-      "language": "hi",
-      "posterUrl": "https://archive.org/download/pill-s-01-e-01-the-transfer-720p/pill-s-01-e-01-the-transfer-720p.thumbs/Pill%20S01E01%20The%20Transfer%20720p_001734.jpg",
-      "backdropUrl": "https://archive.org/download/pill-s-01-e-01-the-transfer-720p/pill-s-01-e-01-the-transfer-720p.thumbs/Pill%20S01E01%20The%20Transfer%20720p_001734.jpg",
-      "rating": 7.7,
-      "genres": [
-        "Drama"
-      ],
-      "episodes": [
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 1,
-          "title": "Pill S01E01 The Transfer 720p",
-          "overview": "Whistle blowers expose a corrupt nexus of pharma giants, middlemen, and doctors responsible for unethical drug proliferation in India. AUDIO: TELUGU, TAMIL, HINDI, KANNADA",
-          "runtimeMinutes": 43,
-          "streamUrl": "https://dn710009.ca.archive.org/0/items/pill-s-01-e-01-the-transfer-720p/Pill%20S01E01%20The%20Transfer%20720p.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 253568756,
-          "durationSeconds": 2573,
-          "stillUrl": "https://archive.org/download/pill-s-01-e-01-the-transfer-720p/pill-s-01-e-01-the-transfer-720p.thumbs/Pill%20S01E01%20The%20Transfer%20720p_001734.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 2,
-          "title": "Pill S01E02 The File 720p",
-          "overview": "Whistle blowers expose a corrupt nexus of pharma giants, middlemen, and doctors responsible for unethical drug proliferation in India. AUDIO: TELUGU, TAMIL, HINDI, KANNADA",
-          "runtimeMinutes": 36,
-          "streamUrl": "https://archive.org/download/pill-s-01-e-01-the-transfer-720p/Pill%20S01E02%20The%20File%20720p.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 211008692,
-          "durationSeconds": 2139,
-          "stillUrl": "https://archive.org/download/pill-s-01-e-01-the-transfer-720p/pill-s-01-e-01-the-transfer-720p.thumbs/Pill%20S01E01%20The%20Transfer%20720p_001734.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 3,
-          "title": "Pill S01E03 Happy Birthday 720p",
-          "overview": "Whistle blowers expose a corrupt nexus of pharma giants, middlemen, and doctors responsible for unethical drug proliferation in India. AUDIO: TELUGU, TAMIL, HINDI, KANNADA",
-          "runtimeMinutes": 35,
-          "streamUrl": "https://archive.org/download/pill-s-01-e-01-the-transfer-720p/Pill%20S01E03%20Happy%20Birthday%20720p.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 209000857,
-          "durationSeconds": 2112,
-          "stillUrl": "https://archive.org/download/pill-s-01-e-01-the-transfer-720p/pill-s-01-e-01-the-transfer-720p.thumbs/Pill%20S01E01%20The%20Transfer%20720p_001734.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 4,
-          "title": "Pill S01E04 The Drug Test 720p",
-          "overview": "Whistle blowers expose a corrupt nexus of pharma giants, middlemen, and doctors responsible for unethical drug proliferation in India. AUDIO: TELUGU, TAMIL, HINDI, KANNADA",
-          "runtimeMinutes": 35,
-          "streamUrl": "https://archive.org/download/pill-s-01-e-01-the-transfer-720p/Pill%20S01E04%20The%20Drug%20Test%20720p.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 206384002,
-          "durationSeconds": 2088,
-          "stillUrl": "https://archive.org/download/pill-s-01-e-01-the-transfer-720p/pill-s-01-e-01-the-transfer-720p.thumbs/Pill%20S01E01%20The%20Transfer%20720p_001734.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 5,
-          "title": "Pill S01E05 The Bribe 720p",
-          "overview": "Whistle blowers expose a corrupt nexus of pharma giants, middlemen, and doctors responsible for unethical drug proliferation in India. AUDIO: TELUGU, TAMIL, HINDI, KANNADA",
-          "runtimeMinutes": 37,
-          "streamUrl": "https://archive.org/download/pill-s-01-e-01-the-transfer-720p/Pill%20S01E05%20The%20Bribe%20720p.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 218972022,
-          "durationSeconds": 2207,
-          "stillUrl": "https://archive.org/download/pill-s-01-e-01-the-transfer-720p/pill-s-01-e-01-the-transfer-720p.thumbs/Pill%20S01E01%20The%20Transfer%20720p_001734.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 6,
-          "title": "Pill S01E06 The Despair 720p",
-          "overview": "Whistle blowers expose a corrupt nexus of pharma giants, middlemen, and doctors responsible for unethical drug proliferation in India. AUDIO: TELUGU, TAMIL, HINDI, KANNADA",
-          "runtimeMinutes": 41,
-          "streamUrl": "https://archive.org/download/pill-s-01-e-01-the-transfer-720p/Pill%20S01E06%20The%20Despair%20720p.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 243775928,
-          "durationSeconds": 2466,
-          "stillUrl": "https://archive.org/download/pill-s-01-e-01-the-transfer-720p/pill-s-01-e-01-the-transfer-720p.thumbs/Pill%20S01E01%20The%20Transfer%20720p_001734.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 7,
-          "title": "Pill S01E07 The Conspiracy 720p",
-          "overview": "Whistle blowers expose a corrupt nexus of pharma giants, middlemen, and doctors responsible for unethical drug proliferation in India. AUDIO: TELUGU, TAMIL, HINDI, KANNADA",
-          "runtimeMinutes": 48,
-          "streamUrl": "https://archive.org/download/pill-s-01-e-01-the-transfer-720p/Pill%20S01E07%20The%20Conspiracy%20720p.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 287377546,
-          "durationSeconds": 2901,
-          "stillUrl": "https://archive.org/download/pill-s-01-e-01-the-transfer-720p/pill-s-01-e-01-the-transfer-720p.thumbs/Pill%20S01E01%20The%20Transfer%20720p_001734.jpg",
-          "subtitles": []
-        }
-      ]
-    },
-    {
       "externalRef": "ia-series:thomas-and-friends-the-complete-series-uk",
       "sourceSite": "Internet Archive TV",
       "title": "Thomas & Friends™ - The Complete Series (UK - HD)",
@@ -7277,334 +5868,6 @@ export const SCRAPED_SEED: { movies: ScrapedMovieCandidate[]; series: ScrapedSer
           "fileSizeBytes": 46860361,
           "durationSeconds": 480,
           "stillUrl": "https://archive.org/download/garfield-and-friends-complete-series/garfield-and-friends-complete-series.thumbs/Garfield%20and%20Friends%201982/Garfield%20and%20Friends%201982%20S3/Garfield%20and%20Friends%20-%2003x12%20-%20Wedding%20Bell%20Blues_000414.jpg",
-          "subtitles": []
-        }
-      ]
-    },
-    {
-      "externalRef": "ia-series:rgu-theoremux",
-      "sourceSite": "Internet Archive TV",
-      "title": "Revolutionary Girl Utena Complete Series Sub/Dub TheoRemux",
-      "overview": "I remuxed all of Utena's old dvds to have sub and dub on them. Small file size and good quality for the whole series. 25GB Audio: Japanese 5.1-DVD English Stereo-Blu Ray Subs: Signs/Songs-Blu Ray English-Blu Ray",
-      "firstAirYear": 2022,
-      "language": "en",
-      "posterUrl": "https://m.media-amazon.com/images/M/MV5BNWJlMWY1NmUtYzhlYi00MDg3LWE3ZjAtMzcyZWQ0NTRhOTkxXkEyXkFqcGc@._V1_SX1000.jpg",
-      "backdropUrl": "https://archive.org/download/rgu-theoremux/rgu-theoremux.thumbs/Revolutionary%20Girl%20Utena%20TheoRemux/RGU%2025.%20Their%20Eternal%20Apocalypse%20TheoRemux_001406.jpg",
-      "rating": 7.7,
-      "genres": [
-        "Drama"
-      ],
-      "episodes": [
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 1,
-          "title": "RGU 1. The Rose Bride TheoRemux",
-          "overview": "I remuxed all of Utena's old dvds to have sub and dub on them. Small file size and good quality for the whole series. 25GB Audio: Japanese 5.1-DVD English Stereo-Blu Ray Subs: Signs/Songs-Blu Ray English-Blu Ray",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://dn721607.ca.archive.org/0/items/rgu-theoremux/Revolutionary%20Girl%20Utena%20TheoRemux/RGU%201.%20The%20Rose%20Bride%20TheoRemux.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 141314597,
-          "durationSeconds": 1407,
-          "stillUrl": "https://archive.org/download/rgu-theoremux/rgu-theoremux.thumbs/Revolutionary%20Girl%20Utena%20TheoRemux/RGU%2025.%20Their%20Eternal%20Apocalypse%20TheoRemux_001406.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 2,
-          "title": "RGU 10. Nanami's Precious One TheoRemux",
-          "overview": "I remuxed all of Utena's old dvds to have sub and dub on them. Small file size and good quality for the whole series. 25GB Audio: Japanese 5.1-DVD English Stereo-Blu Ray Subs: Signs/Songs-Blu Ray English-Blu Ray",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/rgu-theoremux/Revolutionary%20Girl%20Utena%20TheoRemux/RGU%2010.%20Nanami's%20Precious%20One%20TheoRemux.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 140945140,
-          "durationSeconds": 1408,
-          "stillUrl": "https://archive.org/download/rgu-theoremux/rgu-theoremux.thumbs/Revolutionary%20Girl%20Utena%20TheoRemux/RGU%2025.%20Their%20Eternal%20Apocalypse%20TheoRemux_001406.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 3,
-          "title": "RGU 11. Graceful and Ruthless; the One Who Picks the Flower TheoRemux",
-          "overview": "I remuxed all of Utena's old dvds to have sub and dub on them. Small file size and good quality for the whole series. 25GB Audio: Japanese 5.1-DVD English Stereo-Blu Ray Subs: Signs/Songs-Blu Ray English-Blu Ray",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/rgu-theoremux/Revolutionary%20Girl%20Utena%20TheoRemux/RGU%2011.%20Graceful%20and%20Ruthless%3B%20the%20One%20Who%20Picks%20the%20Flower%20TheoRemux.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 141156716,
-          "durationSeconds": 1408,
-          "stillUrl": "https://archive.org/download/rgu-theoremux/rgu-theoremux.thumbs/Revolutionary%20Girl%20Utena%20TheoRemux/RGU%2025.%20Their%20Eternal%20Apocalypse%20TheoRemux_001406.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 4,
-          "title": "RGU 12. For Friendship, Perhaps TheoRemux",
-          "overview": "I remuxed all of Utena's old dvds to have sub and dub on them. Small file size and good quality for the whole series. 25GB Audio: Japanese 5.1-DVD English Stereo-Blu Ray Subs: Signs/Songs-Blu Ray English-Blu Ray",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/rgu-theoremux/Revolutionary%20Girl%20Utena%20TheoRemux/RGU%2012.%20For%20Friendship%2C%20Perhaps%20TheoRemux.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 140860309,
-          "durationSeconds": 1408,
-          "stillUrl": "https://archive.org/download/rgu-theoremux/rgu-theoremux.thumbs/Revolutionary%20Girl%20Utena%20TheoRemux/RGU%2025.%20Their%20Eternal%20Apocalypse%20TheoRemux_001406.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 5,
-          "title": "RGU 13. Tracing A Path TheoRemux",
-          "overview": "I remuxed all of Utena's old dvds to have sub and dub on them. Small file size and good quality for the whole series. 25GB Audio: Japanese 5.1-DVD English Stereo-Blu Ray Subs: Signs/Songs-Blu Ray English-Blu Ray",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/rgu-theoremux/Revolutionary%20Girl%20Utena%20TheoRemux/RGU%2013.%20Tracing%20A%20Path%20TheoRemux.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 140978516,
-          "durationSeconds": 1408,
-          "stillUrl": "https://archive.org/download/rgu-theoremux/rgu-theoremux.thumbs/Revolutionary%20Girl%20Utena%20TheoRemux/RGU%2025.%20Their%20Eternal%20Apocalypse%20TheoRemux_001406.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 6,
-          "title": "RGU 14. The Boys of the Black Rose TheoRemux",
-          "overview": "I remuxed all of Utena's old dvds to have sub and dub on them. Small file size and good quality for the whole series. 25GB Audio: Japanese 5.1-DVD English Stereo-Blu Ray Subs: Signs/Songs-Blu Ray English-Blu Ray",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/rgu-theoremux/Revolutionary%20Girl%20Utena%20TheoRemux/RGU%2014.%20The%20Boys%20of%20the%20Black%20Rose%20TheoRemux.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 140927413,
-          "durationSeconds": 1408,
-          "stillUrl": "https://archive.org/download/rgu-theoremux/rgu-theoremux.thumbs/Revolutionary%20Girl%20Utena%20TheoRemux/RGU%2025.%20Their%20Eternal%20Apocalypse%20TheoRemux_001406.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 7,
-          "title": "RGU 15. The Landscape Framed by Kozue TheoRemux",
-          "overview": "I remuxed all of Utena's old dvds to have sub and dub on them. Small file size and good quality for the whole series. 25GB Audio: Japanese 5.1-DVD English Stereo-Blu Ray Subs: Signs/Songs-Blu Ray English-Blu Ray",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/rgu-theoremux/Revolutionary%20Girl%20Utena%20TheoRemux/RGU%2015.%20The%20Landscape%20Framed%20by%20Kozue%20TheoRemux.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 140934617,
-          "durationSeconds": 1408,
-          "stillUrl": "https://archive.org/download/rgu-theoremux/rgu-theoremux.thumbs/Revolutionary%20Girl%20Utena%20TheoRemux/RGU%2025.%20Their%20Eternal%20Apocalypse%20TheoRemux_001406.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 8,
-          "title": "RGU 16. Cowbell of Happiness TheoRemux",
-          "overview": "I remuxed all of Utena's old dvds to have sub and dub on them. Small file size and good quality for the whole series. 25GB Audio: Japanese 5.1-DVD English Stereo-Blu Ray Subs: Signs/Songs-Blu Ray English-Blu Ray",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/rgu-theoremux/Revolutionary%20Girl%20Utena%20TheoRemux/RGU%2016.%20Cowbell%20of%20Happiness%20TheoRemux.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 140787402,
-          "durationSeconds": 1408,
-          "stillUrl": "https://archive.org/download/rgu-theoremux/rgu-theoremux.thumbs/Revolutionary%20Girl%20Utena%20TheoRemux/RGU%2025.%20Their%20Eternal%20Apocalypse%20TheoRemux_001406.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 9,
-          "title": "RGU 17. Thorns of Death TheoRemux",
-          "overview": "I remuxed all of Utena's old dvds to have sub and dub on them. Small file size and good quality for the whole series. 25GB Audio: Japanese 5.1-DVD English Stereo-Blu Ray Subs: Signs/Songs-Blu Ray English-Blu Ray",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/rgu-theoremux/Revolutionary%20Girl%20Utena%20TheoRemux/RGU%2017.%20Thorns%20of%20Death%20TheoRemux.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 141082339,
-          "durationSeconds": 1408,
-          "stillUrl": "https://archive.org/download/rgu-theoremux/rgu-theoremux.thumbs/Revolutionary%20Girl%20Utena%20TheoRemux/RGU%2025.%20Their%20Eternal%20Apocalypse%20TheoRemux_001406.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 10,
-          "title": "RGU 18. Mitsuru's Growing Pains TheoRemux",
-          "overview": "I remuxed all of Utena's old dvds to have sub and dub on them. Small file size and good quality for the whole series. 25GB Audio: Japanese 5.1-DVD English Stereo-Blu Ray Subs: Signs/Songs-Blu Ray English-Blu Ray",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/rgu-theoremux/Revolutionary%20Girl%20Utena%20TheoRemux/RGU%2018.%20Mitsuru's%20Growing%20Pains%20TheoRemux.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 141462729,
-          "durationSeconds": 1408,
-          "stillUrl": "https://archive.org/download/rgu-theoremux/rgu-theoremux.thumbs/Revolutionary%20Girl%20Utena%20TheoRemux/RGU%2025.%20Their%20Eternal%20Apocalypse%20TheoRemux_001406.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 11,
-          "title": "RGU 19. The Song of the Fallen Kingdom TheoRemux",
-          "overview": "I remuxed all of Utena's old dvds to have sub and dub on them. Small file size and good quality for the whole series. 25GB Audio: Japanese 5.1-DVD English Stereo-Blu Ray Subs: Signs/Songs-Blu Ray English-Blu Ray",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/rgu-theoremux/Revolutionary%20Girl%20Utena%20TheoRemux/RGU%2019.%20The%20Song%20of%20the%20Fallen%20Kingdom%20TheoRemux.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 141240522,
-          "durationSeconds": 1408,
-          "stillUrl": "https://archive.org/download/rgu-theoremux/rgu-theoremux.thumbs/Revolutionary%20Girl%20Utena%20TheoRemux/RGU%2025.%20Their%20Eternal%20Apocalypse%20TheoRemux_001406.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 12,
-          "title": "RGU 2. For Whom the Rose Smiles TheoRemux",
-          "overview": "I remuxed all of Utena's old dvds to have sub and dub on them. Small file size and good quality for the whole series. 25GB Audio: Japanese 5.1-DVD English Stereo-Blu Ray Subs: Signs/Songs-Blu Ray English-Blu Ray",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/rgu-theoremux/Revolutionary%20Girl%20Utena%20TheoRemux/RGU%202.%20For%20Whom%20the%20Rose%20Smiles%20TheoRemux.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 140964079,
-          "durationSeconds": 1407,
-          "stillUrl": "https://archive.org/download/rgu-theoremux/rgu-theoremux.thumbs/Revolutionary%20Girl%20Utena%20TheoRemux/RGU%2025.%20Their%20Eternal%20Apocalypse%20TheoRemux_001406.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 13,
-          "title": "RGU 20. Wakaba Flourishing TheoRemux",
-          "overview": "I remuxed all of Utena's old dvds to have sub and dub on them. Small file size and good quality for the whole series. 25GB Audio: Japanese 5.1-DVD English Stereo-Blu Ray Subs: Signs/Songs-Blu Ray English-Blu Ray",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/rgu-theoremux/Revolutionary%20Girl%20Utena%20TheoRemux/RGU%2020.%20Wakaba%20Flourishing%20TheoRemux.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 140546494,
-          "durationSeconds": 1408,
-          "stillUrl": "https://archive.org/download/rgu-theoremux/rgu-theoremux.thumbs/Revolutionary%20Girl%20Utena%20TheoRemux/RGU%2025.%20Their%20Eternal%20Apocalypse%20TheoRemux_001406.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 14,
-          "title": "RGU 21. Troublesome Insects TheoRemux",
-          "overview": "I remuxed all of Utena's old dvds to have sub and dub on them. Small file size and good quality for the whole series. 25GB Audio: Japanese 5.1-DVD English Stereo-Blu Ray Subs: Signs/Songs-Blu Ray English-Blu Ray",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/rgu-theoremux/Revolutionary%20Girl%20Utena%20TheoRemux/RGU%2021.%20Troublesome%20Insects%20TheoRemux.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 141132825,
-          "durationSeconds": 1408,
-          "stillUrl": "https://archive.org/download/rgu-theoremux/rgu-theoremux.thumbs/Revolutionary%20Girl%20Utena%20TheoRemux/RGU%2025.%20Their%20Eternal%20Apocalypse%20TheoRemux_001406.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 15,
-          "title": "RGU 22. Nemuro Memorial Hall TheoRemux",
-          "overview": "I remuxed all of Utena's old dvds to have sub and dub on them. Small file size and good quality for the whole series. 25GB Audio: Japanese 5.1-DVD English Stereo-Blu Ray Subs: Signs/Songs-Blu Ray English-Blu Ray",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/rgu-theoremux/Revolutionary%20Girl%20Utena%20TheoRemux/RGU%2022.%20Nemuro%20Memorial%20Hall%20TheoRemux.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 140146469,
-          "durationSeconds": 1408,
-          "stillUrl": "https://archive.org/download/rgu-theoremux/rgu-theoremux.thumbs/Revolutionary%20Girl%20Utena%20TheoRemux/RGU%2025.%20Their%20Eternal%20Apocalypse%20TheoRemux_001406.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 16,
-          "title": "RGU 23. Qualifications of a Duelist TheoRemux",
-          "overview": "I remuxed all of Utena's old dvds to have sub and dub on them. Small file size and good quality for the whole series. 25GB Audio: Japanese 5.1-DVD English Stereo-Blu Ray Subs: Signs/Songs-Blu Ray English-Blu Ray",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/rgu-theoremux/Revolutionary%20Girl%20Utena%20TheoRemux/RGU%2023.%20Qualifications%20of%20a%20Duelist%20TheoRemux.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 140501194,
-          "durationSeconds": 1408,
-          "stillUrl": "https://archive.org/download/rgu-theoremux/rgu-theoremux.thumbs/Revolutionary%20Girl%20Utena%20TheoRemux/RGU%2025.%20Their%20Eternal%20Apocalypse%20TheoRemux_001406.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 17,
-          "title": "RGU 24. The Secret Nanami Diary TheoRemux",
-          "overview": "I remuxed all of Utena's old dvds to have sub and dub on them. Small file size and good quality for the whole series. 25GB Audio: Japanese 5.1-DVD English Stereo-Blu Ray Subs: Signs/Songs-Blu Ray English-Blu Ray",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/rgu-theoremux/Revolutionary%20Girl%20Utena%20TheoRemux/RGU%2024.%20The%20Secret%20Nanami%20Diary%20TheoRemux.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 140320432,
-          "durationSeconds": 1408,
-          "stillUrl": "https://archive.org/download/rgu-theoremux/rgu-theoremux.thumbs/Revolutionary%20Girl%20Utena%20TheoRemux/RGU%2025.%20Their%20Eternal%20Apocalypse%20TheoRemux_001406.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 18,
-          "title": "RGU 25. Their Eternal Apocalypse TheoRemux",
-          "overview": "I remuxed all of Utena's old dvds to have sub and dub on them. Small file size and good quality for the whole series. 25GB Audio: Japanese 5.1-DVD English Stereo-Blu Ray Subs: Signs/Songs-Blu Ray English-Blu Ray",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/rgu-theoremux/Revolutionary%20Girl%20Utena%20TheoRemux/RGU%2025.%20Their%20Eternal%20Apocalypse%20TheoRemux.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 140182229,
-          "durationSeconds": 1408,
-          "stillUrl": "https://archive.org/download/rgu-theoremux/rgu-theoremux.thumbs/Revolutionary%20Girl%20Utena%20TheoRemux/RGU%2025.%20Their%20Eternal%20Apocalypse%20TheoRemux_001406.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 19,
-          "title": "RGU 26. Miki's Nest Box (The Sunlit Garden, Arranged) TheoRemux",
-          "overview": "I remuxed all of Utena's old dvds to have sub and dub on them. Small file size and good quality for the whole series. 25GB Audio: Japanese 5.1-DVD English Stereo-Blu Ray Subs: Signs/Songs-Blu Ray English-Blu Ray",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/rgu-theoremux/Revolutionary%20Girl%20Utena%20TheoRemux/RGU%2026.%20Miki's%20Nest%20Box%20(The%20Sunlit%20Garden%2C%20Arranged)%20TheoRemux.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 140339339,
-          "durationSeconds": 1408,
-          "stillUrl": "https://archive.org/download/rgu-theoremux/rgu-theoremux.thumbs/Revolutionary%20Girl%20Utena%20TheoRemux/RGU%2025.%20Their%20Eternal%20Apocalypse%20TheoRemux_001406.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 20,
-          "title": "RGU 27. Nanami's Egg TheoRemux",
-          "overview": "I remuxed all of Utena's old dvds to have sub and dub on them. Small file size and good quality for the whole series. 25GB Audio: Japanese 5.1-DVD English Stereo-Blu Ray Subs: Signs/Songs-Blu Ray English-Blu Ray",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/rgu-theoremux/Revolutionary%20Girl%20Utena%20TheoRemux/RGU%2027.%20Nanami's%20Egg%20TheoRemux.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 140052223,
-          "durationSeconds": 1408,
-          "stillUrl": "https://archive.org/download/rgu-theoremux/rgu-theoremux.thumbs/Revolutionary%20Girl%20Utena%20TheoRemux/RGU%2025.%20Their%20Eternal%20Apocalypse%20TheoRemux_001406.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 21,
-          "title": "RGU 28. Whispers in the Dark  TheoRemux",
-          "overview": "I remuxed all of Utena's old dvds to have sub and dub on them. Small file size and good quality for the whole series. 25GB Audio: Japanese 5.1-DVD English Stereo-Blu Ray Subs: Signs/Songs-Blu Ray English-Blu Ray",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/rgu-theoremux/Revolutionary%20Girl%20Utena%20TheoRemux/RGU%2028.%20Whispers%20in%20the%20Dark%20%20TheoRemux.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 140189276,
-          "durationSeconds": 1408,
-          "stillUrl": "https://archive.org/download/rgu-theoremux/rgu-theoremux.thumbs/Revolutionary%20Girl%20Utena%20TheoRemux/RGU%2025.%20Their%20Eternal%20Apocalypse%20TheoRemux_001406.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 22,
-          "title": "RGU 29. Azure Paler Than the Sky TheoRemux",
-          "overview": "I remuxed all of Utena's old dvds to have sub and dub on them. Small file size and good quality for the whole series. 25GB Audio: Japanese 5.1-DVD English Stereo-Blu Ray Subs: Signs/Songs-Blu Ray English-Blu Ray",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/rgu-theoremux/Revolutionary%20Girl%20Utena%20TheoRemux/RGU%2029.%20Azure%20Paler%20Than%20the%20Sky%20TheoRemux.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 140929844,
-          "durationSeconds": 1408,
-          "stillUrl": "https://archive.org/download/rgu-theoremux/rgu-theoremux.thumbs/Revolutionary%20Girl%20Utena%20TheoRemux/RGU%2025.%20Their%20Eternal%20Apocalypse%20TheoRemux_001406.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 23,
-          "title": "RGU 3. On the Night of the Ball TheoRemux",
-          "overview": "I remuxed all of Utena's old dvds to have sub and dub on them. Small file size and good quality for the whole series. 25GB Audio: Japanese 5.1-DVD English Stereo-Blu Ray Subs: Signs/Songs-Blu Ray English-Blu Ray",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/rgu-theoremux/Revolutionary%20Girl%20Utena%20TheoRemux/RGU%203.%20On%20the%20Night%20of%20the%20Ball%20TheoRemux.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 141193155,
-          "durationSeconds": 1407,
-          "stillUrl": "https://archive.org/download/rgu-theoremux/rgu-theoremux.thumbs/Revolutionary%20Girl%20Utena%20TheoRemux/RGU%2025.%20Their%20Eternal%20Apocalypse%20TheoRemux_001406.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 24,
-          "title": "RGU 30. The Barefoot Girl TheoRemux",
-          "overview": "I remuxed all of Utena's old dvds to have sub and dub on them. Small file size and good quality for the whole series. 25GB Audio: Japanese 5.1-DVD English Stereo-Blu Ray Subs: Signs/Songs-Blu Ray English-Blu Ray",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/rgu-theoremux/Revolutionary%20Girl%20Utena%20TheoRemux/RGU%2030.%20The%20Barefoot%20Girl%20TheoRemux.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 140149201,
-          "durationSeconds": 1408,
-          "stillUrl": "https://archive.org/download/rgu-theoremux/rgu-theoremux.thumbs/Revolutionary%20Girl%20Utena%20TheoRemux/RGU%2025.%20Their%20Eternal%20Apocalypse%20TheoRemux_001406.jpg",
           "subtitles": []
         }
       ]
@@ -9294,18 +7557,6 @@ export const SCRAPED_SEED: { movies: ScrapedMovieCandidate[]; series: ScrapedSer
               "label": "English",
               "format": "srt",
               "url": "https://archive.org/download/mpfc-remastered_20210305_1553/02.%20Sex%20and%20Violence.srt"
-            },
-            {
-              "languageCode": "es",
-              "label": "Spanish",
-              "format": "srt",
-              "url": "https://archive.org/download/mpfc-remastered_20210305_1553/202.%20The%20Spanish%20Inquisition.srt"
-            },
-            {
-              "languageCode": "mr",
-              "label": "Marathi",
-              "format": "srt",
-              "url": "https://archive.org/download/mpfc-remastered_20210305_1553/302.%20Mr.%20and%20Mrs.%20Brian%20Norris'%20Ford%20Popular.srt"
             }
           ]
         },
@@ -9326,18 +7577,6 @@ export const SCRAPED_SEED: { movies: ScrapedMovieCandidate[]; series: ScrapedSer
               "label": "English",
               "format": "srt",
               "url": "https://archive.org/download/mpfc-remastered_20210305_1553/02.%20Sex%20and%20Violence.srt"
-            },
-            {
-              "languageCode": "es",
-              "label": "Spanish",
-              "format": "srt",
-              "url": "https://archive.org/download/mpfc-remastered_20210305_1553/202.%20The%20Spanish%20Inquisition.srt"
-            },
-            {
-              "languageCode": "mr",
-              "label": "Marathi",
-              "format": "srt",
-              "url": "https://archive.org/download/mpfc-remastered_20210305_1553/302.%20Mr.%20and%20Mrs.%20Brian%20Norris'%20Ford%20Popular.srt"
             }
           ]
         },
@@ -9394,22 +7633,10 @@ export const SCRAPED_SEED: { movies: ScrapedMovieCandidate[]; series: ScrapedSer
           "stillUrl": "https://archive.org/download/mpfc-remastered_20210305_1553/mpfc-remastered_20210305_1553.thumbs/203.%20D%C3%A9j%C3%A0%20Vu%20(or%20Show%205)_001709.jpg",
           "subtitles": [
             {
-              "languageCode": "th",
-              "label": "Thai",
-              "format": "srt",
-              "url": "https://archive.org/download/mpfc-remastered_20210305_1553/05.%20Man's%20Crisis%20of%20Identity%20in%20the%20Latter%20Half%20of%20the%2020th%20Century.srt"
-            },
-            {
               "languageCode": "en",
               "label": "English",
               "format": "srt",
               "url": "https://archive.org/download/mpfc-remastered_20210305_1553/205.%20Live%20from%20the%20Grill-O-Mat.srt"
-            },
-            {
-              "languageCode": "mr",
-              "label": "Marathi",
-              "format": "srt",
-              "url": "https://archive.org/download/mpfc-remastered_20210305_1553/405.%20Mr.%20Neutron.srt"
             }
           ]
         },
@@ -9425,12 +7652,6 @@ export const SCRAPED_SEED: { movies: ScrapedMovieCandidate[]; series: ScrapedSer
           "durationSeconds": 1801,
           "stillUrl": "https://archive.org/download/mpfc-remastered_20210305_1553/mpfc-remastered_20210305_1553.thumbs/203.%20D%C3%A9j%C3%A0%20Vu%20(or%20Show%205)_001709.jpg",
           "subtitles": [
-            {
-              "languageCode": "it",
-              "label": "Italian",
-              "format": "srt",
-              "url": "https://archive.org/download/mpfc-remastered_20210305_1553/06.%20It's%20the%20Arts%20(or%20The%20BBC%20Entry%20for%20the%20Zinc%20Stoat%20of%20Budapest).srt"
-            },
             {
               "languageCode": "en",
               "label": "English",
@@ -9451,18 +7672,6 @@ export const SCRAPED_SEED: { movies: ScrapedMovieCandidate[]; series: ScrapedSer
           "durationSeconds": 1817,
           "stillUrl": "https://archive.org/download/mpfc-remastered_20210305_1553/mpfc-remastered_20210305_1553.thumbs/203.%20D%C3%A9j%C3%A0%20Vu%20(or%20Show%205)_001709.jpg",
           "subtitles": [
-            {
-              "languageCode": "no",
-              "label": "Norwegian",
-              "format": "srt",
-              "url": "https://archive.org/download/mpfc-remastered_20210305_1553/07.%20You're%20No%20Fun%20Anymore.srt"
-            },
-            {
-              "languageCode": "hu",
-              "label": "Hungarian",
-              "format": "srt",
-              "url": "https://archive.org/download/mpfc-remastered_20210305_1553/207.%20The%20Attila%20the%20Hun%20Show.srt"
-            },
             {
               "languageCode": "en",
               "label": "English",
@@ -9642,14 +7851,7 @@ export const SCRAPED_SEED: { movies: ScrapedMovieCandidate[]; series: ScrapedSer
           "fileSizeBytes": 175391286,
           "durationSeconds": 1841,
           "stillUrl": "https://archive.org/download/mpfc-remastered_20210305_1553/mpfc-remastered_20210305_1553.thumbs/203.%20D%C3%A9j%C3%A0%20Vu%20(or%20Show%205)_001709.jpg",
-          "subtitles": [
-            {
-              "languageCode": "es",
-              "label": "Spanish",
-              "format": "srt",
-              "url": "https://archive.org/download/mpfc-remastered_20210305_1553/202.%20The%20Spanish%20Inquisition.srt"
-            }
-          ]
+          "subtitles": []
         },
         {
           "seasonNumber": 1,
@@ -9722,14 +7924,7 @@ export const SCRAPED_SEED: { movies: ScrapedMovieCandidate[]; series: ScrapedSer
           "fileSizeBytes": 171662190,
           "durationSeconds": 1786,
           "stillUrl": "https://archive.org/download/mpfc-remastered_20210305_1553/mpfc-remastered_20210305_1553.thumbs/203.%20D%C3%A9j%C3%A0%20Vu%20(or%20Show%205)_001709.jpg",
-          "subtitles": [
-            {
-              "languageCode": "it",
-              "label": "Italian",
-              "format": "srt",
-              "url": "https://archive.org/download/mpfc-remastered_20210305_1553/206.%20It's%20a%20Living%20(or%20School%20Prizes).srt"
-            }
-          ]
+          "subtitles": []
         },
         {
           "seasonNumber": 1,
@@ -9742,14 +7937,7 @@ export const SCRAPED_SEED: { movies: ScrapedMovieCandidate[]; series: ScrapedSer
           "fileSizeBytes": 159857305,
           "durationSeconds": 1678,
           "stillUrl": "https://archive.org/download/mpfc-remastered_20210305_1553/mpfc-remastered_20210305_1553.thumbs/203.%20D%C3%A9j%C3%A0%20Vu%20(or%20Show%205)_001709.jpg",
-          "subtitles": [
-            {
-              "languageCode": "hu",
-              "label": "Hungarian",
-              "format": "srt",
-              "url": "https://archive.org/download/mpfc-remastered_20210305_1553/207.%20The%20Attila%20the%20Hun%20Show.srt"
-            }
-          ]
+          "subtitles": []
         },
         {
           "seasonNumber": 1,
@@ -11759,334 +9947,6 @@ export const SCRAPED_SEED: { movies: ScrapedMovieCandidate[]; series: ScrapedSer
           "fileSizeBytes": 968901784,
           "durationSeconds": 1442,
           "stillUrl": "https://archive.org/download/nature-cat-s-01-e-07-where-have-all-the-butterflies-gone-for-the-birdies/nature-cat-s-01-e-07-where-have-all-the-butterflies-gone-for-the-birdies.thumbs/Nature%20Cat_S01E36_The%20Glow%20Games_Have%20a%20Grape%20Day_000944.jpg",
-          "subtitles": []
-        }
-      ]
-    },
-    {
-      "externalRef": "ia-series:sonic-boom-s01-multi-audio-multi-subs",
-      "sourceSite": "Internet Archive TV",
-      "title": "Sonic Boom S01 (Multi-Audio, Web)",
-      "overview": "The entirety of Sonic Boom Season 1, with all of its NF dubs and subs. I'm not sure who ripped this; I found it after hunting for hours on some obscure fan blog's server. I don't have Season 2 -- if it was ever dubbed in Japanese or any \"non-standard\" NF dub language, I have seen very little proof of the existence of these dubs.",
-      "firstAirYear": 2014,
-      "language": "en",
-      "posterUrl": "https://static.tvmaze.com/uploads/images/original_untouched/3/9460.jpg",
-      "backdropUrl": "https://archive.org/download/sonic-boom-s01-multi-audio-multi-subs/sonic-boom-s01-multi-audio-multi-subs.thumbs/Sonic%20Boom%2034%20%5B720p%5D%20%5BMulti-Audio%5D%20%5BMulti-Subs%5D_000658.jpg",
-      "rating": 7.7,
-      "genres": [
-        "Drama"
-      ],
-      "episodes": [
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 1,
-          "title": "Sonic Boom 01 [720p] [Multi Audio] [Multi Subs]",
-          "overview": "The entirety of Sonic Boom Season 1, with all of its NF dubs and subs. I'm not sure who ripped this; I found it after hunting for hours on some obscure fan blog's server. I don't have Season 2 -- if it was ever dubbed in Japanese or any \"non-standard\" NF dub language, I have seen very little proof of the existence of these dubs.",
-          "runtimeMinutes": 11,
-          "streamUrl": "https://dn720300.ca.archive.org/0/items/sonic-boom-s01-multi-audio-multi-subs/Sonic%20Boom%2001%20%5B720p%5D%20%5BMulti-Audio%5D%20%5BMulti-Subs%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 65473684,
-          "durationSeconds": 670,
-          "stillUrl": "https://archive.org/download/sonic-boom-s01-multi-audio-multi-subs/sonic-boom-s01-multi-audio-multi-subs.thumbs/Sonic%20Boom%2034%20%5B720p%5D%20%5BMulti-Audio%5D%20%5BMulti-Subs%5D_000658.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 2,
-          "title": "Sonic Boom 02 [720p] [Multi Audio] [Multi Subs]",
-          "overview": "The entirety of Sonic Boom Season 1, with all of its NF dubs and subs. I'm not sure who ripped this; I found it after hunting for hours on some obscure fan blog's server. I don't have Season 2 -- if it was ever dubbed in Japanese or any \"non-standard\" NF dub language, I have seen very little proof of the existence of these dubs.",
-          "runtimeMinutes": 11,
-          "streamUrl": "https://archive.org/download/sonic-boom-s01-multi-audio-multi-subs/Sonic%20Boom%2002%20%5B720p%5D%20%5BMulti-Audio%5D%20%5BMulti-Subs%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 65664477,
-          "durationSeconds": 670,
-          "stillUrl": "https://archive.org/download/sonic-boom-s01-multi-audio-multi-subs/sonic-boom-s01-multi-audio-multi-subs.thumbs/Sonic%20Boom%2034%20%5B720p%5D%20%5BMulti-Audio%5D%20%5BMulti-Subs%5D_000658.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 3,
-          "title": "Sonic Boom 03 [720p] [Multi Audio] [Multi Subs]",
-          "overview": "The entirety of Sonic Boom Season 1, with all of its NF dubs and subs. I'm not sure who ripped this; I found it after hunting for hours on some obscure fan blog's server. I don't have Season 2 -- if it was ever dubbed in Japanese or any \"non-standard\" NF dub language, I have seen very little proof of the existence of these dubs.",
-          "runtimeMinutes": 11,
-          "streamUrl": "https://archive.org/download/sonic-boom-s01-multi-audio-multi-subs/Sonic%20Boom%2003%20%5B720p%5D%20%5BMulti-Audio%5D%20%5BMulti-Subs%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 65864503,
-          "durationSeconds": 670,
-          "stillUrl": "https://archive.org/download/sonic-boom-s01-multi-audio-multi-subs/sonic-boom-s01-multi-audio-multi-subs.thumbs/Sonic%20Boom%2034%20%5B720p%5D%20%5BMulti-Audio%5D%20%5BMulti-Subs%5D_000658.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 4,
-          "title": "Sonic Boom 04 [720p] [Multi Audio] [Multi Subs]",
-          "overview": "The entirety of Sonic Boom Season 1, with all of its NF dubs and subs. I'm not sure who ripped this; I found it after hunting for hours on some obscure fan blog's server. I don't have Season 2 -- if it was ever dubbed in Japanese or any \"non-standard\" NF dub language, I have seen very little proof of the existence of these dubs.",
-          "runtimeMinutes": 11,
-          "streamUrl": "https://archive.org/download/sonic-boom-s01-multi-audio-multi-subs/Sonic%20Boom%2004%20%5B720p%5D%20%5BMulti-Audio%5D%20%5BMulti-Subs%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 65617406,
-          "durationSeconds": 670,
-          "stillUrl": "https://archive.org/download/sonic-boom-s01-multi-audio-multi-subs/sonic-boom-s01-multi-audio-multi-subs.thumbs/Sonic%20Boom%2034%20%5B720p%5D%20%5BMulti-Audio%5D%20%5BMulti-Subs%5D_000658.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 5,
-          "title": "Sonic Boom 05 [720p] [Multi Audio] [Multi Subs]",
-          "overview": "The entirety of Sonic Boom Season 1, with all of its NF dubs and subs. I'm not sure who ripped this; I found it after hunting for hours on some obscure fan blog's server. I don't have Season 2 -- if it was ever dubbed in Japanese or any \"non-standard\" NF dub language, I have seen very little proof of the existence of these dubs.",
-          "runtimeMinutes": 11,
-          "streamUrl": "https://archive.org/download/sonic-boom-s01-multi-audio-multi-subs/Sonic%20Boom%2005%20%5B720p%5D%20%5BMulti-Audio%5D%20%5BMulti-Subs%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 66455388,
-          "durationSeconds": 670,
-          "stillUrl": "https://archive.org/download/sonic-boom-s01-multi-audio-multi-subs/sonic-boom-s01-multi-audio-multi-subs.thumbs/Sonic%20Boom%2034%20%5B720p%5D%20%5BMulti-Audio%5D%20%5BMulti-Subs%5D_000658.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 6,
-          "title": "Sonic Boom 06 [720p] [Multi Audio] [Multi Subs]",
-          "overview": "The entirety of Sonic Boom Season 1, with all of its NF dubs and subs. I'm not sure who ripped this; I found it after hunting for hours on some obscure fan blog's server. I don't have Season 2 -- if it was ever dubbed in Japanese or any \"non-standard\" NF dub language, I have seen very little proof of the existence of these dubs.",
-          "runtimeMinutes": 11,
-          "streamUrl": "https://archive.org/download/sonic-boom-s01-multi-audio-multi-subs/Sonic%20Boom%2006%20%5B720p%5D%20%5BMulti-Audio%5D%20%5BMulti-Subs%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 66149854,
-          "durationSeconds": 670,
-          "stillUrl": "https://archive.org/download/sonic-boom-s01-multi-audio-multi-subs/sonic-boom-s01-multi-audio-multi-subs.thumbs/Sonic%20Boom%2034%20%5B720p%5D%20%5BMulti-Audio%5D%20%5BMulti-Subs%5D_000658.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 7,
-          "title": "Sonic Boom 07 [720p] [Multi Audio] [Multi Subs]",
-          "overview": "The entirety of Sonic Boom Season 1, with all of its NF dubs and subs. I'm not sure who ripped this; I found it after hunting for hours on some obscure fan blog's server. I don't have Season 2 -- if it was ever dubbed in Japanese or any \"non-standard\" NF dub language, I have seen very little proof of the existence of these dubs.",
-          "runtimeMinutes": 11,
-          "streamUrl": "https://archive.org/download/sonic-boom-s01-multi-audio-multi-subs/Sonic%20Boom%2007%20%5B720p%5D%20%5BMulti-Audio%5D%20%5BMulti-Subs%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 66555433,
-          "durationSeconds": 670,
-          "stillUrl": "https://archive.org/download/sonic-boom-s01-multi-audio-multi-subs/sonic-boom-s01-multi-audio-multi-subs.thumbs/Sonic%20Boom%2034%20%5B720p%5D%20%5BMulti-Audio%5D%20%5BMulti-Subs%5D_000658.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 8,
-          "title": "Sonic Boom 08 [720p] [Multi Audio] [Multi Subs]",
-          "overview": "The entirety of Sonic Boom Season 1, with all of its NF dubs and subs. I'm not sure who ripped this; I found it after hunting for hours on some obscure fan blog's server. I don't have Season 2 -- if it was ever dubbed in Japanese or any \"non-standard\" NF dub language, I have seen very little proof of the existence of these dubs.",
-          "runtimeMinutes": 11,
-          "streamUrl": "https://archive.org/download/sonic-boom-s01-multi-audio-multi-subs/Sonic%20Boom%2008%20%5B720p%5D%20%5BMulti-Audio%5D%20%5BMulti-Subs%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 65695671,
-          "durationSeconds": 670,
-          "stillUrl": "https://archive.org/download/sonic-boom-s01-multi-audio-multi-subs/sonic-boom-s01-multi-audio-multi-subs.thumbs/Sonic%20Boom%2034%20%5B720p%5D%20%5BMulti-Audio%5D%20%5BMulti-Subs%5D_000658.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 9,
-          "title": "Sonic Boom 09 [720p] [Multi Audio] [Multi Subs]",
-          "overview": "The entirety of Sonic Boom Season 1, with all of its NF dubs and subs. I'm not sure who ripped this; I found it after hunting for hours on some obscure fan blog's server. I don't have Season 2 -- if it was ever dubbed in Japanese or any \"non-standard\" NF dub language, I have seen very little proof of the existence of these dubs.",
-          "runtimeMinutes": 11,
-          "streamUrl": "https://archive.org/download/sonic-boom-s01-multi-audio-multi-subs/Sonic%20Boom%2009%20%5B720p%5D%20%5BMulti-Audio%5D%20%5BMulti-Subs%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 65874944,
-          "durationSeconds": 670,
-          "stillUrl": "https://archive.org/download/sonic-boom-s01-multi-audio-multi-subs/sonic-boom-s01-multi-audio-multi-subs.thumbs/Sonic%20Boom%2034%20%5B720p%5D%20%5BMulti-Audio%5D%20%5BMulti-Subs%5D_000658.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 10,
-          "title": "Sonic Boom 10 [720p] [Multi Audio] [Multi Subs]",
-          "overview": "The entirety of Sonic Boom Season 1, with all of its NF dubs and subs. I'm not sure who ripped this; I found it after hunting for hours on some obscure fan blog's server. I don't have Season 2 -- if it was ever dubbed in Japanese or any \"non-standard\" NF dub language, I have seen very little proof of the existence of these dubs.",
-          "runtimeMinutes": 11,
-          "streamUrl": "https://archive.org/download/sonic-boom-s01-multi-audio-multi-subs/Sonic%20Boom%2010%20%5B720p%5D%20%5BMulti-Audio%5D%20%5BMulti-Subs%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 65988930,
-          "durationSeconds": 670,
-          "stillUrl": "https://archive.org/download/sonic-boom-s01-multi-audio-multi-subs/sonic-boom-s01-multi-audio-multi-subs.thumbs/Sonic%20Boom%2034%20%5B720p%5D%20%5BMulti-Audio%5D%20%5BMulti-Subs%5D_000658.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 11,
-          "title": "Sonic Boom 11 [720p] [Multi Audio] [Multi Subs]",
-          "overview": "The entirety of Sonic Boom Season 1, with all of its NF dubs and subs. I'm not sure who ripped this; I found it after hunting for hours on some obscure fan blog's server. I don't have Season 2 -- if it was ever dubbed in Japanese or any \"non-standard\" NF dub language, I have seen very little proof of the existence of these dubs.",
-          "runtimeMinutes": 11,
-          "streamUrl": "https://archive.org/download/sonic-boom-s01-multi-audio-multi-subs/Sonic%20Boom%2011%20%5B720p%5D%20%5BMulti-Audio%5D%20%5BMulti-Subs%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 65798148,
-          "durationSeconds": 670,
-          "stillUrl": "https://archive.org/download/sonic-boom-s01-multi-audio-multi-subs/sonic-boom-s01-multi-audio-multi-subs.thumbs/Sonic%20Boom%2034%20%5B720p%5D%20%5BMulti-Audio%5D%20%5BMulti-Subs%5D_000658.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 12,
-          "title": "Sonic Boom 12 [720p] [Multi Audio] [Multi Subs]",
-          "overview": "The entirety of Sonic Boom Season 1, with all of its NF dubs and subs. I'm not sure who ripped this; I found it after hunting for hours on some obscure fan blog's server. I don't have Season 2 -- if it was ever dubbed in Japanese or any \"non-standard\" NF dub language, I have seen very little proof of the existence of these dubs.",
-          "runtimeMinutes": 11,
-          "streamUrl": "https://archive.org/download/sonic-boom-s01-multi-audio-multi-subs/Sonic%20Boom%2012%20%5B720p%5D%20%5BMulti-Audio%5D%20%5BMulti-Subs%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 66083593,
-          "durationSeconds": 670,
-          "stillUrl": "https://archive.org/download/sonic-boom-s01-multi-audio-multi-subs/sonic-boom-s01-multi-audio-multi-subs.thumbs/Sonic%20Boom%2034%20%5B720p%5D%20%5BMulti-Audio%5D%20%5BMulti-Subs%5D_000658.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 13,
-          "title": "Sonic Boom 13 [720p] [Multi Audio] [Multi Subs]",
-          "overview": "The entirety of Sonic Boom Season 1, with all of its NF dubs and subs. I'm not sure who ripped this; I found it after hunting for hours on some obscure fan blog's server. I don't have Season 2 -- if it was ever dubbed in Japanese or any \"non-standard\" NF dub language, I have seen very little proof of the existence of these dubs.",
-          "runtimeMinutes": 11,
-          "streamUrl": "https://archive.org/download/sonic-boom-s01-multi-audio-multi-subs/Sonic%20Boom%2013%20%5B720p%5D%20%5BMulti-Audio%5D%20%5BMulti-Subs%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 65263614,
-          "durationSeconds": 670,
-          "stillUrl": "https://archive.org/download/sonic-boom-s01-multi-audio-multi-subs/sonic-boom-s01-multi-audio-multi-subs.thumbs/Sonic%20Boom%2034%20%5B720p%5D%20%5BMulti-Audio%5D%20%5BMulti-Subs%5D_000658.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 14,
-          "title": "Sonic Boom 14 [720p] [Multi Audio] [Multi Subs]",
-          "overview": "The entirety of Sonic Boom Season 1, with all of its NF dubs and subs. I'm not sure who ripped this; I found it after hunting for hours on some obscure fan blog's server. I don't have Season 2 -- if it was ever dubbed in Japanese or any \"non-standard\" NF dub language, I have seen very little proof of the existence of these dubs.",
-          "runtimeMinutes": 11,
-          "streamUrl": "https://archive.org/download/sonic-boom-s01-multi-audio-multi-subs/Sonic%20Boom%2014%20%5B720p%5D%20%5BMulti-Audio%5D%20%5BMulti-Subs%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 65535029,
-          "durationSeconds": 670,
-          "stillUrl": "https://archive.org/download/sonic-boom-s01-multi-audio-multi-subs/sonic-boom-s01-multi-audio-multi-subs.thumbs/Sonic%20Boom%2034%20%5B720p%5D%20%5BMulti-Audio%5D%20%5BMulti-Subs%5D_000658.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 15,
-          "title": "Sonic Boom 15 [720p] [Multi Audio] [Multi Subs]",
-          "overview": "The entirety of Sonic Boom Season 1, with all of its NF dubs and subs. I'm not sure who ripped this; I found it after hunting for hours on some obscure fan blog's server. I don't have Season 2 -- if it was ever dubbed in Japanese or any \"non-standard\" NF dub language, I have seen very little proof of the existence of these dubs.",
-          "runtimeMinutes": 11,
-          "streamUrl": "https://archive.org/download/sonic-boom-s01-multi-audio-multi-subs/Sonic%20Boom%2015%20%5B720p%5D%20%5BMulti-Audio%5D%20%5BMulti-Subs%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 66029434,
-          "durationSeconds": 670,
-          "stillUrl": "https://archive.org/download/sonic-boom-s01-multi-audio-multi-subs/sonic-boom-s01-multi-audio-multi-subs.thumbs/Sonic%20Boom%2034%20%5B720p%5D%20%5BMulti-Audio%5D%20%5BMulti-Subs%5D_000658.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 16,
-          "title": "Sonic Boom 16 [720p] [Multi Audio] [Multi Subs]",
-          "overview": "The entirety of Sonic Boom Season 1, with all of its NF dubs and subs. I'm not sure who ripped this; I found it after hunting for hours on some obscure fan blog's server. I don't have Season 2 -- if it was ever dubbed in Japanese or any \"non-standard\" NF dub language, I have seen very little proof of the existence of these dubs.",
-          "runtimeMinutes": 11,
-          "streamUrl": "https://archive.org/download/sonic-boom-s01-multi-audio-multi-subs/Sonic%20Boom%2016%20%5B720p%5D%20%5BMulti-Audio%5D%20%5BMulti-Subs%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 65385090,
-          "durationSeconds": 670,
-          "stillUrl": "https://archive.org/download/sonic-boom-s01-multi-audio-multi-subs/sonic-boom-s01-multi-audio-multi-subs.thumbs/Sonic%20Boom%2034%20%5B720p%5D%20%5BMulti-Audio%5D%20%5BMulti-Subs%5D_000658.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 17,
-          "title": "Sonic Boom 17 [720p] [Multi Audio] [Multi Subs]",
-          "overview": "The entirety of Sonic Boom Season 1, with all of its NF dubs and subs. I'm not sure who ripped this; I found it after hunting for hours on some obscure fan blog's server. I don't have Season 2 -- if it was ever dubbed in Japanese or any \"non-standard\" NF dub language, I have seen very little proof of the existence of these dubs.",
-          "runtimeMinutes": 11,
-          "streamUrl": "https://archive.org/download/sonic-boom-s01-multi-audio-multi-subs/Sonic%20Boom%2017%20%5B720p%5D%20%5BMulti-Audio%5D%20%5BMulti-Subs%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 65540325,
-          "durationSeconds": 670,
-          "stillUrl": "https://archive.org/download/sonic-boom-s01-multi-audio-multi-subs/sonic-boom-s01-multi-audio-multi-subs.thumbs/Sonic%20Boom%2034%20%5B720p%5D%20%5BMulti-Audio%5D%20%5BMulti-Subs%5D_000658.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 18,
-          "title": "Sonic Boom 18 [720p] [Multi Audio] [Multi Subs]",
-          "overview": "The entirety of Sonic Boom Season 1, with all of its NF dubs and subs. I'm not sure who ripped this; I found it after hunting for hours on some obscure fan blog's server. I don't have Season 2 -- if it was ever dubbed in Japanese or any \"non-standard\" NF dub language, I have seen very little proof of the existence of these dubs.",
-          "runtimeMinutes": 11,
-          "streamUrl": "https://archive.org/download/sonic-boom-s01-multi-audio-multi-subs/Sonic%20Boom%2018%20%5B720p%5D%20%5BMulti-Audio%5D%20%5BMulti-Subs%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 65757869,
-          "durationSeconds": 670,
-          "stillUrl": "https://archive.org/download/sonic-boom-s01-multi-audio-multi-subs/sonic-boom-s01-multi-audio-multi-subs.thumbs/Sonic%20Boom%2034%20%5B720p%5D%20%5BMulti-Audio%5D%20%5BMulti-Subs%5D_000658.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 19,
-          "title": "Sonic Boom 19 [720p] [Multi Audio] [Multi Subs]",
-          "overview": "The entirety of Sonic Boom Season 1, with all of its NF dubs and subs. I'm not sure who ripped this; I found it after hunting for hours on some obscure fan blog's server. I don't have Season 2 -- if it was ever dubbed in Japanese or any \"non-standard\" NF dub language, I have seen very little proof of the existence of these dubs.",
-          "runtimeMinutes": 11,
-          "streamUrl": "https://archive.org/download/sonic-boom-s01-multi-audio-multi-subs/Sonic%20Boom%2019%20%5B720p%5D%20%5BMulti-Audio%5D%20%5BMulti-Subs%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 65483195,
-          "durationSeconds": 670,
-          "stillUrl": "https://archive.org/download/sonic-boom-s01-multi-audio-multi-subs/sonic-boom-s01-multi-audio-multi-subs.thumbs/Sonic%20Boom%2034%20%5B720p%5D%20%5BMulti-Audio%5D%20%5BMulti-Subs%5D_000658.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 20,
-          "title": "Sonic Boom 20 [720p] [Multi Audio] [Multi Subs]",
-          "overview": "The entirety of Sonic Boom Season 1, with all of its NF dubs and subs. I'm not sure who ripped this; I found it after hunting for hours on some obscure fan blog's server. I don't have Season 2 -- if it was ever dubbed in Japanese or any \"non-standard\" NF dub language, I have seen very little proof of the existence of these dubs.",
-          "runtimeMinutes": 11,
-          "streamUrl": "https://archive.org/download/sonic-boom-s01-multi-audio-multi-subs/Sonic%20Boom%2020%20%5B720p%5D%20%5BMulti-Audio%5D%20%5BMulti-Subs%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 66406350,
-          "durationSeconds": 670,
-          "stillUrl": "https://archive.org/download/sonic-boom-s01-multi-audio-multi-subs/sonic-boom-s01-multi-audio-multi-subs.thumbs/Sonic%20Boom%2034%20%5B720p%5D%20%5BMulti-Audio%5D%20%5BMulti-Subs%5D_000658.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 21,
-          "title": "Sonic Boom 21 [720p] [Multi Audio] [Multi Subs]",
-          "overview": "The entirety of Sonic Boom Season 1, with all of its NF dubs and subs. I'm not sure who ripped this; I found it after hunting for hours on some obscure fan blog's server. I don't have Season 2 -- if it was ever dubbed in Japanese or any \"non-standard\" NF dub language, I have seen very little proof of the existence of these dubs.",
-          "runtimeMinutes": 11,
-          "streamUrl": "https://archive.org/download/sonic-boom-s01-multi-audio-multi-subs/Sonic%20Boom%2021%20%5B720p%5D%20%5BMulti-Audio%5D%20%5BMulti-Subs%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 66050039,
-          "durationSeconds": 670,
-          "stillUrl": "https://archive.org/download/sonic-boom-s01-multi-audio-multi-subs/sonic-boom-s01-multi-audio-multi-subs.thumbs/Sonic%20Boom%2034%20%5B720p%5D%20%5BMulti-Audio%5D%20%5BMulti-Subs%5D_000658.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 22,
-          "title": "Sonic Boom 22 [720p] [Multi Audio] [Multi Subs]",
-          "overview": "The entirety of Sonic Boom Season 1, with all of its NF dubs and subs. I'm not sure who ripped this; I found it after hunting for hours on some obscure fan blog's server. I don't have Season 2 -- if it was ever dubbed in Japanese or any \"non-standard\" NF dub language, I have seen very little proof of the existence of these dubs.",
-          "runtimeMinutes": 11,
-          "streamUrl": "https://archive.org/download/sonic-boom-s01-multi-audio-multi-subs/Sonic%20Boom%2022%20%5B720p%5D%20%5BMulti-Audio%5D%20%5BMulti-Subs%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 65459969,
-          "durationSeconds": 670,
-          "stillUrl": "https://archive.org/download/sonic-boom-s01-multi-audio-multi-subs/sonic-boom-s01-multi-audio-multi-subs.thumbs/Sonic%20Boom%2034%20%5B720p%5D%20%5BMulti-Audio%5D%20%5BMulti-Subs%5D_000658.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 23,
-          "title": "Sonic Boom 23 [720p] [Multi Audio] [Multi Subs]",
-          "overview": "The entirety of Sonic Boom Season 1, with all of its NF dubs and subs. I'm not sure who ripped this; I found it after hunting for hours on some obscure fan blog's server. I don't have Season 2 -- if it was ever dubbed in Japanese or any \"non-standard\" NF dub language, I have seen very little proof of the existence of these dubs.",
-          "runtimeMinutes": 11,
-          "streamUrl": "https://archive.org/download/sonic-boom-s01-multi-audio-multi-subs/Sonic%20Boom%2023%20%5B720p%5D%20%5BMulti-Audio%5D%20%5BMulti-Subs%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 65360139,
-          "durationSeconds": 670,
-          "stillUrl": "https://archive.org/download/sonic-boom-s01-multi-audio-multi-subs/sonic-boom-s01-multi-audio-multi-subs.thumbs/Sonic%20Boom%2034%20%5B720p%5D%20%5BMulti-Audio%5D%20%5BMulti-Subs%5D_000658.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 24,
-          "title": "Sonic Boom 24 [720p] [Multi Audio] [Multi Subs]",
-          "overview": "The entirety of Sonic Boom Season 1, with all of its NF dubs and subs. I'm not sure who ripped this; I found it after hunting for hours on some obscure fan blog's server. I don't have Season 2 -- if it was ever dubbed in Japanese or any \"non-standard\" NF dub language, I have seen very little proof of the existence of these dubs.",
-          "runtimeMinutes": 11,
-          "streamUrl": "https://archive.org/download/sonic-boom-s01-multi-audio-multi-subs/Sonic%20Boom%2024%20%5B720p%5D%20%5BMulti-Audio%5D%20%5BMulti-Subs%5D.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 65085418,
-          "durationSeconds": 670,
-          "stillUrl": "https://archive.org/download/sonic-boom-s01-multi-audio-multi-subs/sonic-boom-s01-multi-audio-multi-subs.thumbs/Sonic%20Boom%2034%20%5B720p%5D%20%5BMulti-Audio%5D%20%5BMulti-Subs%5D_000658.jpg",
           "subtitles": []
         }
       ]
@@ -17391,126 +15251,6 @@ export const SCRAPED_SEED: { movies: ScrapedMovieCandidate[]; series: ScrapedSer
       ]
     },
     {
-      "externalRef": "ia-series:litoral",
-      "sourceSite": "Internet Archive TV",
-      "title": "Litoral (2008) [Complete Series]",
-      "overview": "Litoral is a 2008 Chilean fantasy miniseries directed by Raoul Ruiz. The series consists of surreal stories told by sailors. It is presented here in its original Spanish with both English and Spanish subtitles.",
-      "firstAirYear": 2008,
-      "language": "es",
-      "posterUrl": "https://m.media-amazon.com/images/M/MV5BNjEzYTYwZGYtMWFiMC00YzgwLWI2NmQtZjBhNjUwMjdhZmE4XkEyXkFqcGc@._V1_SX1000.jpg",
-      "backdropUrl": "https://archive.org/download/litoral/litoral.thumbs/LITORAL%20-%20EPISODIO%20II%20-%20RAUL%20RUIZ_002877.jpg",
-      "rating": 7.8,
-      "genres": [
-        "Drama"
-      ],
-      "episodes": [
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 1,
-          "title": "LITORAL   EPISODIO I   RAUL RUIZ",
-          "overview": "Litoral is a 2008 Chilean fantasy miniseries directed by Raoul Ruiz. The series consists of surreal stories told by sailors. It is presented here in its original Spanish with both English and Spanish subtitles.",
-          "runtimeMinutes": 44,
-          "streamUrl": "https://dn711509.ca.archive.org/0/items/litoral/LITORAL%20-%20EPISODIO%20I%20-%20RAUL%20RUIZ.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 267075038,
-          "durationSeconds": 2666,
-          "stillUrl": "https://archive.org/download/litoral/litoral.thumbs/LITORAL%20-%20EPISODIO%20II%20-%20RAUL%20RUIZ_002877.jpg",
-          "subtitles": [
-            {
-              "languageCode": "en",
-              "label": "English",
-              "format": "srt",
-              "url": "https://archive.org/download/litoral/LITORAL%20-%20EPISODIO%20I%20-%20RAUL%20RUIZ.eng.srt"
-            },
-            {
-              "languageCode": "es",
-              "label": "Spanish",
-              "format": "srt",
-              "url": "https://archive.org/download/litoral/LITORAL%20-%20EPISODIO%20I%20-%20RAUL%20RUIZ.spa.srt"
-            }
-          ]
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 2,
-          "title": "LITORAL   EPISODIO II   RAUL RUIZ",
-          "overview": "Litoral is a 2008 Chilean fantasy miniseries directed by Raoul Ruiz. The series consists of surreal stories told by sailors. It is presented here in its original Spanish with both English and Spanish subtitles.",
-          "runtimeMinutes": 48,
-          "streamUrl": "https://archive.org/download/litoral/LITORAL%20-%20EPISODIO%20II%20-%20RAUL%20RUIZ.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 288705217,
-          "durationSeconds": 2886,
-          "stillUrl": "https://archive.org/download/litoral/litoral.thumbs/LITORAL%20-%20EPISODIO%20II%20-%20RAUL%20RUIZ_002877.jpg",
-          "subtitles": [
-            {
-              "languageCode": "en",
-              "label": "English",
-              "format": "srt",
-              "url": "https://archive.org/download/litoral/LITORAL%20-%20EPISODIO%20II%20-%20RAUL%20RUIZ.eng.srt"
-            },
-            {
-              "languageCode": "es",
-              "label": "Spanish",
-              "format": "srt",
-              "url": "https://archive.org/download/litoral/LITORAL%20-%20EPISODIO%20II%20-%20RAUL%20RUIZ.spa.srt"
-            }
-          ]
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 3,
-          "title": "LITORAL   EPISODIO III   RAUL RUIZ",
-          "overview": "Litoral is a 2008 Chilean fantasy miniseries directed by Raoul Ruiz. The series consists of surreal stories told by sailors. It is presented here in its original Spanish with both English and Spanish subtitles.",
-          "runtimeMinutes": 46,
-          "streamUrl": "https://archive.org/download/litoral/LITORAL%20-%20EPISODIO%20III%20-%20RAUL%20RUIZ.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 277283499,
-          "durationSeconds": 2776,
-          "stillUrl": "https://archive.org/download/litoral/litoral.thumbs/LITORAL%20-%20EPISODIO%20II%20-%20RAUL%20RUIZ_002877.jpg",
-          "subtitles": [
-            {
-              "languageCode": "en",
-              "label": "English",
-              "format": "srt",
-              "url": "https://archive.org/download/litoral/LITORAL%20-%20EPISODIO%20III%20-%20RAUL%20RUIZ.eng.srt"
-            },
-            {
-              "languageCode": "es",
-              "label": "Spanish",
-              "format": "srt",
-              "url": "https://archive.org/download/litoral/LITORAL%20-%20EPISODIO%20III%20-%20RAUL%20RUIZ.spa.srt"
-            }
-          ]
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 4,
-          "title": "LITORAL   EPISODIO IV   RAUL RUIZ",
-          "overview": "Litoral is a 2008 Chilean fantasy miniseries directed by Raoul Ruiz. The series consists of surreal stories told by sailors. It is presented here in its original Spanish with both English and Spanish subtitles.",
-          "runtimeMinutes": 46,
-          "streamUrl": "https://archive.org/download/litoral/LITORAL%20-%20EPISODIO%20IV%20-%20RAUL%20RUIZ.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 268122909,
-          "durationSeconds": 2732,
-          "stillUrl": "https://archive.org/download/litoral/litoral.thumbs/LITORAL%20-%20EPISODIO%20II%20-%20RAUL%20RUIZ_002877.jpg",
-          "subtitles": [
-            {
-              "languageCode": "en",
-              "label": "English",
-              "format": "srt",
-              "url": "https://archive.org/download/litoral/LITORAL%20-%20EPISODIO%20IV%20-%20RAUL%20RUIZ.eng.srt"
-            },
-            {
-              "languageCode": "es",
-              "label": "Spanish",
-              "format": "srt",
-              "url": "https://archive.org/download/litoral/LITORAL%20-%20EPISODIO%20IV%20-%20RAUL%20RUIZ.spa.srt"
-            }
-          ]
-        }
-      ]
-    },
-    {
       "externalRef": "ia-series:starsky-hutch-season-2",
       "sourceSite": "Internet Archive TV",
       "title": "Starsky & Hutch Season 2",
@@ -18658,68 +16398,6 @@ export const SCRAPED_SEED: { movies: ScrapedMovieCandidate[]; series: ScrapedSer
           "fileSizeBytes": 171216103,
           "durationSeconds": 535,
           "stillUrl": "https://archive.org/download/kipper-the-dog-complete-series/kipper-the-dog-complete-series.thumbs/Kipper%20the%20Dog/Season%203/S3E01%20-%20The%20Lost%20Mug_000527.jpg",
-          "subtitles": []
-        }
-      ]
-    },
-    {
-      "externalRef": "ia-series:Queen_For_A_Day",
-      "sourceSite": "Internet Archive TV",
-      "title": "1960 episode of 'Queen for a Day'",
-      "overview": "One of the few surviving episodes of \"Queen for a Day\", from 1960. One of the strangest shows ever to air on TV. Please note that most shows of the 60's were MUCH BETTER than this.",
-      "firstAirYear": 1960,
-      "language": "en",
-      "posterUrl": "https://archive.org/download/Queen_For_A_Day/Queen_For_A_Day.thumbs/QueenForADay1960_001614.jpg",
-      "backdropUrl": "https://archive.org/download/Queen_For_A_Day/Queen_For_A_Day.thumbs/QueenForADay1960_001614.jpg",
-      "rating": 7.8,
-      "genres": [
-        "Drama"
-      ],
-      "episodes": [
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 1,
-          "title": "Queen For A Day",
-          "overview": "One of the few surviving episodes of \"Queen for a Day\", from 1960. One of the strangest shows ever to air on TV. Please note that most shows of the 60's were MUCH BETTER than this.",
-          "runtimeMinutes": 29,
-          "streamUrl": "https://dn711306.ca.archive.org/0/items/Queen_For_A_Day/Queen-For-A-Day.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 128953610,
-          "durationSeconds": 1726,
-          "stillUrl": "https://archive.org/download/Queen_For_A_Day/Queen_For_A_Day.thumbs/QueenForADay1960_001614.jpg",
-          "subtitles": [
-            {
-              "languageCode": "en",
-              "label": "English",
-              "format": "vtt",
-              "url": "https://archive.org/download/Queen_For_A_Day/Queen-For-A-Day.autogenerated.vtt"
-            }
-          ]
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 2,
-          "title": "Queen For A Day 512kb",
-          "overview": "One of the few surviving episodes of \"Queen for a Day\", from 1960. One of the strangest shows ever to air on TV. Please note that most shows of the 60's were MUCH BETTER than this.",
-          "runtimeMinutes": 29,
-          "streamUrl": "https://archive.org/download/Queen_For_A_Day/Queen-For-A-Day_512kb.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 125295107,
-          "durationSeconds": 1726,
-          "stillUrl": "https://archive.org/download/Queen_For_A_Day/Queen_For_A_Day.thumbs/QueenForADay1960_001614.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 3,
-          "title": "QueenForADay1960",
-          "overview": "One of the few surviving episodes of \"Queen for a Day\", from 1960. One of the strangest shows ever to air on TV. Please note that most shows of the 60's were MUCH BETTER than this.",
-          "runtimeMinutes": 29,
-          "streamUrl": "https://archive.org/download/Queen_For_A_Day/QueenForADay1960.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 168164224,
-          "durationSeconds": 1726,
-          "stillUrl": "https://archive.org/download/Queen_For_A_Day/Queen_For_A_Day.thumbs/QueenForADay1960_001614.jpg",
           "subtitles": []
         }
       ]
@@ -20126,334 +17804,6 @@ export const SCRAPED_SEED: { movies: ScrapedMovieCandidate[]; series: ScrapedSer
           "fileSizeBytes": 771515175,
           "durationSeconds": 3670,
           "stillUrl": "https://archive.org/download/planet_earth_2_bbc/planet_earth_2_bbc.thumbs/planet_earth_ii_03_jungles_001003.jpg",
-          "subtitles": []
-        }
-      ]
-    },
-    {
-      "externalRef": "ia-series:samurai-champloo-complete-2004",
-      "sourceSite": "Internet Archive TV",
-      "title": "Samurai Champloo - Complete Series",
-      "overview": "Samurai Champloo complete series, 26 episodes.",
-      "firstAirYear": 2004,
-      "language": "en",
-      "posterUrl": "https://archive.org/download/samurai-champloo-complete-2004/Samurai%20Champloo_itemimage.jpg",
-      "backdropUrl": "https://archive.org/download/samurai-champloo-complete-2004/samurai-champloo-complete-2004.thumbs/Samurai%20Champloo%20-%20S01E19%20-%20Unholy%20Union_000635.jpg",
-      "rating": 7.8,
-      "genres": [
-        "Drama"
-      ],
-      "episodes": [
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 1,
-          "title": "Samurai Champloo   S01E01   Tempestuous Temperaments",
-          "overview": "Samurai Champloo complete series, 26 episodes.",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://ia903209.us.archive.org/1/items/samurai-champloo-complete-2004/Samurai%20Champloo%20-%20S01E01%20-%20Tempestuous%20Temperaments.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 137991778,
-          "durationSeconds": 1401,
-          "stillUrl": "https://archive.org/download/samurai-champloo-complete-2004/samurai-champloo-complete-2004.thumbs/Samurai%20Champloo%20-%20S01E19%20-%20Unholy%20Union_000635.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 2,
-          "title": "Samurai Champloo   S01E02   Redeye Reprisal",
-          "overview": "Samurai Champloo complete series, 26 episodes.",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/samurai-champloo-complete-2004/Samurai%20Champloo%20-%20S01E02%20-%20Redeye%20Reprisal.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 139309902,
-          "durationSeconds": 1402,
-          "stillUrl": "https://archive.org/download/samurai-champloo-complete-2004/samurai-champloo-complete-2004.thumbs/Samurai%20Champloo%20-%20S01E19%20-%20Unholy%20Union_000635.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 3,
-          "title": "Samurai Champloo   S01E03   Hellhounds For Hire (1)",
-          "overview": "Samurai Champloo complete series, 26 episodes.",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/samurai-champloo-complete-2004/Samurai%20Champloo%20-%20S01E03%20-%20Hellhounds%20For%20Hire%20(1).mp4",
-          "format": "mp4",
-          "fileSizeBytes": 138686439,
-          "durationSeconds": 1402,
-          "stillUrl": "https://archive.org/download/samurai-champloo-complete-2004/samurai-champloo-complete-2004.thumbs/Samurai%20Champloo%20-%20S01E19%20-%20Unholy%20Union_000635.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 4,
-          "title": "Samurai Champloo   S01E04   Hellhounds For Hire (2)",
-          "overview": "Samurai Champloo complete series, 26 episodes.",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/samurai-champloo-complete-2004/Samurai%20Champloo%20-%20S01E04%20-%20Hellhounds%20For%20Hire%20(2).mp4",
-          "format": "mp4",
-          "fileSizeBytes": 138809309,
-          "durationSeconds": 1402,
-          "stillUrl": "https://archive.org/download/samurai-champloo-complete-2004/samurai-champloo-complete-2004.thumbs/Samurai%20Champloo%20-%20S01E19%20-%20Unholy%20Union_000635.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 5,
-          "title": "Samurai Champloo   S01E05   Artistic Anarchy",
-          "overview": "Samurai Champloo complete series, 26 episodes.",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/samurai-champloo-complete-2004/Samurai%20Champloo%20-%20S01E05%20-%20Artistic%20Anarchy.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 138339956,
-          "durationSeconds": 1402,
-          "stillUrl": "https://archive.org/download/samurai-champloo-complete-2004/samurai-champloo-complete-2004.thumbs/Samurai%20Champloo%20-%20S01E19%20-%20Unholy%20Union_000635.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 6,
-          "title": "Samurai Champloo   S01E06   Stranger Searching",
-          "overview": "Samurai Champloo complete series, 26 episodes.",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/samurai-champloo-complete-2004/Samurai%20Champloo%20-%20S01E06%20-%20Stranger%20Searching.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 138542662,
-          "durationSeconds": 1402,
-          "stillUrl": "https://archive.org/download/samurai-champloo-complete-2004/samurai-champloo-complete-2004.thumbs/Samurai%20Champloo%20-%20S01E19%20-%20Unholy%20Union_000635.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 7,
-          "title": "Samurai Champloo   S01E07   A Risky Racket",
-          "overview": "Samurai Champloo complete series, 26 episodes.",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/samurai-champloo-complete-2004/Samurai%20Champloo%20-%20S01E07%20-%20A%20Risky%20Racket.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 137937859,
-          "durationSeconds": 1402,
-          "stillUrl": "https://archive.org/download/samurai-champloo-complete-2004/samurai-champloo-complete-2004.thumbs/Samurai%20Champloo%20-%20S01E19%20-%20Unholy%20Union_000635.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 8,
-          "title": "Samurai Champloo   S01E08   The Art Of Altercation",
-          "overview": "Samurai Champloo complete series, 26 episodes.",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/samurai-champloo-complete-2004/Samurai%20Champloo%20-%20S01E08%20-%20The%20Art%20Of%20Altercation.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 137872228,
-          "durationSeconds": 1403,
-          "stillUrl": "https://archive.org/download/samurai-champloo-complete-2004/samurai-champloo-complete-2004.thumbs/Samurai%20Champloo%20-%20S01E19%20-%20Unholy%20Union_000635.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 9,
-          "title": "Samurai Champloo   S01E09   Beatbox Bandits",
-          "overview": "Samurai Champloo complete series, 26 episodes.",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/samurai-champloo-complete-2004/Samurai%20Champloo%20-%20S01E09%20-%20Beatbox%20Bandits.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 138386865,
-          "durationSeconds": 1402,
-          "stillUrl": "https://archive.org/download/samurai-champloo-complete-2004/samurai-champloo-complete-2004.thumbs/Samurai%20Champloo%20-%20S01E19%20-%20Unholy%20Union_000635.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 10,
-          "title": "Samurai Champloo   S01E10   Lethal Lunacy",
-          "overview": "Samurai Champloo complete series, 26 episodes.",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/samurai-champloo-complete-2004/Samurai%20Champloo%20-%20S01E10%20-%20Lethal%20Lunacy.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 138675391,
-          "durationSeconds": 1402,
-          "stillUrl": "https://archive.org/download/samurai-champloo-complete-2004/samurai-champloo-complete-2004.thumbs/Samurai%20Champloo%20-%20S01E19%20-%20Unholy%20Union_000635.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 11,
-          "title": "Samurai Champloo   S01E11   Gamblers And Gallantry",
-          "overview": "Samurai Champloo complete series, 26 episodes.",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/samurai-champloo-complete-2004/Samurai%20Champloo%20-%20S01E11%20-%20Gamblers%20And%20Gallantry.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 141302031,
-          "durationSeconds": 1401,
-          "stillUrl": "https://archive.org/download/samurai-champloo-complete-2004/samurai-champloo-complete-2004.thumbs/Samurai%20Champloo%20-%20S01E19%20-%20Unholy%20Union_000635.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 12,
-          "title": "Samurai Champloo   S01E12   The Disorder Diaries",
-          "overview": "Samurai Champloo complete series, 26 episodes.",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/samurai-champloo-complete-2004/Samurai%20Champloo%20-%20S01E12%20-%20The%20Disorder%20Diaries.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 138121412,
-          "durationSeconds": 1401,
-          "stillUrl": "https://archive.org/download/samurai-champloo-complete-2004/samurai-champloo-complete-2004.thumbs/Samurai%20Champloo%20-%20S01E19%20-%20Unholy%20Union_000635.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 13,
-          "title": "Samurai Champloo   S01E13   Misguided Miscreants (1)",
-          "overview": "Samurai Champloo complete series, 26 episodes.",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/samurai-champloo-complete-2004/Samurai%20Champloo%20-%20S01E13%20-%20Misguided%20Miscreants%20(1).mp4",
-          "format": "mp4",
-          "fileSizeBytes": 139283779,
-          "durationSeconds": 1402,
-          "stillUrl": "https://archive.org/download/samurai-champloo-complete-2004/samurai-champloo-complete-2004.thumbs/Samurai%20Champloo%20-%20S01E19%20-%20Unholy%20Union_000635.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 14,
-          "title": "Samurai Champloo   S01E14   Misguided Miscreants (2)",
-          "overview": "Samurai Champloo complete series, 26 episodes.",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/samurai-champloo-complete-2004/Samurai%20Champloo%20-%20S01E14%20-%20Misguided%20Miscreants%20(2).mp4",
-          "format": "mp4",
-          "fileSizeBytes": 138899383,
-          "durationSeconds": 1401,
-          "stillUrl": "https://archive.org/download/samurai-champloo-complete-2004/samurai-champloo-complete-2004.thumbs/Samurai%20Champloo%20-%20S01E19%20-%20Unholy%20Union_000635.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 15,
-          "title": "Samurai Champloo   S01E15   Bogus Booty",
-          "overview": "Samurai Champloo complete series, 26 episodes.",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/samurai-champloo-complete-2004/Samurai%20Champloo%20-%20S01E15%20-%20Bogus%20Booty.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 138621261,
-          "durationSeconds": 1402,
-          "stillUrl": "https://archive.org/download/samurai-champloo-complete-2004/samurai-champloo-complete-2004.thumbs/Samurai%20Champloo%20-%20S01E19%20-%20Unholy%20Union_000635.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 16,
-          "title": "Samurai Champloo   S01E16   Lullabies Of The Lost (1)",
-          "overview": "Samurai Champloo complete series, 26 episodes.",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/samurai-champloo-complete-2004/Samurai%20Champloo%20-%20S01E16%20-%20Lullabies%20Of%20The%20Lost%20(1).mp4",
-          "format": "mp4",
-          "fileSizeBytes": 140247319,
-          "durationSeconds": 1402,
-          "stillUrl": "https://archive.org/download/samurai-champloo-complete-2004/samurai-champloo-complete-2004.thumbs/Samurai%20Champloo%20-%20S01E19%20-%20Unholy%20Union_000635.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 17,
-          "title": "Samurai Champloo   S01E17   Lullabies Of The Lost (2)",
-          "overview": "Samurai Champloo complete series, 26 episodes.",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/samurai-champloo-complete-2004/Samurai%20Champloo%20-%20S01E17%20-%20Lullabies%20Of%20The%20Lost%20(2).mp4",
-          "format": "mp4",
-          "fileSizeBytes": 138722689,
-          "durationSeconds": 1402,
-          "stillUrl": "https://archive.org/download/samurai-champloo-complete-2004/samurai-champloo-complete-2004.thumbs/Samurai%20Champloo%20-%20S01E19%20-%20Unholy%20Union_000635.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 18,
-          "title": "Samurai Champloo   S01E18   War Of The Words",
-          "overview": "Samurai Champloo complete series, 26 episodes.",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/samurai-champloo-complete-2004/Samurai%20Champloo%20-%20S01E18%20-%20War%20Of%20The%20Words.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 137661369,
-          "durationSeconds": 1402,
-          "stillUrl": "https://archive.org/download/samurai-champloo-complete-2004/samurai-champloo-complete-2004.thumbs/Samurai%20Champloo%20-%20S01E19%20-%20Unholy%20Union_000635.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 19,
-          "title": "Samurai Champloo   S01E19   Unholy Union",
-          "overview": "Samurai Champloo complete series, 26 episodes.",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/samurai-champloo-complete-2004/Samurai%20Champloo%20-%20S01E19%20-%20Unholy%20Union.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 138493587,
-          "durationSeconds": 1402,
-          "stillUrl": "https://archive.org/download/samurai-champloo-complete-2004/samurai-champloo-complete-2004.thumbs/Samurai%20Champloo%20-%20S01E19%20-%20Unholy%20Union_000635.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 20,
-          "title": "Samurai Champloo   S01E20   Elegy Of Entrapment (1)",
-          "overview": "Samurai Champloo complete series, 26 episodes.",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/samurai-champloo-complete-2004/Samurai%20Champloo%20-%20S01E20%20-%20Elegy%20Of%20Entrapment%20(1).mp4",
-          "format": "mp4",
-          "fileSizeBytes": 138150435,
-          "durationSeconds": 1402,
-          "stillUrl": "https://archive.org/download/samurai-champloo-complete-2004/samurai-champloo-complete-2004.thumbs/Samurai%20Champloo%20-%20S01E19%20-%20Unholy%20Union_000635.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 21,
-          "title": "Samurai Champloo   S01E21   Elegy Of Entrapment (2)",
-          "overview": "Samurai Champloo complete series, 26 episodes.",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/samurai-champloo-complete-2004/Samurai%20Champloo%20-%20S01E21%20-%20Elegy%20Of%20Entrapment%20(2).mp4",
-          "format": "mp4",
-          "fileSizeBytes": 138593461,
-          "durationSeconds": 1403,
-          "stillUrl": "https://archive.org/download/samurai-champloo-complete-2004/samurai-champloo-complete-2004.thumbs/Samurai%20Champloo%20-%20S01E19%20-%20Unholy%20Union_000635.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 22,
-          "title": "Samurai Champloo   S01E22   Cosmic Collisions",
-          "overview": "Samurai Champloo complete series, 26 episodes.",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/samurai-champloo-complete-2004/Samurai%20Champloo%20-%20S01E22%20-%20Cosmic%20Collisions.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 139484318,
-          "durationSeconds": 1405,
-          "stillUrl": "https://archive.org/download/samurai-champloo-complete-2004/samurai-champloo-complete-2004.thumbs/Samurai%20Champloo%20-%20S01E19%20-%20Unholy%20Union_000635.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 23,
-          "title": "Samurai Champloo   S01E23   Baseball Blues",
-          "overview": "Samurai Champloo complete series, 26 episodes.",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/samurai-champloo-complete-2004/Samurai%20Champloo%20-%20S01E23%20-%20Baseball%20Blues.mp4",
-          "format": "mp4",
-          "fileSizeBytes": 138526413,
-          "durationSeconds": 1405,
-          "stillUrl": "https://archive.org/download/samurai-champloo-complete-2004/samurai-champloo-complete-2004.thumbs/Samurai%20Champloo%20-%20S01E19%20-%20Unholy%20Union_000635.jpg",
-          "subtitles": []
-        },
-        {
-          "seasonNumber": 1,
-          "episodeNumber": 24,
-          "title": "Samurai Champloo   S01E24   Evanescent Encounter (1)",
-          "overview": "Samurai Champloo complete series, 26 episodes.",
-          "runtimeMinutes": 23,
-          "streamUrl": "https://archive.org/download/samurai-champloo-complete-2004/Samurai%20Champloo%20-%20S01E24%20-%20Evanescent%20Encounter%20(1).mp4",
-          "format": "mp4",
-          "fileSizeBytes": 139119783,
-          "durationSeconds": 1403,
-          "stillUrl": "https://archive.org/download/samurai-champloo-complete-2004/samurai-champloo-complete-2004.thumbs/Samurai%20Champloo%20-%20S01E19%20-%20Unholy%20Union_000635.jpg",
           "subtitles": []
         }
       ]

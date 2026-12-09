@@ -1542,11 +1542,11 @@ export default function App() {
     const counts = new Map<string, number>();
     for (const m of movies) {
       const code = normalizeLanguageCode(m.language, 'en');
-      counts.set(code, (counts.get(code) || 0) + 1);
+      if (code === 'en' || code === 'hi') counts.set(code, (counts.get(code) || 0) + 1);
     }
     for (const s of series) {
       const code = normalizeLanguageCode(s.language, 'en');
-      counts.set(code, (counts.get(code) || 0) + 1);
+      if (code === 'en' || code === 'hi') counts.set(code, (counts.get(code) || 0) + 1);
     }
     for (const preset of PRESET_LANGUAGES) {
       if (!counts.has(preset)) counts.set(preset, 0);
@@ -1738,14 +1738,13 @@ export default function App() {
   const isHindiAccessibleMovie = useCallback(
     (m: MovieItem) =>
       normalizeLanguageCode(m.language, 'en') === 'hi' ||
-      Boolean(m.subtitleLanguages?.some((l) => normalizeLanguageCode(l, 'en') === 'hi')) ||
-      /\bhindi\b/i.test(m.title),
+      /\bhindi\b|\bdual[\s_-]*audio\b/i.test(m.title),
     [],
   );
 
   const isHindiAccessibleSeries = useCallback(
     (s: SeriesItem) =>
-      normalizeLanguageCode(s.language, 'en') === 'hi' || /\bhindi\b/i.test(s.title),
+      normalizeLanguageCode(s.language, 'en') === 'hi' || /\bhindi\b|\bdual[\s_-]*audio\b/i.test(s.title),
     [],
   );
 
@@ -2354,7 +2353,7 @@ export default function App() {
                 )}
 
                 {worldCinemaItems.length > 0 && (
-                  <CarouselRow title="Multi-Language World Cinema">
+                  <CarouselRow title="Hindi Cinema">
                     {worldCinemaItems.map((entry) => renderMixedCard(entry))}
                   </CarouselRow>
                 )}

@@ -411,32 +411,179 @@ function normalizeSubtitleBase(name: string): string {
 
 export const FOCUS_LANGUAGES = ['en', 'hi'] as const;
 
+const NON_LATIN_OR_DEVANAGARI_SCRIPT_RX =
+  /[\u0400-\u04FF\u0600-\u06FF\u0980-\u09FF\u0A00-\u0D7F\u0E00-\u0E7F\u1100-\u11FF\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF]/;
+
+const NON_EN_HI_PIRATE_HOST_RX =
+  /(?:1tamilblasters|tamilblasters|5movierulz|movierulz|tamilmv|tamilyogi|isaimini|kuttymovies|avistaz\.to|sub\/dub)/i;
+
+const FOREIGN_SPOKEN_TOKEN_RX =
+  /\b(?:tamil|telugu|malayalam|kannada|bengali|bangla|marathi|gujarati|punjabi|bhojpuri|odia|oriya|assamese|tulu|konkani|tagalog|filipino|indonesian|bahasa|tausug|cebuano|japanese|korean|k-?drama|mandarin|cantonese|chinese|french|francais|français|spanish|espanol|español|castellano|german|deutsch|italian|italiano|turkish|türkçe|persian|farsi|russian|romanian|portuguese|finnish|swedish|norwegian|danish|dutch|polish|czech|hungarian|greek|hebrew|arabic|thai|vietnamese|ukrainian|silent\s+film|silent\s+movie|silent\s+era|legendado|english[- ]handwritten|english\s+soft\s+subbed|hard[- ]?coded\s+english\s+sub)\b/i;
+
+const FOREIGN_STRUCTURED_CODE_RX =
+  /(?:[\[(._-])(?:tam|tel|kan|mal|jpn|kor|chi|zho|fre|fra|spa|ger|deu|ita|tur|per|fas|rus|rum|ron|por|fin|dut|nld|vie|tha)(?=[\])._\-\s]|$)/i;
+
+const FOREIGN_PROSE_INDICATOR_RX =
+  /\b(?:spoken|audio|dialogue|dubbed|recorded|narrated|filmed|originally)\s+in\s+(?:tamil|telugu|malayalam|kannada|bengali|bangla|marathi|gujarati|punjabi|tagalog|filipino|indonesian|tausug|japanese|korean|mandarin|cantonese|chinese|french|spanish|castellano|german|deutsch|italian|turkish|persian|farsi|russian|romanian|portuguese|finnish|vietnamese|thai)\b|\bLanguage\s+(?:Tamil|Telugu|Malayalam|Kannada|Bengali|Marathi|Punjabi|Tagalog|Filipino|Indonesian|Japanese|Korean|Mandarin|Cantonese|Chinese|French|Spanish|German|Italian|Turkish|Persian|Farsi|Russian|Romanian|Portuguese|Finnish|Vietnamese|Thai)\b|\b(?:tamil|telugu|malayalam|kannada|bengali|bangla|tagalog|filipino|indonesian|tausug|japanese|korean|mandarin|cantonese|chinese|spanish|castellano|german|italian|turkish|persian|farsi|russian|romanian|portuguese|finnish|vietnamese|thai|silent)\s+(?:movie|series|drama|web\s*series|dialogue|speech|narration|audio|track|dub(?:bed)?)\b/i;
+
+export function stripSubtitleLanguagePhrases(text: string): string {
+  return text
+    .replace(/\b(?:with|in)\s+(?:[a-z]+\s+){0,2}(?:soft\s+)?(?:subtitles?|subbed|subs?|captions?)\b/gi, ' ')
+    .replace(
+      /\b(?:french|spanish|german|portuguese|italian|arabic|russian|dutch|thai|vietnamese|indonesian|multi(?:ple)?)\s+(?:soft\s+)?(?:subtitles?|subbed|subs?|captions?)\b/gi,
+      ' ',
+    )
+    .replace(/\b(?:hindi|english)\s+(?:subtitles?|subs?|captions?)\b/gi, ' ')
+    .replace(/\b(?:e[\s._-]*subs?|embedded\s+subtitles?|subtitles?\s+included)\b/gi, ' ');
+}
+
+export function extractExplicitMetadataLanguages(raw: unknown): string[] {
+  const rawValues: string[] = [];
+  if (Array.isArray(raw)) {
+    for (const entry of raw) {
+      if (typeof entry === 'string') rawValues.push(entry);
+      else if (entry && typeof entry === 'object' && typeof (entry as { title?: unknown }).title === 'string') {
+        rawValues.push((entry as { title: string }).title);
+      }
+    }
+  } else if (typeof raw === 'string') {
+    const cleanedMeta = raw
+      .replace(/\bwith\s+[a-z\s,]+(?:subtitles?|subs?|captions?)\b/gi, ' ')
+      .replace(/\b(?:subtitles?|subs?|captions?)\b/gi, ' ');
+    rawValues.push(...cleanedMeta.split(/[,;/|]+/));
+  }
+
+  const out: string[] = [];
+  for (const val of rawValues) {
+    const trimmed = val.trim();
+    if (!trimmed) continue;
+    if (/english[- ]handwritten|soft\s*subbed|silent|no\s+dialogue/i.test(trimmed)) {
+      out.push('non-spoken');
+      continue;
+    }
+    const norm = normalizeLanguageCode(trimmed, '');
+    if (norm) {
+      out.push(norm);
+    } else if (/^[a-z]{2,}/i.test(trimmed)) {
+      out.push(trimmed.toLowerCase());
+    }
+  }
+  return Array.from(new Set(out));
+}
+
+export function hasDisallowedForeignSpokenIndicators(input: {
+  title?: string | null;
+  overview?: string | null;
+  metadataLanguage?: unknown;
+  subject?: unknown;
+  streamUrl?: string | null;
+  fileNames?: Array<string | null | undefined> | null;
+}): boolean {
+  const metaLangs = extractExplicitMetadataLanguages(input.metadataLanguage);
+  if (metaLangs.length > 0) {
+    if (!metaLangs.some((code) => code === 'en' || code === 'hi')) return true;
+    if (metaLangs.some((code) => code !== 'en' && code !== 'hi')) return true;
+  }
+
+  const subjectStr = Array.isArray(input.subject)
+    ? input.subject.map((s) => String(s || '')).join(' ')
+    : typeof input.subject === 'string'
+      ? input.subject
+      : '';
+  const filesStr = Array.isArray(input.fileNames)
+    ? input.fileNames.filter(Boolean).join(' ')
+    : '';
+  let decodedUrlTail = '';
+  if (input.streamUrl) {
+    const cleanUrl = input.streamUrl.split('?')[0];
+    const itemsMatch = /\/(?:download|items)\/(.+)$/i.exec(cleanUrl);
+    const rawTail = itemsMatch?.[1] || cleanUrl.split('/').pop() || '';
+    try {
+      decodedUrlTail = decodeURIComponent(rawTail);
+    } catch {
+      decodedUrlTail = rawTail;
+    }
+  }
+  const structuredText = [input.title || '', subjectStr, decodedUrlTail, filesStr].join(' ');
+  const cleanedStructured = stripSubtitleLanguagePhrases(structuredText);
+
+  if (
+    NON_LATIN_OR_DEVANAGARI_SCRIPT_RX.test([input.title || '', subjectStr, filesStr].join(' ')) ||
+    NON_EN_HI_PIRATE_HOST_RX.test(structuredText) ||
+    FOREIGN_SPOKEN_TOKEN_RX.test(cleanedStructured) ||
+    FOREIGN_STRUCTURED_CODE_RX.test(stripSubtitleLanguagePhrases([input.title || '', decodedUrlTail, filesStr].join(' ')))
+  ) {
+    return true;
+  }
+
+  const overviewRaw = input.overview || '';
+  if (overviewRaw) {
+    if (
+      NON_LATIN_OR_DEVANAGARI_SCRIPT_RX.test(overviewRaw) ||
+      NON_EN_HI_PIRATE_HOST_RX.test(overviewRaw) ||
+      /\b(?:english[- ]handwritten|english\s+soft\s+subbed|hard[- ]?coded\s+english\s+sub|silent\s+film|silent\s+movie|silent\s+era)\b/i.test(
+        overviewRaw,
+      )
+    ) {
+      return true;
+    }
+    const langFieldMatch = /\bLanguage\s*:\s*([^\n.;|]+)/i.exec(overviewRaw);
+    if (langFieldMatch?.[1]) {
+      const overviewMetaLangs = extractExplicitMetadataLanguages(langFieldMatch[1]);
+      if (overviewMetaLangs.some((code) => code !== 'en' && code !== 'hi')) {
+        return true;
+      }
+    }
+    const cleanedOverview = stripSubtitleLanguagePhrases(overviewRaw);
+    if (FOREIGN_PROSE_INDICATOR_RX.test(cleanedOverview)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
 export function isEnglishOrHindiCode(raw?: string | null): boolean {
   if (!raw || typeof raw !== 'string') return false;
   const norm = normalizeLanguageCode(raw, '');
   return norm === 'en' || norm === 'hi';
 }
 
+// Strict spoken-audio-only check: subtitles alone NEVER make a non-English/non-Hindi film eligible.
 export function isEnglishOrHindiCompatible(input: {
   language?: string | null;
   audioTracks?: Array<string | null | undefined> | null;
   subtitles?: Array<{ languageCode?: string | null }> | null;
   subtitleLanguages?: Array<string | null | undefined> | null;
+  title?: string | null;
+  overview?: string | null;
+  metadataLanguage?: unknown;
+  subject?: unknown;
+  streamUrl?: string | null;
+  fileNames?: Array<string | null | undefined> | null;
 }): boolean {
-  if (isEnglishOrHindiCode(input.language)) return true;
-  if (Array.isArray(input.audioTracks) && input.audioTracks.some((a) => isEnglishOrHindiCode(a))) {
+  if (hasDisallowedForeignSpokenIndicators(input)) {
+    return false;
+  }
+
+  const primaryNorm = input.language ? normalizeLanguageCode(input.language, '') : '';
+  const validAudioTracks = Array.isArray(input.audioTracks)
+    ? input.audioTracks.map((a) => normalizeLanguageCode(a, '')).filter(Boolean)
+    : [];
+
+  if (validAudioTracks.some((a) => a !== 'en' && a !== 'hi')) {
+    return false;
+  }
+
+  if (primaryNorm && primaryNorm !== 'en' && primaryNorm !== 'hi') {
+    return false;
+  }
+
+  if (primaryNorm === 'en' || primaryNorm === 'hi') {
     return true;
   }
-  if (Array.isArray(input.subtitles) && input.subtitles.some((s) => isEnglishOrHindiCode(s?.languageCode))) {
-    return true;
-  }
-  if (
-    Array.isArray(input.subtitleLanguages) &&
-    input.subtitleLanguages.some((s) => isEnglishOrHindiCode(s))
-  ) {
-    return true;
-  }
-  return false;
+
+  return validAudioTracks.some((a) => a === 'en' || a === 'hi');
 }
 
 export function prioritizeEnglishAndHindiSubtitles<
@@ -513,13 +660,14 @@ export function extractArchiveSubtitleTracks(
   for (const sf of sorted) {
     const format = sf.name.toLowerCase().endsWith('.vtt') ? 'vtt' : 'srt';
     const { languageCode, label } = detectSubtitleLanguage(sf.name, fallbackLang);
+    if (!isEnglishOrHindiCode(languageCode)) continue;
     if (byLang.has(languageCode)) continue;
     const url = `https://archive.org/download/${encodeURIComponent(identifier)}/${sf.name
       .split('/')
       .map(encodeURIComponent)
       .join('/')}`;
     byLang.set(languageCode, { languageCode, label, format, url });
-    if (byLang.size >= 10) break;
+    if (byLang.size >= 4) break;
   }
 
   return prioritizeEnglishAndHindiSubtitles(Array.from(byLang.values()));
@@ -652,11 +800,20 @@ export function matchArchiveVideoVariants(
         .map(encodeURIComponent)
         .join('/')}`;
       const fileExplicitLangs = parseAudioLanguagesFromText([f.name], '');
+      const hasNonFocusOnlyFileLang =
+        fileExplicitLangs.length > 0 && !fileExplicitLangs.some((code) => isEnglishOrHindiCode(code));
+      if (hasNonFocusOnlyFileLang) {
+        return null;
+      }
       const fileHasMultiIndicator = /dual[\s._-]*audio|multi[\s._-]*audio|multi[\s._-]*lang/i.test(f.name);
-      const audioTracks =
+      const rawAudioTracks =
         format === 'mkv' || fileHasMultiIndicator || fileExplicitLangs.length === 0
           ? parseAudioLanguagesFromText([f.name, itemMetaText, fallbackLang], fallbackLang)
           : fileExplicitLangs;
+      const audioTracks = rawAudioTracks.filter((code) => isEnglishOrHindiCode(code));
+      if (audioTracks.length === 0) {
+        return null;
+      }
       const heightNum = Number(f.height || 0);
       const resLabel =
         heightNum >= 2160 || /2160p|4k/i.test(f.name)
@@ -668,13 +825,14 @@ export function matchArchiveVideoVariants(
               : heightNum >= 480 || /480p/i.test(f.name)
                 ? '480p'
                 : '720p';
+      const focusExplicitLangs = fileExplicitLangs.filter((code) => isEnglishOrHindiCode(code));
       const langHint =
-        fileExplicitLangs.length >= 2
-          ? fileExplicitLangs.slice(0, 3).map(getLanguageLabel).join(' + ')
-          : fileExplicitLangs.length === 1
-            ? getLanguageLabel(fileExplicitLangs[0])
+        focusExplicitLangs.length >= 2
+          ? focusExplicitLangs.slice(0, 3).map(getLanguageLabel).join(' + ')
+          : focusExplicitLangs.length === 1
+            ? getLanguageLabel(focusExplicitLangs[0])
             : format === 'mkv' && audioTracks.length > 1
-              ? 'Multi-Audio MKV'
+              ? 'Dual Audio MKV'
               : '';
       const qualityLabel = langHint ? `${langHint} · ${resLabel}` : format === 'mkv' ? `${resLabel} MKV` : resLabel;
       return {
@@ -687,6 +845,7 @@ export function matchArchiveVideoVariants(
         audioTracks,
       };
     })
+    .filter((v): v is MatchedArchiveVideoVariant => v !== null)
     .sort((a, b) => {
       if (a.format !== b.format) return a.format === 'mp4' ? -1 : 1;
       const focusRank = (tracks: string[]) => {

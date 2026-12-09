@@ -16,6 +16,7 @@ import type { AuthorizedPlaybackPayload, UserProfile } from '../packages/shared/
 import { listAuthorizedAssets, selectAuthorizedSource } from '../services/ingestion/src/validator.ts';
 import { searchFreePublicDomainMovies, searchFreeTvMetadata } from '../services/metadata/src/free-sources.ts';
 import {
+  isEnglishOrHindiCode,
   languageCodesMatch,
   normalizeLanguageCode,
   srtToVtt,
@@ -816,6 +817,7 @@ export function createCinemaApp(db: CinemaDatabase) {
 
     const subtitles: AuthorizedPlaybackPayload['subtitles'] = db
       .getSubtitlesForContent(contentType, contentId)
+      .filter((sub) => isEnglishOrHindiCode(sub.languageCode))
       .sort((a, b) => {
         const rank = (code: string) => {
           const n = normalizeLanguageCode(code, '');
@@ -854,23 +856,28 @@ export function createCinemaApp(db: CinemaDatabase) {
           new Promise<null>((resolve) => setTimeout(() => resolve(null), 3500)),
         ]);
         if (probe && probe.audioStreams.length > 0) {
-          const detectedLangs = Array.from(new Set(probe.audioStreams.map((s) => s.languageCode)));
-          db.updateAssetAudioTracks(probeTarget.id, detectedLangs);
-          if (probeTarget.id === primaryAssetId) {
-            primaryAudioTracks = detectedLangs;
-          }
+          const focusAudioStreams = probe.audioStreams.filter((s) => isEnglishOrHindiCode(s.languageCode));
+          const detectedLangs = Array.from(
+            new Set((focusAudioStreams.length > 0 ? focusAudioStreams : probe.audioStreams).map((s) => s.languageCode)),
+          ).filter(isEnglishOrHindiCode);
+          if (detectedLangs.length > 0) {
+            db.updateAssetAudioTracks(probeTarget.id, detectedLangs);
+            if (probeTarget.id === primaryAssetId) {
+              primaryAudioTracks = detectedLangs;
+            }
 
-          const matchingTargetEntry = availableStreams.find((s) => s.assetId === probeTarget.id);
-          if (matchingTargetEntry) {
-            matchingTargetEntry.audioTracks = detectedLangs;
+            const matchingTargetEntry = availableStreams.find((s) => s.assetId === probeTarget.id);
+            if (matchingTargetEntry) {
+              matchingTargetEntry.audioTracks = detectedLangs;
+            }
           }
 
           const probeSigned = signMediaAccessToken(probeTarget.id, actorId, action, 900);
           const needsRemuxVariants =
             action === 'stream' && (probeTarget.format === 'mkv' || probe.audioStreams.length > 1);
 
-          if (needsRemuxVariants) {
-            const remuxVariants = probe.audioStreams.map((streamInfo) => ({
+          if (needsRemuxVariants && focusAudioStreams.length > 0) {
+            const remuxVariants = focusAudioStreams.map((streamInfo) => ({
               assetId: probeTarget.id,
               qualityLabel: `${streamInfo.label} · ${probeTarget.qualityLabel}`,
               streamUrl: `/api/media/remux?assetId=${encodeURIComponent(probeTarget.id)}&audioStream=${streamInfo.index}&token=${encodeURIComponent(probeSigned.token)}`,
@@ -909,6 +916,7 @@ export function createCinemaApp(db: CinemaDatabase) {
           if (probe.subtitleStreams.length > 0) {
             const existingSubLangs = new Set(subtitles.map((s) => s.languageCode));
             for (const subStream of probe.subtitleStreams) {
+              if (!isEnglishOrHindiCode(subStream.languageCode)) continue;
               const subUrl = `/api/subtitles/mkv?assetId=${encodeURIComponent(probeTarget.id)}&streamIndex=${subStream.index}&token=${encodeURIComponent(probeSigned.token)}`;
               if (!existingSubLangs.has(subStream.languageCode)) {
                 existingSubLangs.add(subStream.languageCode);

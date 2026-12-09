@@ -5,7 +5,7 @@ import { type CatalogYearRange, getLanguageLabel } from '../../services/metadata
 import { cinemaApi } from '../lib/api.ts';
 import { MediaPosterCard } from './MediaPosterCard.tsx';
 
-const SEARCH_LANGUAGE_CODES = ['en', 'hi', 'es', 'fr', 'de', 'ja', 'ko', 'it', 'zh', 'pt', 'ru', 'ar', 'tr', 'sv'];
+const SEARCH_LANGUAGE_CODES = ['en', 'hi'];
 const GENRE_OPTIONS = ['all', 'Sci-Fi', 'Thriller', 'Animation', 'Comedy', 'Documentary', 'Drama'];
 const ERA_OPTIONS: Array<{ value: CatalogYearRange; label: string }> = [
   { value: 'all', label: 'All Eras' },

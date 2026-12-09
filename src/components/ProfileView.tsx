@@ -52,8 +52,8 @@ interface ProfileViewProps {
   onBackupRestored: () => void;
 }
 
-const LANGUAGE_CHOICES = ['en', 'hi', 'es', 'fr', 'de', 'ja', 'ko'];
-const SUBTITLE_CHOICES = ['off', 'en', 'hi', 'es', 'fr', 'de', 'ja'];
+const LANGUAGE_CHOICES = ['en', 'hi'];
+const SUBTITLE_CHOICES = ['off', 'en', 'hi'];
 const QUALITY_CHOICES = [
   { value: 'auto', label: 'Auto (Best)' },
   { value: '1080p', label: '1080p Full HD' },

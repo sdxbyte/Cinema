@@ -14,8 +14,11 @@ import { listAuthorizedAssets, selectAuthorizedSource } from '../../services/ing
 import {
   detectSubtitleLanguage,
   extractArchiveSubtitleTracks,
+  extractExplicitMetadataLanguages,
   extractPixelHeight,
   formatPixelTierLabel,
+  hasDisallowedForeignSpokenIndicators,
+  isEnglishOrHindiCode,
   isEnglishOrHindiCompatible,
   languageCodesMatch,
   matchArchiveVideoVariants,
@@ -73,6 +76,7 @@ import {
   isKidsSafeSeries,
 } from '../../src/lib/profiles.ts';
 import { CinemaDatabase } from '../../packages/database/src/sqlite-store.ts';
+import { SCRAPED_SEED } from '../../packages/database/src/scraped-seed.ts';
 import type { MediaSource, MovieItem, SourceAdapterConfig } from '../../packages/shared/src/types.ts';
 
 describe('Auth & Media Cryptography', () => {
@@ -805,13 +809,118 @@ describe('Deterministic Recommendations, SQLite Migrations & Semver Updater Help
     }
   });
 
-  it('enforces English and Hindi filtering, ranks En/Hi subtitles first, and uses 15-minute cache TTL', () => {
+  it('enforces strict spoken English and Hindi filtering, rejects non-En/Hi audio/rips, and verifies 100% of SCRAPED_SEED', () => {
     expect(isEnglishOrHindiCompatible({ language: 'en' })).toBe(true);
     expect(isEnglishOrHindiCompatible({ language: 'hi' })).toBe(true);
-    expect(isEnglishOrHindiCompatible({ language: 'fr', subtitleLanguages: ['en'] })).toBe(true);
-    expect(isEnglishOrHindiCompatible({ language: 'ja', audioTracks: ['hi'] })).toBe(true);
+    expect(isEnglishOrHindiCompatible({ language: 'hi', audioTracks: ['hi', 'en'] })).toBe(true);
+
+    // Subtitles or partial foreign audio tracks must NEVER admit a non-English/non-Hindi spoken film
+    expect(isEnglishOrHindiCompatible({ language: 'fr', subtitleLanguages: ['en'] })).toBe(false);
+    expect(isEnglishOrHindiCompatible({ language: 'ta', audioTracks: ['ta', 'hi'] })).toBe(false);
+    expect(isEnglishOrHindiCompatible({ language: 'ja', audioTracks: ['hi'] })).toBe(false);
     expect(isEnglishOrHindiCompatible({ language: 'fr', subtitleLanguages: ['de'] })).toBe(false);
     expect(isEnglishOrHindiCompatible({ language: 'ru' })).toBe(false);
+    expect(isEnglishOrHindiCompatible({ language: 'tl' })).toBe(false);
+    expect(isEnglishOrHindiCompatible({ language: 'id' })).toBe(false);
+
+    // Reject multi-language pirate rips, foreign soft-subbed streams, and silent films
+    expect(
+      isEnglishOrHindiCompatible({
+        language: 'hi',
+        title: 'Pushpa (2024)',
+        streamUrl: 'https://archive.org/download/pack/1TamilBlasters_Movie_Hindi_Tamil_Telugu.mkv',
+      }),
+    ).toBe(false);
+    expect(
+      isEnglishOrHindiCompatible({
+        language: 'hi',
+        title: '5MovieRulz Action Feature',
+        overview: 'Hindi Tam Tel audio rip',
+      }),
+    ).toBe(false);
+    expect(
+      isEnglishOrHindiCompatible({
+        language: 'en',
+        title: 'Tokyo Drift Doc',
+        overview: 'Japanese dialogue with english soft subbed track.',
+      }),
+    ).toBe(false);
+    expect(
+      isEnglishOrHindiCompatible({
+        language: 'en',
+        title: 'Silent Classic (1925)',
+        overview: 'A classic silent film with english-handwritten intertitles.',
+      }),
+    ).toBe(false);
+
+    // Preserve English versions with French subtitles and US remakes referencing original foreign films
+    expect(extractExplicitMetadataLanguages('English version with French subtitles')).toEqual(['en']);
+    expect(
+      hasDisallowedForeignSpokenIndicators({
+        metadataLanguage: 'en',
+        title: 'The Flying Deuces (1939)',
+        overview: 'Laurel and Hardy remake after purchasing rights to the 1931 French film Les Deux Garnements.',
+      }),
+    ).toBe(false);
+    expect(
+      isEnglishOrHindiCompatible({
+        language: 'en',
+        title: 'The Flying Deuces (1939)',
+        overview: 'Laurel and Hardy remake after purchasing rights to the 1931 French film Les Deux Garnements.',
+      }),
+    ).toBe(true);
+
+    // Every bundled seed movie and series must speak genuine English or Hindi only
+    expect(SCRAPED_SEED.movies.length).toBeGreaterThan(100);
+    expect(SCRAPED_SEED.series.length).toBeGreaterThan(30);
+    for (const movie of SCRAPED_SEED.movies) {
+      expect(isEnglishOrHindiCode(movie.language)).toBe(true);
+      expect(
+        isEnglishOrHindiCompatible({
+          language: movie.language,
+          audioTracks: movie.audioTracks,
+          title: movie.title,
+          overview: movie.overview,
+          streamUrl: movie.streamUrl,
+        }),
+      ).toBe(true);
+      for (const track of movie.audioTracks || []) {
+        expect(isEnglishOrHindiCode(track)).toBe(true);
+      }
+      for (const alt of movie.alternateAssets || []) {
+        for (const track of alt.audioTracks) {
+          expect(isEnglishOrHindiCode(track)).toBe(true);
+        }
+      }
+      for (const sub of movie.subtitles || []) {
+        expect(isEnglishOrHindiCode(sub.languageCode)).toBe(true);
+      }
+    }
+    for (const series of SCRAPED_SEED.series) {
+      expect(isEnglishOrHindiCode(series.language)).toBe(true);
+      expect(series.episodes.length).toBeGreaterThanOrEqual(3);
+      expect(
+        isEnglishOrHindiCompatible({
+          language: series.language,
+          title: series.title,
+          overview: series.overview,
+          streamUrl: series.episodes[0]?.streamUrl,
+        }),
+      ).toBe(true);
+      for (const ep of series.episodes) {
+        for (const track of ep.audioTracks || []) {
+          expect(isEnglishOrHindiCode(track)).toBe(true);
+        }
+        for (const alt of ep.alternateAssets || []) {
+          for (const track of alt.audioTracks) {
+            expect(isEnglishOrHindiCode(track)).toBe(true);
+          }
+        }
+        for (const sub of ep.subtitles || []) {
+          expect(isEnglishOrHindiCode(sub.languageCode)).toBe(true);
+        }
+      }
+    }
 
     const ranked = prioritizeEnglishAndHindiSubtitles([
       { languageCode: 'fr', label: 'French', url: 'https://cdn.example.org/fr.srt' },

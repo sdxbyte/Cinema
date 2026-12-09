@@ -15,6 +15,7 @@ import type {
 } from '../../../services/metadata/src/multi-scraper.ts';
 import {
   getLanguageLabel,
+  isEnglishOrHindiCode,
   isEnglishOrHindiCompatible,
   matchesYearRange,
   MIN_FEATURE_MOVIE_SECONDS,
@@ -536,7 +537,7 @@ export class CinemaDatabase {
 
   private seedFixturesIfEmpty(): void {
     const isTestEnv = Boolean(process.env.VITEST || process.env.NODE_ENV === 'test');
-    const targetSeedVersion = isTestEnv ? 'test-v1' : 'strict-en-hi-movies-series-v7';
+    const targetSeedVersion = isTestEnv ? 'test-v1' : 'strict-en-hi-spoken-only-v8';
     const verRow = this.db
       .prepare('SELECT value FROM catalog_meta WHERE key = ?')
       .get('seed_version') as { value: string } | undefined;
@@ -1230,12 +1231,14 @@ export class CinemaDatabase {
         ...(m.audioTracks || []),
         ...(m.alternateAssets || []).flatMap((a) => a.audioTracks || []),
       ]),
-    );
+    ).map((a) => normalizeLanguageCode(a, '')).filter(isEnglishOrHindiCode);
     if (
       !isEnglishOrHindiCompatible({
         language: m.language,
         audioTracks: candidateAudio,
-        subtitles: m.subtitles,
+        title: m.title,
+        overview: m.overview,
+        streamUrl: m.streamUrl,
       })
     ) {
       return false;
@@ -1298,7 +1301,10 @@ export class CinemaDatabase {
       )
       .run(crypto.randomUUID(), sourceId, m.attributionText, now);
 
-    const primaryAudioTracks = m.audioTracks && m.audioTracks.length > 0 ? m.audioTracks : [normLang];
+    const primaryAudioTracksRaw = (m.audioTracks && m.audioTracks.length > 0 ? m.audioTracks : [normLang])
+      .map((a) => normalizeLanguageCode(a, ''))
+      .filter(isEnglishOrHindiCode);
+    const primaryAudioTracks = primaryAudioTracksRaw.length > 0 ? primaryAudioTracksRaw : [normLang];
     const insertAssetStmt = this.db.prepare(
       `INSERT INTO media_assets (id, source_id, storage_key_or_url, format, quality_label, file_size_bytes, duration_seconds, is_drm_protected, audio_tracks_json, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
@@ -1317,6 +1323,10 @@ export class CinemaDatabase {
 
     for (const alt of m.alternateAssets || []) {
       if (!alt.streamUrl || alt.streamUrl === m.streamUrl) continue;
+      const altAudio = (alt.audioTracks || [])
+        .map((a) => normalizeLanguageCode(a, ''))
+        .filter(isEnglishOrHindiCode);
+      if (alt.audioTracks && alt.audioTracks.length > 0 && altAudio.length === 0) continue;
       insertAssetStmt.run(
         crypto.randomUUID(),
         sourceId,
@@ -1325,12 +1335,12 @@ export class CinemaDatabase {
         alt.qualityLabel,
         alt.fileSizeBytes,
         alt.durationSeconds,
-        JSON.stringify(alt.audioTracks && alt.audioTracks.length > 0 ? alt.audioTracks : primaryAudioTracks),
+        JSON.stringify(altAudio.length > 0 ? altAudio : primaryAudioTracks),
         now,
       );
     }
 
-    const subs =
+    const subs = (
       m.subtitles && m.subtitles.length > 0
         ? m.subtitles
         : m.subtitleUrl
@@ -1342,7 +1352,8 @@ export class CinemaDatabase {
                 url: m.subtitleUrl,
               },
             ]
-          : [];
+          : []
+    ).filter((sub) => isEnglishOrHindiCode(sub.languageCode));
 
     subs.forEach((sub, idx) => {
       const code = normalizeLanguageCode(sub.languageCode, 'en');
@@ -1389,13 +1400,14 @@ export class CinemaDatabase {
           ...(ep.alternateAssets || []).flatMap((a) => a.audioTracks || []),
         ]),
       ),
-    );
-    const seriesSubs = validEpisodes.flatMap((ep) => ep.subtitles || []);
+    ).map((a) => normalizeLanguageCode(a, '')).filter(isEnglishOrHindiCode);
     if (
       !isEnglishOrHindiCompatible({
         language: s.language,
         audioTracks: seriesAudio,
-        subtitles: seriesSubs,
+        title: s.title,
+        overview: s.overview,
+        streamUrl: validEpisodes[0]?.streamUrl,
       })
     ) {
       return false;
@@ -1470,7 +1482,10 @@ export class CinemaDatabase {
         )
         .run(crypto.randomUUID(), sourceId, `${s.sourceSite} (Public Domain)`, now);
 
-      const epAudioTracks = ep.audioTracks && ep.audioTracks.length > 0 ? ep.audioTracks : [normLang];
+      const epAudioTracksRaw = (ep.audioTracks && ep.audioTracks.length > 0 ? ep.audioTracks : [normLang])
+        .map((a) => normalizeLanguageCode(a, ''))
+        .filter(isEnglishOrHindiCode);
+      const epAudioTracks = epAudioTracksRaw.length > 0 ? epAudioTracksRaw : [normLang];
       const insertEpAsset = this.db.prepare(
         `INSERT INTO media_assets (id, source_id, storage_key_or_url, format, quality_label, file_size_bytes, duration_seconds, is_drm_protected, audio_tracks_json, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
@@ -1489,6 +1504,10 @@ export class CinemaDatabase {
 
       for (const alt of ep.alternateAssets || []) {
         if (!alt.streamUrl || alt.streamUrl === ep.streamUrl) continue;
+        const altEpAudio = (alt.audioTracks || [])
+          .map((a) => normalizeLanguageCode(a, ''))
+          .filter(isEnglishOrHindiCode);
+        if (alt.audioTracks && alt.audioTracks.length > 0 && altEpAudio.length === 0) continue;
         insertEpAsset.run(
           crypto.randomUUID(),
           sourceId,
@@ -1497,29 +1516,31 @@ export class CinemaDatabase {
           alt.qualityLabel || '720p',
           alt.fileSizeBytes,
           alt.durationSeconds,
-          JSON.stringify(alt.audioTracks && alt.audioTracks.length > 0 ? alt.audioTracks : epAudioTracks),
+          JSON.stringify(altEpAudio.length > 0 ? altEpAudio : epAudioTracks),
           now,
         );
       }
 
-      (ep.subtitles || []).forEach((sub, idx) => {
-        const code = normalizeLanguageCode(sub.languageCode, normLang);
-        this.db
-          .prepare(
-            `INSERT INTO subtitles (id, content_type, content_id, language_code, label, format, url_or_key, is_default, created_at)
-             VALUES (?, 'episode', ?, ?, ?, ?, ?, ?, ?)`,
-          )
-          .run(
-            crypto.randomUUID(),
-            epId,
-            code,
-            sub.label || getLanguageLabel(code),
-            sub.format === 'srt' ? 'srt' : 'vtt',
-            sub.url,
-            idx === 0 ? 1 : 0,
-            now,
-          );
-      });
+      (ep.subtitles || [])
+        .filter((sub) => isEnglishOrHindiCode(sub.languageCode))
+        .forEach((sub, idx) => {
+          const code = normalizeLanguageCode(sub.languageCode, normLang);
+          this.db
+            .prepare(
+              `INSERT INTO subtitles (id, content_type, content_id, language_code, label, format, url_or_key, is_default, created_at)
+               VALUES (?, 'episode', ?, ?, ?, ?, ?, ?, ?)`,
+            )
+            .run(
+              crypto.randomUUID(),
+              epId,
+              code,
+              sub.label || getLanguageLabel(code),
+              sub.format === 'srt' ? 'srt' : 'vtt',
+              sub.url,
+              idx === 0 ? 1 : 0,
+              now,
+            );
+        });
     }
 
     return true;
@@ -1557,11 +1578,11 @@ export class CinemaDatabase {
       }
       const assetRows = this.db
         .prepare(
-          `SELECT ma.audio_tracks_json FROM media_assets ma
+          `SELECT ma.storage_key_or_url, ma.audio_tracks_json FROM media_assets ma
            JOIN media_sources ms ON ms.id = ma.source_id
            WHERE ms.content_type = 'movie' AND ms.content_id = ?`,
         )
-        .all(m.id) as Array<{ audio_tracks_json: string | null }>;
+        .all(m.id) as Array<{ storage_key_or_url: string; audio_tracks_json: string | null }>;
       const audioTracks = assetRows.flatMap((r) => {
         try {
           return JSON.parse(String(r.audio_tracks_json || '[]')) as string[];
@@ -1569,12 +1590,13 @@ export class CinemaDatabase {
           return [];
         }
       });
-      const subLangs = this.getSubtitleLanguageCodes('movie', m.id);
       if (
         !isEnglishOrHindiCompatible({
           language: m.language,
           audioTracks,
-          subtitleLanguages: subLangs,
+          title: m.title,
+          overview: m.overview,
+          streamUrl: assetRows[0]?.storage_key_or_url,
         })
       ) {
         badMovieIds.push(m.id);
@@ -1596,29 +1618,31 @@ export class CinemaDatabase {
         continue;
       }
       const audioTracks: string[] = [];
-      const subLangs: string[] = [];
+      let firstEpUrl: string | undefined;
       for (const ep of epRows) {
         const assets = this.db
           .prepare(
-            `SELECT ma.audio_tracks_json FROM media_assets ma
+            `SELECT ma.storage_key_or_url, ma.audio_tracks_json FROM media_assets ma
              JOIN media_sources ms ON ms.id = ma.source_id
              WHERE ms.content_type = 'episode' AND ms.content_id = ?`,
           )
-          .all(ep.id) as Array<{ audio_tracks_json: string | null }>;
+          .all(ep.id) as Array<{ storage_key_or_url: string; audio_tracks_json: string | null }>;
         for (const a of assets) {
+          if (!firstEpUrl && a.storage_key_or_url) firstEpUrl = a.storage_key_or_url;
           try {
             audioTracks.push(...(JSON.parse(String(a.audio_tracks_json || '[]')) as string[]));
           } catch {
             // ignore
           }
         }
-        subLangs.push(...this.getSubtitleLanguageCodes('episode', ep.id));
       }
       if (
         !isEnglishOrHindiCompatible({
           language: s.language,
           audioTracks,
-          subtitleLanguages: subLangs,
+          title: s.title,
+          overview: s.overview,
+          streamUrl: firstEpUrl,
         })
       ) {
         badSeriesIds.push(s.id);
@@ -1849,7 +1873,7 @@ export class CinemaDatabase {
   private backfillDualAudioAssets(): void {
     const verRow = this.db
       .prepare('SELECT value FROM catalog_meta WHERE key = ?')
-      .get('dual_audio_backfill_v3') as { value: string } | undefined;
+      .get('dual_audio_backfill_v4') as { value: string } | undefined;
     if (verRow?.value === 'done') return;
 
     this.db.exec('BEGIN IMMEDIATE');
@@ -1866,8 +1890,8 @@ export class CinemaDatabase {
       const updateAudioStmt = this.db.prepare('UPDATE media_assets SET audio_tracks_json = ? WHERE id = ?');
       for (const row of movieAssets) {
         const lang = normalizeLanguageCode(row.language, 'en');
-        const detected = parseAudioLanguagesFromText([lang, row.title, row.storage_key_or_url], lang);
-        updateAudioStmt.run(JSON.stringify(detected), row.asset_id);
+        const detected = parseAudioLanguagesFromText([lang, row.title, row.storage_key_or_url], lang).filter(isEnglishOrHindiCode);
+        updateAudioStmt.run(JSON.stringify(detected.length > 0 ? detected : [isEnglishOrHindiCode(lang) ? lang : 'en']), row.asset_id);
       }
 
       const epAssets = this.db
@@ -1891,13 +1915,13 @@ export class CinemaDatabase {
         const detected = parseAudioLanguagesFromText(
           [lang, row.series_title, row.ep_title, row.storage_key_or_url],
           lang,
-        );
-        updateAudioStmt.run(JSON.stringify(detected), row.asset_id);
+        ).filter(isEnglishOrHindiCode);
+        updateAudioStmt.run(JSON.stringify(detected.length > 0 ? detected : [isEnglishOrHindiCode(lang) ? lang : 'en']), row.asset_id);
       }
 
       this.db
         .prepare('INSERT OR REPLACE INTO catalog_meta (key, value) VALUES (?, ?)')
-        .run('dual_audio_backfill_v3', 'done');
+        .run('dual_audio_backfill_v4', 'done');
       this.db.exec('COMMIT');
     } catch {
       this.db.exec('ROLLBACK');
@@ -1944,7 +1968,7 @@ export class CinemaDatabase {
   }
 
   updateAssetAudioTracks(assetId: string, audioTracks: string[]): void {
-    const cleaned = Array.from(new Set(audioTracks.map((a) => normalizeLanguageCode(a, '')).filter(Boolean)));
+    const cleaned = Array.from(new Set(audioTracks.map((a) => normalizeLanguageCode(a, '')).filter(isEnglishOrHindiCode)));
     if (cleaned.length === 0) return;
     this.db
       .prepare('UPDATE media_assets SET audio_tracks_json = ? WHERE id = ?')
@@ -1969,7 +1993,8 @@ export class CinemaDatabase {
     contentId: string,
     tracks: Array<{ languageCode: string; label: string; format: 'vtt' | 'srt'; urlOrKey: string }>,
   ): void {
-    if (tracks.length === 0) return;
+    const focusTracks = tracks.filter((t) => isEnglishOrHindiCode(t.languageCode));
+    if (focusTracks.length === 0) return;
     const existing = this.getSubtitlesForContent(contentType, contentId);
     const existingUrls = new Set(existing.map((s) => s.urlOrKey));
     const hasDefault = existing.some((s) => s.isDefault);
@@ -1979,7 +2004,7 @@ export class CinemaDatabase {
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
     let assignedDefault = hasDefault;
-    for (const track of tracks) {
+    for (const track of focusTracks) {
       if (!track.urlOrKey || existingUrls.has(track.urlOrKey)) continue;
       existingUrls.add(track.urlOrKey);
       const code = normalizeLanguageCode(track.languageCode, 'en');
@@ -3120,7 +3145,7 @@ export class CinemaDatabase {
     const rows = this.db
       .prepare('SELECT DISTINCT language_code FROM subtitles WHERE content_type = ? AND content_id = ?')
       .all(contentType, contentId) as Array<{ language_code: string }>;
-    return rows.map((r) => r.language_code);
+    return rows.map((r) => normalizeLanguageCode(r.language_code, '')).filter(isEnglishOrHindiCode);
   }
 
   private mapMovie(row: Record<string, unknown>): MovieItem {
@@ -3205,7 +3230,7 @@ export class CinemaDatabase {
       overview: String(row.overview || ''),
       firstAirYear:
         row.first_air_year !== null && row.first_air_year !== undefined ? Number(row.first_air_year) : null,
-      language: String(row.language || 'en'),
+      language: normalizeLanguageCode(String(row.language || 'en'), 'en'),
       posterUrl: row.poster_url ? String(row.poster_url) : null,
       backdropUrl: row.backdrop_url ? String(row.backdrop_url) : null,
       rating: row.rating !== null && row.rating !== undefined ? Number(row.rating) : null,
