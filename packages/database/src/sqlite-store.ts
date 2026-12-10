@@ -537,7 +537,7 @@ export class CinemaDatabase {
 
   private seedFixturesIfEmpty(): void {
     const isTestEnv = Boolean(process.env.VITEST || process.env.NODE_ENV === 'test');
-    const targetSeedVersion = isTestEnv ? 'test-v1' : 'strict-en-hi-spoken-only-v8';
+    const targetSeedVersion = isTestEnv ? 'test-v1' : 'strict-en-hi-spoken-only-v9';
     const verRow = this.db
       .prepare('SELECT value FROM catalog_meta WHERE key = ?')
       .get('seed_version') as { value: string } | undefined;

@@ -1,7 +1,56 @@
 import { openDB, type IDBPDatabase } from 'idb';
 import { getNativeMedia3Bridge } from '../../packages/playback/src/native-bridge.ts';
 import type { DownloadStatus, MediaFormat } from '../../packages/shared/src/types.ts';
-import { srtToVtt } from '../../services/metadata/src/language-utils.ts';
+import {
+  isEnglishOrHindiCode,
+  normalizeLanguageCode,
+  srtToVtt,
+} from '../../services/metadata/src/language-utils.ts';
+
+function filterEnHiAudioTracks(tracks?: string[]): string[] | undefined {
+  if (!tracks) return undefined;
+  const cleaned = Array.from(
+    new Set(
+      tracks
+        .map((t) => normalizeLanguageCode(t, ''))
+        .filter((code) => isEnglishOrHindiCode(code)),
+    ),
+  );
+  return cleaned;
+}
+
+function hasOnlyDisallowedAudioTracks(tracks?: string[]): boolean {
+  if (!tracks || tracks.length === 0) return false;
+  return !tracks.some((t) => isEnglishOrHindiCode(t));
+}
+
+function sanitizeOfflineEntry(entry: OfflineDownloadEntry): OfflineDownloadEntry {
+  const filteredAudio = filterEnHiAudioTracks(entry.audioTracks);
+  const filteredExtras = entry.extraAudioStreams
+    ?.filter((ex) => isEnglishOrHindiCode(ex.languageCode))
+    .map((ex) => ({
+      ...ex,
+      languageCode: normalizeLanguageCode(ex.languageCode, 'en'),
+    }));
+  const filteredNativeSubs = entry.nativeSubtitles?.filter((sub) =>
+    isEnglishOrHindiCode(sub.languageCode),
+  );
+  const filteredSubs = entry.subtitles?.filter((sub) => isEnglishOrHindiCode(sub.languageCode));
+  return {
+    ...entry,
+    audioTracks:
+      filteredAudio && filteredAudio.length > 0
+        ? filteredAudio
+        : filteredExtras && filteredExtras.length > 0
+          ? Array.from(new Set(filteredExtras.map((e) => e.languageCode)))
+          : entry.audioTracks?.length
+            ? ['en']
+            : undefined,
+    extraAudioStreams: filteredExtras && filteredExtras.length > 0 ? filteredExtras : undefined,
+    nativeSubtitles: filteredNativeSubs,
+    subtitles: filteredSubs,
+  };
+}
 
 export interface OfflineDownloadEntry {
   assetId: string;
@@ -230,13 +279,19 @@ export async function listOfflineDownloads(): Promise<OfflineDownloadEntry[]> {
           updatedAt: existing?.updatedAt || new Date().toISOString(),
         });
       }
-      return Array.from(byId.values()).sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+      return Array.from(byId.values())
+        .filter((entry) => !hasOnlyDisallowedAudioTracks(entry.audioTracks))
+        .map(sanitizeOfflineEntry)
+        .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
     } catch {
       // Fallback to IndexedDB records if plugin call unavailable
     }
   }
 
-  return browserRows.sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+  return browserRows
+    .filter((entry) => !hasOnlyDisallowedAudioTracks(entry.audioTracks))
+    .map(sanitizeOfflineEntry)
+    .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
 }
 
 export async function getOfflineDownload(assetId: string): Promise<OfflineDownloadEntry | null> {
@@ -593,6 +648,18 @@ export async function startOfflineDownload(params: {
   if (!isSafeBrowserDownloadUrl(params.streamUrl)) {
     throw new Error('Blocked unsafe download URL.');
   }
+  if (hasOnlyDisallowedAudioTracks(params.audioTracks)) {
+    throw new Error('Only English and Hindi spoken titles are permitted for offline download.');
+  }
+
+  const sanitizedAudioTracks = filterEnHiAudioTracks(params.audioTracks);
+  const sanitizedSubtitles = params.subtitles.filter((sub) => isEnglishOrHindiCode(sub.languageCode));
+  const sanitizedExtraStreams = (params.extraAudioStreams || [])
+    .filter((ex) => isEnglishOrHindiCode(ex.languageCode))
+    .map((ex) => ({
+      ...ex,
+      languageCode: normalizeLanguageCode(ex.languageCode, 'en'),
+    }));
 
   if (params.format === 'hls' || params.format === 'dash') {
     const failedEntry: OfflineDownloadEntry = {
@@ -611,7 +678,7 @@ export async function startOfflineDownload(params: {
       errorMessage:
         'Browser offline downloads support MP4/WebM streams. Use the Android APK for HLS/DASH offline downloads.',
       checksumSha256: params.checksumSha256,
-      audioTracks: params.audioTracks,
+      audioTracks: sanitizedAudioTracks,
       seriesId: params.seriesId,
       seriesTitle: params.seriesTitle,
       seasonNumber: params.seasonNumber,
@@ -659,8 +726,8 @@ export async function startOfflineDownload(params: {
     etaSeconds: null,
     errorMessage: null,
     checksumSha256: params.checksumSha256,
-    audioTracks: params.audioTracks,
-    extraAudioStreams: params.extraAudioStreams?.map((ex) => ({
+    audioTracks: sanitizedAudioTracks,
+    extraAudioStreams: sanitizedExtraStreams.map((ex) => ({
       languageCode: ex.languageCode,
       label: ex.label,
       streamUrl: ex.streamUrl,
@@ -964,13 +1031,13 @@ export async function startOfflineDownload(params: {
     }
 
     const cachedSubtitles: Array<{ languageCode: string; label: string; vttText: string }> = [];
-    for (const sub of params.subtitles) {
+    for (const sub of sanitizedSubtitles) {
       try {
         const subResp = await fetch(sub.url);
         if (subResp.ok) {
           const rawSub = await subResp.text();
           cachedSubtitles.push({
-            languageCode: sub.languageCode,
+            languageCode: normalizeLanguageCode(sub.languageCode, 'en'),
             label: sub.label,
             vttText: /^WEBVTT/i.test(rawSub.trim()) ? rawSub : srtToVtt(rawSub),
           });
@@ -981,7 +1048,7 @@ export async function startOfflineDownload(params: {
     }
 
     const cachedExtraStreams: NonNullable<OfflineDownloadEntry['extraAudioStreams']> = [];
-    for (const ex of params.extraAudioStreams || []) {
+    for (const ex of sanitizedExtraStreams) {
       if (!ex.streamUrl || !isSafeBrowserDownloadUrl(ex.streamUrl) || ex.format === 'hls' || ex.format === 'dash') {
         continue;
       }
@@ -1025,7 +1092,7 @@ export async function startOfflineDownload(params: {
 
     const mergedAudioTracks = Array.from(
       new Set([
-        ...(params.audioTracks || []),
+        ...(sanitizedAudioTracks || []),
         ...cachedExtraStreams.map((ex) => ex.languageCode),
       ]),
     );
@@ -1210,4 +1277,39 @@ export async function listQueuedOfflineProgress(): Promise<QueuedProgressEvent[]
 export async function removeQueuedOfflineProgress(id: string): Promise<void> {
   const db = await getDb();
   await db.delete('progress_queue', id);
+}
+
+const LEGACY_CACHE_KEYS = [
+  'home_feed_v1',
+  'home_feed_v2',
+  'standalone_media_index_v1',
+  'standalone_media_index_v2',
+];
+
+export async function purgeStaleNonEnHiOfflineCaches(): Promise<void> {
+  try {
+    const db = await getDb();
+    for (const legacyKey of LEGACY_CACHE_KEYS) {
+      await db.delete('catalog_cache', legacyKey).catch(() => {});
+    }
+    const rows = (await db.getAll('downloads')) as OfflineDownloadEntry[];
+    for (const row of rows) {
+      if (hasOnlyDisallowedAudioTracks(row.audioTracks)) {
+        await deleteOfflineDownload(row.assetId).catch(() => {});
+      } else {
+        const cleaned = sanitizeOfflineEntry(row);
+        const origTrackCount = row.audioTracks?.length || 0;
+        const cleanTrackCount = cleaned.audioTracks?.length || 0;
+        const origExtraCount = row.extraAudioStreams?.length || 0;
+        const cleanExtraCount = cleaned.extraAudioStreams?.length || 0;
+        const origSubCount = (row.subtitles?.length || 0) + (row.nativeSubtitles?.length || 0);
+        const cleanSubCount = (cleaned.subtitles?.length || 0) + (cleaned.nativeSubtitles?.length || 0);
+        if (cleanTrackCount !== origTrackCount || cleanExtraCount !== origExtraCount || cleanSubCount !== origSubCount) {
+          await db.put('downloads', cleaned).catch(() => {});
+        }
+      }
+    }
+  } catch {
+    // Ignore IndexedDB unavailability in SSR/tests
+  }
 }

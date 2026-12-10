@@ -36,6 +36,7 @@ import {
   extractPixelHeight,
   formatPixelTierLabel,
   getLanguageLabel,
+  isEnglishOrHindiCode,
   languageCodesMatch,
   normalizeLanguageCode,
   parseQualityPreferenceToHeight,
@@ -239,10 +240,11 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   const manualAudioChoiceRef = useRef<boolean>(false);
 
   const pickInitialSubtitle = useCallback(() => {
-    if (session.subtitles.length === 0) return 'off';
+    const allowedSubs = session.subtitles.filter((s) => isEnglishOrHindiCode(s.languageCode));
+    if (allowedSubs.length === 0) return 'off';
     const prefLang = preferredSubLangRef.current;
     if (prefLang === 'off') return 'off';
-    const keyed = assignSubtitleTrackKeys(session.subtitles);
+    const keyed = assignSubtitleTrackKeys(allowedSubs);
     const prefMatch = keyed.find((s) => languageCodesMatch(s.languageCode, prefLang));
     if (prefMatch) return prefMatch.trackKey;
     const enMatch = keyed.find((s) => languageCodesMatch(s.languageCode, 'en'));
@@ -310,7 +312,9 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   const [subtitleOffsetSeconds, setSubtitleOffsetSeconds] = useState(0);
   const [fetchingSubtitles, setFetchingSubtitles] = useState(false);
   const [resolvedSubtitles, setResolvedSubtitles] = useState<ResolvedSubtitleTrack[]>(() =>
-    assignSubtitleTrackKeys(session.subtitles).map((s) => ({ ...s, cues: [] })),
+    assignSubtitleTrackKeys(
+      session.subtitles.filter((s) => isEnglishOrHindiCode(s.languageCode)),
+    ).map((s) => ({ ...s, cues: [] })),
   );
 
   const [extraDiscoveredStreams, setExtraDiscoveredStreams] = useState<PlayerStreamVariant[]>(
@@ -337,17 +341,18 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     const streamOptions: AudioTrackOption[] = [];
     const variants = extraDiscoveredStreams;
     const nonMkvCoveredLangs = new Set<string>();
-    const primaryNorm = normalizeLanguageCode(session.audioLanguage, 'en');
+    const rawPrimaryNorm = normalizeLanguageCode(session.audioLanguage, 'en');
+    const primaryNorm = isEnglishOrHindiCode(rawPrimaryNorm) ? rawPrimaryNorm : 'en';
 
     for (const variant of variants) {
       if (variant.format !== 'mkv' || variant.isRemux) {
         const langs =
           variant.audioTracks && variant.audioTracks.length > 0
             ? variant.audioTracks
-            : [session.audioLanguage || 'en'];
+            : [primaryNorm];
         for (const rawLang of langs) {
           const code = normalizeLanguageCode(rawLang, '');
-          if (code) nonMkvCoveredLangs.add(code);
+          if (code && isEnglishOrHindiCode(code)) nonMkvCoveredLangs.add(code);
         }
       }
     }
@@ -360,12 +365,15 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
       const langs =
         variant.audioTracks && variant.audioTracks.length > 0
           ? variant.audioTracks
-          : [session.audioLanguage || 'en'];
+          : [primaryNorm];
 
       langs.forEach((rawLang, langIdx) => {
         const rawTrim = String(rawLang || '').trim().toLowerCase();
         const isUnknown = !rawTrim || rawTrim === 'und' || rawTrim === 'unknown';
-        const code = isUnknown ? 'und' : normalizeLanguageCode(rawLang, 'en');
+        const code = isUnknown ? 'und' : normalizeLanguageCode(rawLang, '');
+        if (code !== 'und' && (!code || !isEnglishOrHindiCode(code))) {
+          return;
+        }
 
         // Only expose MKV variants directly if they offer an audio track not already covered by MP4/remux
         if (variant.format === 'mkv' && !variant.isRemux && code !== 'und' && nonMkvCoveredLangs.has(code)) {
@@ -425,14 +433,17 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
       });
     }
 
-    const sortFocusLangOptions = (list: AudioTrackOption[]) => {
+    const finalizeStrictEnHiOptions = (list: AudioTrackOption[]): AudioTrackOption[] => {
+      const filtered = list.filter((t) => t.code === 'und' || isEnglishOrHindiCode(t.code));
+      const named = filtered.filter((t) => isEnglishOrHindiCode(t.code));
+      const pool = named.length > 0 ? named : filtered;
       const rank = (c: string) => {
         const n = normalizeLanguageCode(c, '');
         if (n === 'en') return 0;
         if (n === 'hi') return 1;
         return 2;
       };
-      return [...list].sort((a, b) => rank(a.code) - rank(b.code));
+      return [...pool].sort((a, b) => rank(a.code) - rank(b.code));
     };
 
     if (hlsAudioTracks.length > 0) {
@@ -446,7 +457,8 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
           merged.push({ ...opt, index: merged.length });
         }
       }
-      return sortFocusLangOptions(merged);
+      const finalized = finalizeStrictEnHiOptions(merged);
+      if (finalized.length > 0) return finalized;
     }
 
     if (nativeAudioTracks.length > 1) {
@@ -460,14 +472,16 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
           merged.push({ ...opt, index: merged.length });
         }
       }
-      return sortFocusLangOptions(merged);
+      const finalized = finalizeStrictEnHiOptions(merged);
+      if (finalized.length > 0) return finalized;
     }
 
     if (streamOptions.length > 0) {
-      return sortFocusLangOptions(streamOptions);
+      const finalized = finalizeStrictEnHiOptions(streamOptions);
+      if (finalized.length > 0) return finalized;
     }
 
-    if (nativeAudioTracks.length === 1) {
+    if (nativeAudioTracks.length === 1 && (nativeAudioTracks[0].code === 'und' || isEnglishOrHindiCode(nativeAudioTracks[0].code))) {
       return nativeAudioTracks;
     }
 
@@ -676,30 +690,34 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
             setHlsAudioTracks([]);
             return;
           }
-          const tracks: AudioTrackOption[] = hls.audioTracks.map((t, idx) => {
-            const rawCode = (t.lang || t.name || '').trim();
-            const code = rawCode ? normalizeLanguageCode(rawCode, 'und') : 'und';
-            const fallbackLabel =
-              code === 'und'
-                ? `Audio Track ${idx + 1}`
-                : `${getLanguageLabel(code)}${idx === 0 ? ' [Original]' : ''}`;
-            return {
-              id: `hls:${idx}`,
-              index: idx,
-              code,
-              label: t.name || fallbackLabel,
-              kind: 'hls',
-            };
-          });
+          const rawTracks: AudioTrackOption[] = hls.audioTracks
+            .map((t, idx) => {
+              const rawCode = (t.lang || t.name || '').trim();
+              const code = rawCode ? normalizeLanguageCode(rawCode, 'und') : 'und';
+              const fallbackLabel =
+                code === 'und'
+                  ? `Audio Track ${idx + 1}`
+                  : `${getLanguageLabel(code)}${idx === 0 ? ' [Original]' : ''}`;
+              return {
+                id: `hls:${idx}`,
+                index: idx,
+                code,
+                label: t.name || fallbackLabel,
+                kind: 'hls' as const,
+              };
+            })
+            .filter((t) => t.code === 'und' || isEnglishOrHindiCode(t.code));
+          const namedEnHi = rawTracks.filter((t) => isEnglishOrHindiCode(t.code));
+          const tracks = namedEnHi.length > 0 ? namedEnHi : rawTracks;
           setHlsAudioTracks(tracks);
-          if (!manualAudioChoiceRef.current) {
-            const prefAudioIdx = tracks.findIndex((t) => languageCodesMatch(t.code, preferredAudioLangRef.current));
-            if (prefAudioIdx >= 0) {
-              hls.audioTrack = prefAudioIdx;
-              setSelectedAudioId(tracks[prefAudioIdx].id);
-            } else if (tracks[0]) {
-              const activeIdx = hls.audioTrack >= 0 && hls.audioTrack < tracks.length ? hls.audioTrack : 0;
-              setSelectedAudioId(tracks[activeIdx].id);
+          if (!manualAudioChoiceRef.current && tracks.length > 0) {
+            const prefAudio = tracks.find((t) => languageCodesMatch(t.code, preferredAudioLangRef.current));
+            const chosen = prefAudio || tracks[0];
+            if (chosen && hls.audioTrack !== chosen.index) {
+              hls.audioTrack = chosen.index;
+            }
+            if (chosen) {
+              setSelectedAudioId(chosen.id);
             }
           }
         };
@@ -708,7 +726,8 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
           setResolvedSubtitles((prev) => {
             const merged = [...prev];
             hls.subtitleTracks.forEach((st, idx) => {
-              const code = normalizeLanguageCode(st.lang || st.name, 'en');
+              const code = normalizeLanguageCode(st.lang || st.name, '');
+              if (!code || !isEnglishOrHindiCode(code)) return;
               const label = st.name || getLanguageLabel(code);
               if (!merged.some((m) => languageCodesMatch(m.languageCode, code) && m.label === label)) {
                 const rawItem = {
@@ -788,7 +807,9 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   useEffect(() => {
     setActiveSubtitle(pickInitialSubtitle());
     setSubtitleOffsetSeconds(0);
-    const keyedInitial = assignSubtitleTrackKeys(session.subtitles);
+    const keyedInitial = assignSubtitleTrackKeys(
+      session.subtitles.filter((s) => isEnglishOrHindiCode(s.languageCode)),
+    );
     setResolvedSubtitles(keyedInitial.map((s) => ({ ...s, cues: [] })));
     let active = true;
     const createdBlobUrls: string[] = [];
@@ -1173,19 +1194,21 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
       const loaded =
         auth.subtitles && auth.subtitles.length > 0
           ? await Promise.all(
-              auth.subtitles.map(async (sub) => {
-                try {
-                  const resp = await fetch(sub.url);
-                  if (!resp.ok) return { ...sub, cues: [] as SubtitleCue[] };
-                  const raw = await resp.text();
-                  const cues = parseVttCues(raw);
-                  const vtt = /^WEBVTT/i.test(raw.trim()) ? raw : srtToVtt(raw);
-                  const blobUrl = URL.createObjectURL(new Blob([vtt], { type: 'text/vtt' }));
-                  return { ...sub, url: blobUrl, cues };
-                } catch {
-                  return { ...sub, cues: [] as SubtitleCue[] };
-                }
-              }),
+              auth.subtitles
+                .filter((sub) => isEnglishOrHindiCode(sub.languageCode))
+                .map(async (sub) => {
+                  try {
+                    const resp = await fetch(sub.url);
+                    if (!resp.ok) return { ...sub, cues: [] as SubtitleCue[] };
+                    const raw = await resp.text();
+                    const cues = parseVttCues(raw);
+                    const vtt = /^WEBVTT/i.test(raw.trim()) ? raw : srtToVtt(raw);
+                    const blobUrl = URL.createObjectURL(new Blob([vtt], { type: 'text/vtt' }));
+                    return { ...sub, url: blobUrl, cues };
+                  } catch {
+                    return { ...sub, cues: [] as SubtitleCue[] };
+                  }
+                }),
             )
           : [];
       if (loaded.length > 0) {
@@ -1612,8 +1635,9 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
             vid.volume = volume;
             vid.muted = isMuted;
             if (vid.audioTracks && vid.audioTracks.length > 0) {
-              const nativeList: AudioTrackOption[] = [];
+              const rawNativeList: AudioTrackOption[] = [];
               let preferredIdx = -1;
+              let firstEnHiIdx = -1;
               for (let i = 0; i < vid.audioTracks.length; i += 1) {
                 const nt = vid.audioTracks[i];
                 const rawTag = (nt.language || nt.label || '').trim();
@@ -1623,6 +1647,12 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                     ? normalizeLanguageCode(session.audioLanguage, 'en')
                     : '';
                 const normCode = code || 'und';
+                if (normCode !== 'und' && !isEnglishOrHindiCode(normCode)) {
+                  continue;
+                }
+                if (isEnglishOrHindiCode(normCode) && firstEnHiIdx < 0) {
+                  firstEnHiIdx = i;
+                }
                 if (preferredIdx < 0 && normCode !== 'und' && languageCodesMatch(normCode, preferredAudioLangRef.current)) {
                   preferredIdx = i;
                 }
@@ -1631,7 +1661,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                   (normCode === 'und'
                     ? `Audio Track ${i + 1}`
                     : `${getLanguageLabel(normCode)}${i === 0 ? ' [Original]' : ''}`);
-                nativeList.push({
+                rawNativeList.push({
                   id: `native:${i}`,
                   index: i,
                   code: normCode,
@@ -1639,12 +1669,15 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                   kind: 'native',
                 });
               }
+              const namedEnHi = rawNativeList.filter((t) => isEnglishOrHindiCode(t.code));
+              const nativeList = namedEnHi.length > 0 ? namedEnHi : rawNativeList;
               setNativeAudioTracks(nativeList);
-              if (vid.audioTracks.length > 1 && preferredIdx >= 0 && !manualAudioChoiceRef.current) {
+              const chosenIdx = preferredIdx >= 0 ? preferredIdx : firstEnHiIdx;
+              if (vid.audioTracks.length > 1 && chosenIdx >= 0 && !manualAudioChoiceRef.current) {
                 for (let i = 0; i < vid.audioTracks.length; i += 1) {
-                  vid.audioTracks[i].enabled = i === preferredIdx;
+                  vid.audioTracks[i].enabled = i === chosenIdx;
                 }
-                setSelectedAudioId(`native:${preferredIdx}`);
+                setSelectedAudioId(`native:${chosenIdx}`);
               }
             }
             syncTextTracks();

@@ -25,6 +25,7 @@ import {
 import {
   type CatalogYearRange,
   getLanguageLabel,
+  isEnglishOrHindiCode,
   languageCodesMatch,
   matchesYearRange,
   normalizeLanguageCode,
@@ -56,6 +57,7 @@ import {
   evaluateAutoUpdateAction,
   type HomeFeedPayload,
 } from './lib/api.ts';
+import { isStrictEnHiCatalogMovie, isStrictEnHiCatalogSeries } from './lib/client-scraper.ts';
 import {
   deleteOfflineDownload,
   getOfflinePlayableByContent,
@@ -63,6 +65,7 @@ import {
   listOfflineDownloads,
   type OfflineDownloadEntry,
   pauseOfflineDownload,
+  purgeStaleNonEnHiOfflineCaches,
   resumeOfflineDownload,
   saveNativeDownloadMetadata,
   startOfflineDownload,
@@ -117,9 +120,16 @@ function formatRemaining(seconds: number): string {
   return `${Math.ceil(seconds / 60)}m left`;
 }
 
+function sanitizeStrictEnHiLang(raw: string | null | undefined, allowOff = false): string {
+  const trimmed = (raw || '').trim();
+  if (allowOff && trimmed.toLowerCase() === 'off') return 'off';
+  const norm = normalizeLanguageCode(trimmed, 'en');
+  return isEnglishOrHindiCode(norm) ? norm : 'en';
+}
+
 function readSavedSubtitleLang(): string {
   try {
-    return readPersistentState('cinema_subtitle_lang_v1') || 'en';
+    return sanitizeStrictEnHiLang(readPersistentState('cinema_subtitle_lang_v1'), true);
   } catch {
     return 'en';
   }
@@ -137,7 +147,7 @@ function readSavedSubtitleSize(): 'small' | 'medium' | 'large' {
 
 function readSavedAudioLang(): string {
   try {
-    return readPersistentState('cinema_audio_lang_v1') || 'en';
+    return sanitizeStrictEnHiLang(readPersistentState('cinema_audio_lang_v1'), false);
   } catch {
     return 'en';
   }
@@ -394,7 +404,33 @@ export default function App() {
     try {
       const homeData = await cinemaApi.getHomeFeed();
       lastFeedRefreshAtRef.current = Date.now();
-      setFeed(homeData);
+      const strictMovies = homeData.movies.filter((m) => isStrictEnHiCatalogMovie(m));
+      const strictSeries = homeData.series.filter((s) => isStrictEnHiCatalogSeries(s));
+      const validMovieIds = new Set(strictMovies.map((m) => m.id));
+      const validSeriesIds = new Set(strictSeries.map((s) => s.id));
+      const validEpisodeIds = new Set(
+        strictSeries.flatMap((s) => s.seasons.flatMap((sea) => sea.episodes.map((ep) => ep.id))),
+      );
+      const isValidProgressItem = (p: WatchProgressRecord) =>
+        p.contentType === 'movie' ? validMovieIds.has(p.contentId) : validEpisodeIds.has(p.contentId);
+      const isValidSavedItem = (w: { contentType: 'movie' | 'series'; contentId: string }) =>
+        w.contentType === 'movie' ? validMovieIds.has(w.contentId) : validSeriesIds.has(w.contentId);
+      const strictFeatured =
+        homeData.featured && validMovieIds.has(homeData.featured.id)
+          ? homeData.featured
+          : strictMovies.find((m) => m.isFeatured && m.availability.playable) || strictMovies[0] || null;
+
+      setFeed({
+        ...homeData,
+        featured: strictFeatured,
+        movies: strictMovies,
+        series: strictSeries,
+        continueWatching: (homeData.continueWatching || []).filter(isValidProgressItem),
+        recentlyWatched: (homeData.recentlyWatched || []).filter(isValidProgressItem),
+        watchlist: (homeData.watchlist || []).filter(isValidSavedItem),
+        favorites: (homeData.favorites || []).filter(isValidSavedItem),
+        recommendations: (homeData.recommendations || []).filter(isValidSavedItem),
+      });
     } catch (err) {
       setBannerNotice(err instanceof Error ? err.message : 'Unable to refresh catalogue.');
     } finally {
@@ -595,6 +631,9 @@ export default function App() {
   }, [playerSession, autoUpdateProgress, autoUpdatePrompt, triggerOtaHotReload]);
 
   useEffect(() => {
+    writePersistentState('cinema_audio_lang_v1', readSavedAudioLang());
+    writePersistentState('cinema_subtitle_lang_v1', readSavedSubtitleLang());
+    purgeStaleNonEnHiOfflineCaches().then(() => refreshOfflineList()).catch(() => {});
     loadFeed();
     const startupUpdateTimer = window.setTimeout(() => {
       runAutomaticUpdateCycle(true).catch(() => {});
@@ -825,22 +864,30 @@ export default function App() {
     if (contentType === 'movie') {
       const m = feed?.movies.find((mov) => mov.id === contentId);
       if (m) {
+        if (!isStrictEnHiCatalogMovie(m)) {
+          setBannerNotice('Only English and Hindi spoken titles are permitted.');
+          return;
+        }
         title = m.title;
         subtitleText = m.releaseYear ? String(m.releaseYear) : undefined;
         overview = m.overview;
         backdropUrl = m.backdropUrl || m.posterUrl;
-        audioLanguage = m.language || 'en';
+        audioLanguage = sanitizeStrictEnHiLang(m.language, false);
         qualityLabel = m.availability.qualities[0];
       }
     } else {
       for (const s of feed?.series || []) {
         const ep = s.seasons.flatMap((sea) => sea.episodes).find((e) => e.id === contentId);
         if (ep) {
+          if (!isStrictEnHiCatalogSeries(s)) {
+            setBannerNotice('Only English and Hindi spoken titles are permitted.');
+            return;
+          }
           title = s.title;
           subtitleText = `S${ep.seasonNumber}E${ep.episodeNumber} · ${ep.title}`;
           overview = ep.overview || s.overview;
           backdropUrl = ep.stillUrl || s.backdropUrl || s.posterUrl;
-          audioLanguage = s.language || 'en';
+          audioLanguage = sanitizeStrictEnHiLang(s.language, false);
           qualityLabel = ep.availability.qualities[0];
           seriesContext = {
             seriesId: s.id,
@@ -865,19 +912,37 @@ export default function App() {
         )
       : undefined;
 
-    const pickPreferredAudioLanguage = (tracks: string[] | undefined, fallback: string) =>
-      tracks?.find((t) => languageCodesMatch(t, preferences.audioLanguage)) || tracks?.[0] || fallback;
+    const filterStrictTracks = (tracks: string[] | undefined, fallback: string) => {
+      const cleaned = Array.from(
+        new Set((tracks || []).map((t) => normalizeLanguageCode(t, '')).filter((t) => isEnglishOrHindiCode(t))),
+      );
+      return cleaned.length > 0 ? cleaned : [sanitizeStrictEnHiLang(fallback, false)];
+    };
+
+    const pickPreferredAudioLanguage = (tracks: string[] | undefined, fallback: string) => {
+      const strictTracks = filterStrictTracks(tracks, fallback);
+      return (
+        strictTracks.find((t) => languageCodesMatch(t, preferences.audioLanguage)) ||
+        strictTracks[0] ||
+        sanitizeStrictEnHiLang(fallback, false)
+      );
+    };
 
     if (!isOnline) {
       const offline = await getOfflinePlayableByContent(contentType, contentId);
       if (offline) {
         const nativeBridge = getNativeMedia3Bridge();
-        const resolvedAudioTracks = offline.audioTracks?.length ? offline.audioTracks : [audioLanguage];
+        const resolvedAudioTracks = filterStrictTracks(offline.audioTracks, audioLanguage);
         const pickedOfflineLang = pickPreferredAudioLanguage(resolvedAudioTracks, audioLanguage);
+        const strictOfflineSubs = offline.subtitles.filter((sub) => isEnglishOrHindiCode(sub.languageCode));
+        const strictOfflineStreams = (offline.availableStreams || []).map((st) => ({
+          ...st,
+          audioTracks: filterStrictTracks(st.audioTracks, audioLanguage),
+        }));
         const pickedOfflineStream =
-          offline.availableStreams?.find((st) =>
+          strictOfflineStreams.find((st) =>
             st.audioTracks.some((t) => languageCodesMatch(t, pickedOfflineLang)),
-          ) || offline.availableStreams?.[0];
+          ) || strictOfflineStreams[0];
         if (nativeBridge && offline.nativeLocalUri) {
           const res = await nativeBridge.playMedia({
             contentType,
@@ -891,12 +956,12 @@ export default function App() {
             qualityLabel: pickedOfflineStream?.qualityLabel || qualityLabel,
             audioLanguage: pickedOfflineLang,
             audioTracks: resolvedAudioTracks,
-            availableStreams: offline.availableStreams,
+            availableStreams: strictOfflineStreams,
             preferredSubtitleLanguage: preferences.subtitleLanguage,
             preferredSubtitleSize: preferences.subtitleSize,
             preferredQuality: preferences.preferredQuality,
             startPositionSeconds,
-            subtitles: offline.subtitles,
+            subtitles: strictOfflineSubs,
             nextEpisode: nextEp,
             episodes: flatSeriesEpisodes,
           });
@@ -929,9 +994,9 @@ export default function App() {
           qualityLabel: pickedOfflineStream?.qualityLabel || qualityLabel,
           audioLanguage: pickedOfflineLang,
           audioTracks: resolvedAudioTracks,
-          availableStreams: offline.availableStreams,
+          availableStreams: strictOfflineStreams,
           startPositionSeconds,
-          subtitles: offline.subtitles,
+          subtitles: strictOfflineSubs,
           isOfflinePlayback: true,
           nextEpisode: nextEp,
           seriesContext,
@@ -950,6 +1015,13 @@ export default function App() {
         preferredAudioLanguage: preferences.audioLanguage,
         action: 'stream',
       });
+      const strictAuthTracks = filterStrictTracks(auth.audioTracks, audioLanguage);
+      const strictAuthSubs = auth.subtitles.filter((sub) => isEnglishOrHindiCode(sub.languageCode));
+      const strictAuthStreams = (auth.availableStreams || []).map((st) => ({
+        ...st,
+        audioTracks: filterStrictTracks(st.audioTracks, audioLanguage),
+      }));
+      const pickedAuthLang = pickPreferredAudioLanguage(strictAuthTracks, audioLanguage);
 
       const nativeBridge = getNativeMedia3Bridge();
       if (nativeBridge) {
@@ -961,28 +1033,30 @@ export default function App() {
           streamUrl: auth.streamUrl,
           format: auth.format,
           qualityLabel: auth.qualityLabel || qualityLabel,
-          audioLanguage: pickPreferredAudioLanguage(auth.audioTracks, audioLanguage),
-          audioTracks: auth.audioTracks.length > 0 ? auth.audioTracks : [audioLanguage],
-          availableStreams: auth.availableStreams,
+          audioLanguage: pickedAuthLang,
+          audioTracks: strictAuthTracks,
+          availableStreams: strictAuthStreams,
           preferredSubtitleLanguage: preferences.subtitleLanguage,
           preferredSubtitleSize: preferences.subtitleSize,
           preferredQuality: preferences.preferredQuality,
           startPositionSeconds,
-          subtitles: auth.subtitles,
+          subtitles: strictAuthSubs,
           nextEpisode: nextEp,
           episodes: flatSeriesEpisodes,
         });
         if (res.selectedSubtitleLanguage) {
-          setPreferences((prev) => ({ ...prev, subtitleLanguage: res.selectedSubtitleLanguage! }));
-          writePersistentState('cinema_subtitle_lang_v1', res.selectedSubtitleLanguage);
+          const safeSub = sanitizeStrictEnHiLang(res.selectedSubtitleLanguage, true);
+          setPreferences((prev) => ({ ...prev, subtitleLanguage: safeSub }));
+          writePersistentState('cinema_subtitle_lang_v1', safeSub);
         }
         if (res.selectedSubtitleSize) {
           setPreferences((prev) => ({ ...prev, subtitleSize: res.selectedSubtitleSize! }));
           writePersistentState('cinema_subtitle_size_v1', res.selectedSubtitleSize);
         }
         if (res.selectedAudioLanguage) {
-          setPreferences((prev) => ({ ...prev, audioLanguage: res.selectedAudioLanguage! }));
-          writePersistentState('cinema_audio_lang_v1', res.selectedAudioLanguage);
+          const safeAudio = sanitizeStrictEnHiLang(res.selectedAudioLanguage, false);
+          setPreferences((prev) => ({ ...prev, audioLanguage: safeAudio }));
+          writePersistentState('cinema_audio_lang_v1', safeAudio);
         }
         if (res.selectedQualityPreference) {
           setPreferences((prev) => ({ ...prev, preferredQuality: res.selectedQualityPreference! }));
@@ -1016,12 +1090,12 @@ export default function App() {
         streamUrl: auth.streamUrl,
         format: auth.format,
         qualityLabel: auth.qualityLabel || qualityLabel,
-        audioLanguage: pickPreferredAudioLanguage(auth.audioTracks, audioLanguage),
-        audioTracks: auth.audioTracks.length > 0 ? auth.audioTracks : [audioLanguage],
-        availableStreams: auth.availableStreams,
+        audioLanguage: pickedAuthLang,
+        audioTracks: strictAuthTracks,
+        availableStreams: strictAuthStreams,
         durationSeconds: auth.durationSeconds,
         startPositionSeconds,
-        subtitles: auth.subtitles,
+        subtitles: strictAuthSubs,
         attributionText: auth.attributionText,
         nextEpisode: nextEp,
         seriesContext,
@@ -1079,14 +1153,25 @@ export default function App() {
         )
       : undefined;
     const nativeBridge = getNativeMedia3Bridge();
-    const resolvedAudioTracks = media.audioTracks?.length ? media.audioTracks : [audioLanguage];
+    const safeOfflineLang = sanitizeStrictEnHiLang(audioLanguage, false);
+    const cleanedTracks = Array.from(
+      new Set((media.audioTracks || []).map((t) => normalizeLanguageCode(t, '')).filter((t) => isEnglishOrHindiCode(t))),
+    );
+    const resolvedAudioTracks = cleanedTracks.length > 0 ? cleanedTracks : [safeOfflineLang];
     const pickedAudioLang =
       resolvedAudioTracks.find((t) => languageCodesMatch(t, preferences.audioLanguage)) ||
       resolvedAudioTracks[0] ||
-      audioLanguage;
+      safeOfflineLang;
+    const strictOfflineSubs = media.subtitles.filter((sub) => isEnglishOrHindiCode(sub.languageCode));
+    const strictAvailableStreams = (media.availableStreams || []).map((st) => {
+      const tracks = Array.from(
+        new Set(st.audioTracks.map((t) => normalizeLanguageCode(t, '')).filter((t) => isEnglishOrHindiCode(t))),
+      );
+      return { ...st, audioTracks: tracks.length > 0 ? tracks : [safeOfflineLang] };
+    });
     const pickedAudioStream =
-      media.availableStreams?.find((st) => st.audioTracks.some((t) => languageCodesMatch(t, pickedAudioLang))) ||
-      media.availableStreams?.[0];
+      strictAvailableStreams.find((st) => st.audioTracks.some((t) => languageCodesMatch(t, pickedAudioLang))) ||
+      strictAvailableStreams[0];
     if (nativeBridge && media.nativeLocalUri) {
       const res = await nativeBridge.playMedia({
         contentType,
@@ -1099,26 +1184,28 @@ export default function App() {
         qualityLabel: pickedAudioStream?.qualityLabel,
         audioLanguage: pickedAudioLang,
         audioTracks: resolvedAudioTracks,
-        availableStreams: media.availableStreams,
+        availableStreams: strictAvailableStreams,
         preferredSubtitleLanguage: preferences.subtitleLanguage,
         preferredSubtitleSize: preferences.subtitleSize,
         preferredQuality: preferences.preferredQuality,
         startPositionSeconds,
-        subtitles: media.subtitles,
+        subtitles: strictOfflineSubs,
         nextEpisode: nextEp,
         episodes: flatSeriesEpisodes,
       });
       if (res.selectedSubtitleLanguage) {
-        setPreferences((prev) => ({ ...prev, subtitleLanguage: res.selectedSubtitleLanguage! }));
-        writePersistentState('cinema_subtitle_lang_v1', res.selectedSubtitleLanguage);
+        const safeSub = sanitizeStrictEnHiLang(res.selectedSubtitleLanguage, true);
+        setPreferences((prev) => ({ ...prev, subtitleLanguage: safeSub }));
+        writePersistentState('cinema_subtitle_lang_v1', safeSub);
       }
       if (res.selectedSubtitleSize) {
         setPreferences((prev) => ({ ...prev, subtitleSize: res.selectedSubtitleSize! }));
         writePersistentState('cinema_subtitle_size_v1', res.selectedSubtitleSize);
       }
       if (res.selectedAudioLanguage) {
-        setPreferences((prev) => ({ ...prev, audioLanguage: res.selectedAudioLanguage! }));
-        writePersistentState('cinema_audio_lang_v1', res.selectedAudioLanguage);
+        const safeAudio = sanitizeStrictEnHiLang(res.selectedAudioLanguage, false);
+        setPreferences((prev) => ({ ...prev, audioLanguage: safeAudio }));
+        writePersistentState('cinema_audio_lang_v1', safeAudio);
       }
       if (res.selectedQualityPreference) {
         setPreferences((prev) => ({ ...prev, preferredQuality: res.selectedQualityPreference! }));
@@ -1159,9 +1246,9 @@ export default function App() {
       qualityLabel: pickedAudioStream?.qualityLabel,
       audioLanguage: pickedAudioLang,
       audioTracks: resolvedAudioTracks,
-      availableStreams: media.availableStreams,
+      availableStreams: strictAvailableStreams,
       startPositionSeconds,
-      subtitles: media.subtitles,
+      subtitles: strictOfflineSubs,
       isOfflinePlayback: true,
       nextEpisode: nextEp,
       seriesContext,
@@ -2982,16 +3069,18 @@ export default function App() {
               }
             }}
             onSubtitleLanguageChange={(lang) => {
-              setPreferences((prev) => ({ ...prev, subtitleLanguage: lang }));
-              writePersistentState('cinema_subtitle_lang_v1', lang);
+              const safeSub = sanitizeStrictEnHiLang(lang, true);
+              setPreferences((prev) => ({ ...prev, subtitleLanguage: safeSub }));
+              writePersistentState('cinema_subtitle_lang_v1', safeSub);
             }}
             onSubtitleSizeChange={(size) => {
               setPreferences((prev) => ({ ...prev, subtitleSize: size }));
               writePersistentState('cinema_subtitle_size_v1', size);
             }}
             onAudioLanguageChange={(lang) => {
-              setPreferences((prev) => ({ ...prev, audioLanguage: lang }));
-              writePersistentState('cinema_audio_lang_v1', lang);
+              const safeAudio = sanitizeStrictEnHiLang(lang, false);
+              setPreferences((prev) => ({ ...prev, audioLanguage: safeAudio }));
+              writePersistentState('cinema_audio_lang_v1', safeAudio);
             }}
             onQualityPreferenceChange={(quality) => {
               setPreferences((prev) => ({ ...prev, preferredQuality: quality }));

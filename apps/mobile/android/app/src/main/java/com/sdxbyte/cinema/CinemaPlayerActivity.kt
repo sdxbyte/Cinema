@@ -222,7 +222,8 @@ class CinemaPlayerActivity : AppCompatActivity() {
         val startMs = (intent.getDoubleExtra(EXTRA_START_SECONDS, 0.0) * 1000.0).toLong()
         contentType = intent.getStringExtra(EXTRA_CONTENT_TYPE) ?: "movie"
         currentContentId = intent.getStringExtra(EXTRA_CONTENT_ID) ?: ""
-        primaryAudioLanguage = normalizeLangCode(intent.getStringExtra(EXTRA_AUDIO_LANGUAGE) ?: "en")
+        val rawAudioLang = intent.getStringExtra(EXTRA_AUDIO_LANGUAGE) ?: "en"
+        primaryAudioLanguage = if (isEnglishOrHindi(rawAudioLang)) normalizeLangCode(rawAudioLang) else "en"
         audioTracksJson = intent.getStringExtra(EXTRA_AUDIO_TRACKS_JSON) ?: "[]"
         availableStreamsJson = intent.getStringExtra(EXTRA_AVAILABLE_STREAMS_JSON) ?: "[]"
         subsRawJson = intent.getStringExtra(EXTRA_SUBTITLES_JSON) ?: "[]"
@@ -232,7 +233,14 @@ class CinemaPlayerActivity : AppCompatActivity() {
                 subsRawJson = localSubs.toString()
             }
         }
-        preferredSubLang = intent.getStringExtra(EXTRA_PREFERRED_SUB_LANG) ?: "en"
+        val rawSubPref = intent.getStringExtra(EXTRA_PREFERRED_SUB_LANG) ?: "en"
+        preferredSubLang = if (rawSubPref.equals("off", ignoreCase = true)) {
+            "off"
+        } else if (isEnglishOrHindi(rawSubPref)) {
+            normalizeLangCode(rawSubPref)
+        } else {
+            "en"
+        }
         preferredSubSize = intent.getStringExtra(EXTRA_PREFERRED_SUB_SIZE) ?: "medium"
         selectedMaxHeight = parseQualityPreferenceHeight(intent.getStringExtra(EXTRA_PREFERRED_QUALITY))
         nextEpisodeId = intent.getStringExtra(EXTRA_NEXT_EPISODE_ID) ?: ""
@@ -340,8 +348,106 @@ class CinemaPlayerActivity : AppCompatActivity() {
             }
 
             override fun onTracksChanged(tracks: Tracks) {
-                if (!manualSubChoiceMade && !reappliedInitialSubPref && preferredSubLang != "off") {
-                    val textGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }
+                // Enforce spoken English / Hindi audio tracks on multi-audio MKV/MP4 containers
+                val audioGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
+                val selectedAudioFormat = audioGroups
+                    .firstOrNull { it.isSelected }
+                    ?.let { g -> (0 until g.length).firstOrNull { g.isTrackSelected(it) }?.let { g.getTrackFormat(it) } }
+                val selectedAudioCode = normalizeLangCodeOrBlank(
+                    selectedAudioFormat?.language?.takeIf { it.isNotBlank() } ?: selectedAudioFormat?.label
+                )
+                val selectedAudioIsForeign = selectedAudioCode.isNotBlank() && !isEnglishOrHindi(selectedAudioCode)
+
+                var fallbackAudioGroup: Tracks.Group? = null
+                var fallbackAudioTrackIdx = -1
+                var preferredAudioGroup: Tracks.Group? = null
+                var preferredAudioTrackIdx = -1
+                for (group in audioGroups) {
+                    for (idx in 0 until group.length) {
+                        if (!group.isTrackSupported(idx)) continue
+                        val fmt = group.getTrackFormat(idx)
+                        val trackCode = normalizeLangCodeOrBlank(
+                            fmt.language?.takeIf { it.isNotBlank() } ?: fmt.label
+                        )
+                        if (isEnglishOrHindi(trackCode)) {
+                            if (fallbackAudioGroup == null) {
+                                fallbackAudioGroup = group
+                                fallbackAudioTrackIdx = idx
+                            }
+                            if (trackCode == primaryAudioLanguage && preferredAudioGroup == null) {
+                                preferredAudioGroup = group
+                                preferredAudioTrackIdx = idx
+                            }
+                        }
+                    }
+                }
+                val targetAudioGroup = preferredAudioGroup ?: fallbackAudioGroup
+                val targetAudioIdx = if (preferredAudioGroup != null) preferredAudioTrackIdx else fallbackAudioTrackIdx
+                if (selectedAudioIsForeign && targetAudioGroup != null && targetAudioIdx >= 0) {
+                    val chosenFmt = targetAudioGroup.getTrackFormat(targetAudioIdx)
+                    val chosenCode = normalizeLangCodeOrBlank(
+                        chosenFmt.language?.takeIf { it.isNotBlank() } ?: chosenFmt.label
+                    )
+                    if (isEnglishOrHindi(chosenCode)) {
+                        primaryAudioLanguage = chosenCode
+                    }
+                    val audioCodes = if (primaryAudioLanguage == "hi") {
+                        arrayOf("hi", "hin", "en", "eng")
+                    } else {
+                        arrayOf("en", "eng", "hi", "hin")
+                    }
+                    exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                        .buildUpon()
+                        .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+                        .setPreferredAudioLanguages(*audioCodes)
+                        .setOverrideForType(TrackSelectionOverride(targetAudioGroup.mediaTrackGroup, targetAudioIdx))
+                        .build()
+                }
+
+                // Restrict subtitle tracks to English / Hindi or Off
+                val textGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }
+                val textDisabled = exoPlayer.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT)
+                val selectedSubFormat = if (!textDisabled) {
+                    textGroups
+                        .firstOrNull { it.isSelected }
+                        ?.let { g -> (0 until g.length).firstOrNull { g.isTrackSelected(it) }?.let { g.getTrackFormat(it) } }
+                } else null
+                val selectedSubCode = normalizeLangCodeOrBlank(
+                    selectedSubFormat?.language?.takeIf { it.isNotBlank() } ?: selectedSubFormat?.label
+                )
+                if (!textDisabled && selectedSubCode.isNotBlank() && !isEnglishOrHindi(selectedSubCode)) {
+                    var enHiSubGroup: Tracks.Group? = null
+                    var enHiSubIdx = -1
+                    for (group in textGroups) {
+                        for (idx in 0 until group.length) {
+                            val fmt = group.getTrackFormat(idx)
+                            val code = normalizeLangCodeOrBlank(
+                                fmt.language?.takeIf { it.isNotBlank() } ?: fmt.label
+                            )
+                            if (isEnglishOrHindi(code)) {
+                                if (enHiSubGroup == null || code == preferredSubLang) {
+                                    enHiSubGroup = group
+                                    enHiSubIdx = idx
+                                }
+                            }
+                        }
+                    }
+                    if (enHiSubGroup != null && enHiSubIdx >= 0) {
+                        exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                            .buildUpon()
+                            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                            .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                            .setPreferredTextLanguages("en", "eng", "hi", "hin")
+                            .setOverrideForType(TrackSelectionOverride(enHiSubGroup.mediaTrackGroup, enHiSubIdx))
+                            .build()
+                    } else {
+                        exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                            .buildUpon()
+                            .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                            .build()
+                    }
+                } else if (!manualSubChoiceMade && !reappliedInitialSubPref && preferredSubLang != "off") {
                     val hasSelectedText = textGroups.any { it.isSelected }
                     if (textGroups.isNotEmpty() && !hasSelectedText) {
                         reappliedInitialSubPref = true
@@ -416,7 +522,9 @@ class CinemaPlayerActivity : AppCompatActivity() {
                 val availLangs = mutableListOf<String>()
                 for (i in 0 until subsArray.length()) {
                     val obj = subsArray.optJSONObject(i) ?: continue
-                    val lang = normalizeLangCode(obj.optString("languageCode", "en"))
+                    val rawSubCode = obj.optString("languageCode", "en")
+                    if (!isEnglishOrHindi(rawSubCode)) continue
+                    val lang = normalizeLangCode(rawSubCode)
                     availLangs.add(lang)
                 }
                 val normPrefSub = normalizeLangCode(preferredSubLang)
@@ -433,6 +541,7 @@ class CinemaPlayerActivity : AppCompatActivity() {
                     val subUrl = obj.optString("url")
                     if (subUrl.isBlank()) continue
                     val lang = obj.optString("languageCode", "en")
+                    if (!isEnglishOrHindi(lang)) continue
                     val normSubCode = normalizeLangCode(lang)
                     val label = obj.optString("label", languageDisplayName(lang))
                     val subPath = (Uri.parse(subUrl).path ?: subUrl).lowercase(Locale.US)
@@ -1212,11 +1321,21 @@ class CinemaPlayerActivity : AppCompatActivity() {
         val hintTrackLangs = try {
             val arr = JSONArray(audioTracksJson)
             (0 until arr.length()).mapNotNull { idx ->
-                arr.optString(idx).trim().takeIf { it.isNotBlank() }?.let { normalizeLangCode(it) }
+                arr.optString(idx).trim().takeIf { it.isNotBlank() && isEnglishOrHindi(it) }?.let { normalizeLangCode(it) }
             }
         } catch (_: Exception) {
             emptyList()
         }
+        val hasNamedEnHiEmbedded = audioGroups.any { group ->
+            (0 until group.length).any { idx ->
+                val fmt = group.getTrackFormat(idx)
+                isEnglishOrHindi(fmt.language?.takeIf { it.isNotBlank() } ?: fmt.label)
+            }
+        }
+        val hasNamedEnHiStream = streamCandidates.any { cand ->
+            cand.audioTracks.any { isEnglishOrHindi(it) }
+        }
+        val hasAnyNamedEnHiAudio = hasNamedEnHiEmbedded || hasNamedEnHiStream
         var audioOptionIdx = 0
         var hasActiveEmbedded = false
         val addedAudioCodes = mutableSetOf<String>()
@@ -1229,15 +1348,22 @@ class CinemaPlayerActivity : AppCompatActivity() {
                     if (!group.isTrackSupported(trackIdx)) continue
                     val fmt = group.getTrackFormat(trackIdx)
                     val rawLang = fmt.language?.trim().orEmpty()
+                    val explicitLang = normalizeLangCodeOrBlank(rawLang.ifBlank { fmt.label })
+                    if (explicitLang.isNotBlank() && !isEnglishOrHindi(explicitLang)) {
+                        continue
+                    }
                     val isUnknownLang = rawLang.isBlank() ||
                         rawLang.equals("und", ignoreCase = true) ||
                         rawLang.equals("unknown", ignoreCase = true)
                     val normCode = when {
-                        totalEmbeddedAudio == 1 && !activeSingleLang.isNullOrBlank() -> activeSingleLang
-                        !isUnknownLang -> normalizeLangCode(rawLang)
+                        totalEmbeddedAudio == 1 && !activeSingleLang.isNullOrBlank() && isEnglishOrHindi(activeSingleLang) -> activeSingleLang
+                        !isUnknownLang && isEnglishOrHindi(rawLang) -> normalizeLangCode(rawLang)
                         totalEmbeddedAudio == 1 -> primaryAudioLanguage
                         audioOptionIdx < hintTrackLangs.size -> hintTrackLangs[audioOptionIdx]
                         else -> ""
+                    }
+                    if (normCode.isBlank() && hasAnyNamedEnHiAudio) {
+                        continue
                     }
                     val baseDisplay = when {
                         normCode.isNotBlank() -> {
@@ -1289,6 +1415,8 @@ class CinemaPlayerActivity : AppCompatActivity() {
             langs.forEachIndexed { j, rawLang ->
                 val isUnknown = rawLang.isBlank() || rawLang.equals("und", ignoreCase = true) || rawLang.equals("unknown", ignoreCase = true)
                 val code = if (isUnknown) "und" else normalizeLangCode(rawLang)
+                if (code != "und" && !isEnglishOrHindi(code)) return@forEachIndexed
+                if (code == "und" && hasAnyNamedEnHiAudio) return@forEachIndexed
                 if (code != "und" && addedAudioCodes.contains(code)) return@forEachIndexed
                 val bucketKey = if (cand.isRemux) {
                     "remux:$code:${cand.audioStreamIndex ?: j}"
@@ -1315,6 +1443,8 @@ class CinemaPlayerActivity : AppCompatActivity() {
                 bucketKey.startsWith("remux:") -> bucketKey.removePrefix("remux:").substringBefore(":")
                 else -> "und"
             }
+            if (code != "und" && !isEnglishOrHindi(code)) continue
+            if (code == "und" && (hasAnyNamedEnHiAudio || addedAudioCodes.isNotEmpty())) continue
             if (code != "und" && addedAudioCodes.contains(code)) continue
             val best = selectBestStreamForAudioAndPixels(
                 bucketCands,
@@ -1404,7 +1534,11 @@ class CinemaPlayerActivity : AppCompatActivity() {
             for (trackIdx in 0 until group.length) {
                 val fmt = group.getTrackFormat(trackIdx)
                 val rawLang = fmt.language?.trim().orEmpty()
-                val code = if (rawLang.isNotBlank()) normalizeLangCode(rawLang) else "en"
+                val explicitSub = normalizeLangCodeOrBlank(rawLang.ifBlank { fmt.label })
+                if (explicitSub.isNotBlank() && !isEnglishOrHindi(explicitSub)) {
+                    continue
+                }
+                val code = if (explicitSub.isNotBlank()) explicitSub else "en"
                 val label = fmt.label ?: if (rawLang.isNotBlank()) languageDisplayName(code) else "Subtitle ${subIdx + 1}"
                 subIdx += 1
                 val isSelected = !textDisabled && group.isTrackSelected(trackIdx)
@@ -1749,17 +1883,18 @@ class CinemaPlayerActivity : AppCompatActivity() {
 
     private fun applyAudioAndSubtitlePreferences(exo: ExoPlayer) {
         val disabled = preferredSubLang == "off"
-        val normAudio = normalizeLangCode(primaryAudioLanguage)
-        val audioCodes = listOfNotNull(normAudio, toIso639Two(normAudio)).distinct().toTypedArray()
-        val normSub = normalizeLangCode(preferredSubLang)
-        val subCodes = listOfNotNull(
-            normSub,
-            toIso639Two(normSub),
-            "en",
-            "eng",
-            "hi",
-            "hin"
-        ).distinct().toTypedArray()
+        val normAudio = if (isEnglishOrHindi(primaryAudioLanguage)) normalizeLangCode(primaryAudioLanguage) else "en"
+        val audioCodes = if (normAudio == "hi") {
+            arrayOf("hi", "hin", "en", "eng")
+        } else {
+            arrayOf("en", "eng", "hi", "hin")
+        }
+        val normSub = if (isEnglishOrHindi(preferredSubLang)) normalizeLangCode(preferredSubLang) else "en"
+        val subCodes = if (normSub == "hi") {
+            arrayOf("hi", "hin", "en", "eng")
+        } else {
+            arrayOf("en", "eng", "hi", "hin")
+        }
 
         val builder = exo.trackSelectionParameters
             .buildUpon()
@@ -1841,15 +1976,23 @@ class CinemaPlayerActivity : AppCompatActivity() {
                 val audioIdx = if (obj.has("audioStreamIndex") && !obj.isNull("audioStreamIndex")) obj.optInt("audioStreamIndex") else null
                 val langsArr = obj.optJSONArray("audioTracks")
                 val langs = mutableListOf<String>()
-                if (langsArr != null) {
+                var hadDisallowedOnly = false
+                if (langsArr != null && langsArr.length() > 0) {
                     for (j in 0 until langsArr.length()) {
                         val raw = langsArr.optString(j).trim()
                         if (raw.isNotBlank() && !raw.equals("und", true) && !raw.equals("unknown", true)) {
-                            langs.add(normalizeLangCode(raw))
+                            if (isEnglishOrHindi(raw)) {
+                                langs.add(normalizeLangCode(raw))
+                            }
                         }
                     }
+                    if (langs.isEmpty()) {
+                        hadDisallowedOnly = true
+                    }
                 }
-                list.add(StreamCandidate(url, fmt, qLabel, size, isRemux, audioIdx, langs))
+                if (!hadDisallowedOnly) {
+                    list.add(StreamCandidate(url, fmt, qLabel, size, isRemux, audioIdx, langs))
+                }
             }
         } catch (_: Exception) {
         }
@@ -2113,9 +2256,24 @@ class CinemaPlayerActivity : AppCompatActivity() {
         else String.format(Locale.US, "%d:%02d", m, s)
     }
 
+    private fun normalizeLangCodeOrBlank(raw: String?): String {
+        val clean = (raw ?: "").trim().lowercase(Locale.US)
+        if (clean.isBlank() || clean == "und" || clean == "unknown") return ""
+        return normalizeLangCode(clean)
+    }
+
+    private fun isEnglishOrHindi(raw: String?): Boolean {
+        val code = normalizeLangCodeOrBlank(raw)
+        return code == "en" || code == "hi"
+    }
+
     private fun normalizeLangCode(raw: String?): String {
         val clean = (raw ?: "").trim().lowercase(Locale.US)
         if (clean.isBlank()) return "en"
+        if (!clean.contains("sub") && !clean.contains("caption")) {
+            if (Regex("""\b(?:english|eng)\b""").containsMatchIn(clean)) return "en"
+            if (Regex("""\b(?:hindi|hin)\b""").containsMatchIn(clean)) return "hi"
+        }
         val map = mapOf(
             "eng" to "en", "english" to "en",
             "hin" to "hi", "hindi" to "hi",

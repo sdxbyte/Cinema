@@ -239,6 +239,13 @@ export function normalizeLanguageCode(raw?: string | null, fallback = 'en'): str
 
   if (LANGUAGE_ALIASES[cleaned]) return LANGUAGE_ALIASES[cleaned];
 
+  if (/\b(?:english|eng)\b/.test(cleaned) && !/\bsub(?:title|bed|s)?\b/.test(cleaned)) {
+    return 'en';
+  }
+  if (/\b(?:hindi|hin)\b/.test(cleaned) && !/\bsub(?:title|bed|s)?\b/.test(cleaned)) {
+    return 'hi';
+  }
+
   const base = cleaned.split(/[-_\s]+/)[0];
   if (base && LANGUAGE_ALIASES[base]) return LANGUAGE_ALIASES[base];
 

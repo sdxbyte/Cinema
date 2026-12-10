@@ -24,6 +24,18 @@ class CinemaMedia3Plugin : Plugin() {
 
     private val updaterExecutor = Executors.newSingleThreadExecutor()
 
+    private fun normalizeEnHiLang(raw: String?): String? {
+        val clean = (raw ?: "").trim().lowercase(java.util.Locale.US)
+        if (clean.isBlank()) return null
+        if (Regex("""\b(?:english|eng)\b""").containsMatchIn(clean) || clean == "en" || clean.startsWith("en-") || clean.startsWith("en_")) {
+            return "en"
+        }
+        if (Regex("""\b(?:hindi|hin)\b""").containsMatchIn(clean) || clean == "hi" || clean.startsWith("hi-") || clean.startsWith("hi_")) {
+            return "hi"
+        }
+        return null
+    }
+
     override fun load() {
         super.load()
         updaterExecutor.execute {
@@ -126,18 +138,34 @@ class CinemaMedia3Plugin : Plugin() {
             return
         }
 
-        val subsArray = call.getArray("subtitles")
-        if (subsArray != null && subsArray.length() > 0) {
-            CinemaDownloadStore.saveOfflineSubtitles(context, assetId, JSONArray(subsArray.toString()))
+        val rawSubsArray = call.getArray("subtitles")
+        val subsArray = JSONArray()
+        if (rawSubsArray != null) {
+            for (i in 0 until rawSubsArray.length()) {
+                val obj = rawSubsArray.optJSONObject(i) ?: continue
+                if (normalizeEnHiLang(obj.optString("languageCode", "")) != null) {
+                    subsArray.put(obj)
+                }
+            }
+        }
+        if (subsArray.length() > 0) {
+            CinemaDownloadStore.saveOfflineSubtitles(context, assetId, subsArray)
         }
 
         val tracksList = mutableListOf<String>()
         val tracksJs = call.getArray("audioTracks")
-        if (tracksJs != null) {
+        var hadNonEnHiOnly = false
+        if (tracksJs != null && tracksJs.length() > 0) {
             for (i in 0 until tracksJs.length()) {
                 val lang = tracksJs.optString(i, "").trim()
-                if (lang.isNotEmpty()) tracksList.add(lang)
+                val norm = normalizeEnHiLang(lang)
+                if (norm != null && !tracksList.contains(norm)) tracksList.add(norm)
             }
+            if (tracksList.isEmpty()) hadNonEnHiOnly = true
+        }
+        if (hadNonEnHiOnly) {
+            call.reject("Only English and Hindi spoken titles are permitted for offline download")
+            return
         }
 
         val wifiOnly = call.getBoolean("wifiOnly") ?: false
@@ -146,9 +174,9 @@ class CinemaMedia3Plugin : Plugin() {
         if (extraJs != null) {
             for (i in 0 until extraJs.length()) {
                 val eo = extraJs.optJSONObject(i) ?: continue
-                val exLang = eo.optString("languageCode", "").trim()
+                val exLang = normalizeEnHiLang(eo.optString("languageCode", "")) ?: continue
                 val exUrl = eo.optString("downloadUrl", "").trim()
-                if (exLang.isNotEmpty() && exUrl.isNotEmpty() && CinemaDownloadStore.isSafeDownloadUrl(exUrl)) {
+                if (exUrl.isNotEmpty() && CinemaDownloadStore.isSafeDownloadUrl(exUrl)) {
                     extraAudioList.add(
                         CinemaFastDownloader.ExtraAudioStreamSpec(
                             languageCode = exLang,
@@ -230,6 +258,8 @@ class CinemaMedia3Plugin : Plugin() {
 
         // 1. Multi-segment fast downloads stored privately in filesDir/cinema_offline_fast
         for (fast in CinemaFastDownloader.listEntries(context)) {
+            val filteredFastTracks = fast.audioTracks.mapNotNull { normalizeEnHiLang(it) }.distinct()
+            if (fast.audioTracks.isNotEmpty() && filteredFastTracks.isEmpty()) continue
             seenIds.add(fast.assetId)
             val pct = if (fast.totalBytes > 0L) {
                 ((fast.bytesDownloaded * 100.0) / fast.totalBytes).coerceIn(0.0, 100.0)
@@ -244,7 +274,7 @@ class CinemaMedia3Plugin : Plugin() {
                 fast.contentId?.let { put("contentId", it) }
                 fast.posterUrl?.let { put("posterUrl", it) }
                 fast.quality?.let { put("quality", it) }
-                if (fast.audioTracks.isNotEmpty()) put("audioTracks", JSArray(fast.audioTracks))
+                if (filteredFastTracks.isNotEmpty()) put("audioTracks", JSArray(filteredFastTracks))
                 fast.seriesId?.let { put("seriesId", it) }
                 fast.seriesTitle?.let { put("seriesTitle", it) }
                 fast.seasonNumber?.let { put("seasonNumber", it) }
@@ -258,12 +288,14 @@ class CinemaMedia3Plugin : Plugin() {
                 put("supportsParallelSegments", fast.supportsRanges)
                 put("localUri", fast.localPath ?: fast.url)
                 put("cacheKey", fast.assetId)
-                val extrasCompleted = fast.extraAudioStreams.filter { !it.localPath.isNullOrBlank() }
+                val extrasCompleted = fast.extraAudioStreams.filter {
+                    !it.localPath.isNullOrBlank() && normalizeEnHiLang(it.languageCode) != null
+                }
                 if (extrasCompleted.isNotEmpty()) {
                     val exArr = JSArray()
                     for (ex in extrasCompleted) {
                         exArr.put(JSObject().apply {
-                            put("languageCode", ex.languageCode)
+                            put("languageCode", normalizeEnHiLang(ex.languageCode) ?: ex.languageCode)
                             ex.label?.let { put("label", it) }
                             put("localUri", ex.localPath)
                             put("format", ex.format)
@@ -318,9 +350,10 @@ class CinemaMedia3Plugin : Plugin() {
         val subsJs = JSArray()
         for (i in 0 until subsRaw.length()) {
             val s = subsRaw.optJSONObject(i) ?: continue
+            val norm = normalizeEnHiLang(s.optString("languageCode", "")) ?: continue
             subsJs.put(JSObject().apply {
-                put("languageCode", s.optString("languageCode", "en"))
-                put("label", s.optString("label", "English"))
+                put("languageCode", norm)
+                put("label", s.optString("label", if (norm == "hi") "Hindi" else "English"))
                 put("url", s.optString("url", ""))
             })
         }

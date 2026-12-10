@@ -870,9 +870,13 @@ describe('Deterministic Recommendations, SQLite Migrations & Semver Updater Help
       }),
     ).toBe(true);
 
+    expect(normalizeLanguageCode('UK English', 'en')).toBe('en');
+    expect(normalizeLanguageCode('Indian Hindi', 'en')).toBe('hi');
+
     // Every bundled seed movie and series must speak genuine English or Hindi only
     expect(SCRAPED_SEED.movies.length).toBeGreaterThan(100);
     expect(SCRAPED_SEED.series.length).toBeGreaterThan(30);
+    expect(SCRAPED_SEED.series.some((s) => s.externalRef === 'ia-series:mahabharat-by-sree-bishawjit-das-abir-ab')).toBe(false);
     for (const movie of SCRAPED_SEED.movies) {
       expect(isEnglishOrHindiCode(movie.language)).toBe(true);
       expect(

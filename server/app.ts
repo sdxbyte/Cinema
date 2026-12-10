@@ -17,6 +17,7 @@ import { listAuthorizedAssets, selectAuthorizedSource } from '../services/ingest
 import { searchFreePublicDomainMovies, searchFreeTvMetadata } from '../services/metadata/src/free-sources.ts';
 import {
   isEnglishOrHindiCode,
+  isEnglishOrHindiCompatible,
   languageCodesMatch,
   normalizeLanguageCode,
   srtToVtt,
@@ -611,7 +612,19 @@ export function createCinemaApp(db: CinemaDatabase) {
     if (!movie || (!movie.isPublished && user?.role !== 'admin')) {
       return res.status(404).json({ error: 'Movie not found.' });
     }
-    const subtitles = db.getSubtitlesForContent('movie', movie.id);
+    if (
+      !movie.isTestFixture &&
+      !isEnglishOrHindiCompatible({
+        language: movie.language,
+        title: movie.title,
+        overview: movie.overview,
+      })
+    ) {
+      return res.status(404).json({ error: 'Movie not found.' });
+    }
+    const subtitles = db
+      .getSubtitlesForContent('movie', movie.id)
+      .filter((sub) => isEnglishOrHindiCode(sub.languageCode));
     res.json({ movie, subtitles });
   });
 
@@ -619,6 +632,16 @@ export function createCinemaApp(db: CinemaDatabase) {
     const user = resolveOptionalUser(req);
     const series = db.getSeriesById(String(req.params.id));
     if (!series || (!series.isPublished && user?.role !== 'admin')) {
+      return res.status(404).json({ error: 'Series not found.' });
+    }
+    if (
+      !series.isTestFixture &&
+      !isEnglishOrHindiCompatible({
+        language: series.language,
+        title: series.title,
+        overview: series.overview,
+      })
+    ) {
       return res.status(404).json({ error: 'Series not found.' });
     }
     res.json({ series });
@@ -686,16 +709,35 @@ export function createCinemaApp(db: CinemaDatabase) {
 
     const { contentType, contentId, preferredQuality, preferredAudioLanguage, forceRefresh, action } = parsed.data;
     const isTestEnv = Boolean(process.env.VITEST || process.env.NODE_ENV === 'test');
-    const contentLang =
-      contentType === 'movie'
-        ? db.getMovieById(contentId)?.language || 'en'
-        : (() => {
-            const ep = db.getEpisodeById(contentId);
-            return ep ? db.getSeriesById(ep.seriesId)?.language || 'en' : 'en';
-          })();
-    const targetAudioLang = normalizeLanguageCode(preferredAudioLanguage || contentLang, contentLang);
+    const movieRecord = contentType === 'movie' ? db.getMovieById(contentId) : null;
+    const epRecord = contentType === 'episode' ? db.getEpisodeById(contentId) : null;
+    const seriesRecord = epRecord ? db.getSeriesById(epRecord.seriesId) : null;
+    const contentLang = movieRecord?.language || seriesRecord?.language || 'en';
+    const rawTargetAudioLang = normalizeLanguageCode(preferredAudioLanguage || contentLang, contentLang);
+    const targetAudioLang = isEnglishOrHindiCode(rawTargetAudioLang) ? rawTargetAudioLang : 'en';
 
     let sources = db.getSourcesForContent(contentType, contentId);
+    const allAssetTracks = sources.flatMap((s) => s.assets.flatMap((a) => a.audioTracks || []));
+    const firstStreamUrl = sources[0]?.assets[0]?.storageKeyOrUrl;
+    const metaTitle = movieRecord?.title || (seriesRecord ? `${seriesRecord.title} ${epRecord?.title || ''}` : '');
+    const metaOverview = movieRecord?.overview || epRecord?.overview || seriesRecord?.overview || '';
+    const isFixtureContent = Boolean(movieRecord?.isTestFixture || seriesRecord?.isTestFixture);
+
+    if (
+      (movieRecord || seriesRecord) &&
+      !isFixtureContent &&
+      !isEnglishOrHindiCompatible({
+        language: contentLang,
+        audioTracks: allAssetTracks,
+        title: metaTitle,
+        overview: metaOverview,
+        streamUrl: firstStreamUrl,
+      })
+    ) {
+      return res.status(403).json({
+        error: 'Only English and Hindi spoken titles are permitted.',
+      });
+    }
     const adaptersById = new Map(db.listAdapters().map((a) => [a.id, a]));
     let selection = selectAuthorizedSource(sources, adaptersById, action, preferredQuality);
 
@@ -772,7 +814,10 @@ export function createCinemaApp(db: CinemaDatabase) {
       return;
     }
 
-    const eligibleAssets = listAuthorizedAssets(sources, adaptersById, action);
+    const eligibleAssets = listAuthorizedAssets(sources, adaptersById, action).filter((item) => {
+      if (item.asset.audioTracks.length === 0) return true;
+      return item.asset.audioTracks.some((lang) => isEnglishOrHindiCode(lang));
+    });
     const preferredAssetMatch = preferredAudioLanguage
       ? eligibleAssets.find(
           (item) =>
@@ -790,6 +835,13 @@ export function createCinemaApp(db: CinemaDatabase) {
     const asset = preferredAssetMatch ? preferredAssetMatch.asset : selection.selected.asset;
     const { token, expiresAt } = signMediaAccessToken(asset.id, actorId, action, 900);
     const isLocalFixture = asset.storageKeyOrUrl.startsWith('local://fixtures/media/');
+    const safeFallbackLang = isEnglishOrHindiCode(contentLang) ? normalizeLanguageCode(contentLang, 'en') : 'en';
+    const sanitizeAssetTracks = (tracks: string[]) => {
+      const cleaned = Array.from(
+        new Set(tracks.map((t) => normalizeLanguageCode(t, '')).filter((t) => isEnglishOrHindiCode(t))),
+      );
+      return cleaned.length > 0 ? cleaned : [safeFallbackLang];
+    };
     let primaryAssetId = asset.id;
     let primaryStreamUrl = isLocalFixture
       ? `/api/media-stream/${encodeURIComponent(asset.id)}?token=${encodeURIComponent(token)}`
@@ -798,7 +850,7 @@ export function createCinemaApp(db: CinemaDatabase) {
     let primaryQualityLabel = asset.qualityLabel;
     let primaryDurationSeconds = asset.durationSeconds;
     let primaryFileSizeBytes = asset.fileSizeBytes;
-    let primaryAudioTracks = [...asset.audioTracks];
+    let primaryAudioTracks = sanitizeAssetTracks(asset.audioTracks);
 
     const availableStreams: NonNullable<AuthorizedPlaybackPayload['availableStreams']> = eligibleAssets.map((item) => {
       const signed = signMediaAccessToken(item.asset.id, actorId, action, 900);
@@ -811,7 +863,7 @@ export function createCinemaApp(db: CinemaDatabase) {
           : buildSignedRemoteUrl(item.asset.storageKeyOrUrl, signed.token, signed.expiresAt),
         format: item.asset.format,
         fileSizeBytes: item.asset.fileSizeBytes,
-        audioTracks: item.asset.audioTracks,
+        audioTracks: sanitizeAssetTracks(item.asset.audioTracks),
       };
     });
 
@@ -1520,6 +1572,9 @@ export function createCinemaApp(db: CinemaDatabase) {
     });
     const parsed = schema.safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: 'Invalid subtitle payload.' });
+    if (!isEnglishOrHindiCode(parsed.data.languageCode)) {
+      return res.status(400).json({ error: 'Only English and Hindi subtitles are permitted.' });
+    }
     const subtitle = db.addSubtitle(req.user!.id, parsed.data);
     res.status(201).json({ subtitle });
   });

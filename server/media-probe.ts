@@ -182,7 +182,7 @@ export async function probeRemoteStreams(url: string, fallbackLang = 'en'): Prom
 
       return {
         index: Number(s.index),
-        languageCode: resolvedCode === 'und' ? normalizeLanguageCode(fallbackLang, 'en') : resolvedCode,
+        languageCode: resolvedCode,
         label: `${baseLabel}${extraHint}`,
         codec: s.codec_name || 'aac',
         channels: Number(s.channels || 2),
