@@ -57,6 +57,18 @@ export function isSafeHttpUrl(rawUrl: string | null | undefined): rawUrl is stri
   }
 }
 
+function getScraperUserAgent(url: string, attempt = 0): string {
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    if (host.endsWith('wikimedia.org') || host.endsWith('wikipedia.org')) {
+      return 'CinemaOpenArchive/1.0 (https://github.com/sdxbyte/Cinema)';
+    }
+  } catch {
+    // Fallback to stealth browser UA
+  }
+  return STEALTH_USER_AGENTS[(attempt + url.length) % STEALTH_USER_AGENTS.length];
+}
+
 /**
  * Scrapling-style stealth HTTP fetcher with rotating realistic browser headers,
  * retries with jittered backoff, and strict timeout guardrails.
@@ -70,7 +82,7 @@ export async function scraplingFetch(url: string, options: ScraplingFetchOptions
   let lastError: unknown = null;
 
   for (let attempt = 0; attempt <= retries; attempt += 1) {
-    const ua = STEALTH_USER_AGENTS[(attempt + url.length) % STEALTH_USER_AGENTS.length];
+    const ua = getScraperUserAgent(url, attempt);
     try {
       const resp = await fetch(url, {
         headers: {
@@ -141,10 +153,13 @@ export async function verifyStreamStability(rawUrl: string): Promise<StreamHealt
     };
   };
 
+  const uaHead = getScraperUserAgent(rawUrl, 0);
+  const uaRange = getScraperUserAgent(rawUrl, 1);
+
   try {
     const headResp = await fetch(rawUrl, {
       method: 'HEAD',
-      headers: { 'User-Agent': STEALTH_USER_AGENTS[0] },
+      headers: { 'User-Agent': uaHead },
       redirect: 'follow',
       signal: AbortSignal.timeout(3500),
     });
@@ -156,7 +171,7 @@ export async function verifyStreamStability(rawUrl: string): Promise<StreamHealt
     const rangeResp = await fetch(rawUrl, {
       method: 'GET',
       headers: {
-        'User-Agent': STEALTH_USER_AGENTS[1],
+        'User-Agent': uaRange,
         Range: 'bytes=0-1',
       },
       redirect: 'follow',

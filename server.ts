@@ -27,9 +27,9 @@ function startAutomatedScraperScheduler(db: CinemaDatabase): () => void {
     }
     running = true;
     const pageToSync = pageCursor;
-    pageCursor = (pageCursor % 16) + 1;
+    pageCursor = (pageCursor % 30) + 1;
     try {
-      await syncScrapedCatalog(db, undefined, 6, pageToSync, undefined, undefined, 'scheduled');
+      await syncScrapedCatalog(db, undefined, 8, pageToSync, undefined, undefined, 'scheduled');
     } catch {
       // Errors are persisted cleanly in scrape_runs without interrupting server lifecycle
     } finally {

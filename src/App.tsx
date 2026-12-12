@@ -781,7 +781,7 @@ export default function App() {
     setScraping(true);
     setBannerNotice(null);
     const pageToScrape = scrapePage;
-    setScrapePage((p) => p + 1);
+    setScrapePage((p) => (p % 30) + 1);
     const targetLang = selectedLanguage !== 'all' ? selectedLanguage : undefined;
     const targetYearRange = selectedYearRange !== 'all' ? selectedYearRange : undefined;
     try {
@@ -2318,7 +2318,7 @@ export default function App() {
                     className="inline-flex min-h-[40px] items-center gap-1.5 rounded-md bg-[#e50914] px-4 py-2 text-xs font-semibold text-white hover:bg-[#f40612] disabled:opacity-50"
                   >
                     <RefreshCw className={`h-3.5 w-3.5 ${scraping ? 'animate-spin' : ''}`} />
-                    Scrape More Movies
+                    Scrape More Movies & Series
                   </button>
                 </div>
               </div>

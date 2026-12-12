@@ -194,7 +194,7 @@ function triggerStandaloneBackgroundSync(): void {
   if (standaloneRefreshInFlight) return;
   if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
   const meta = readStandaloneScrapeMeta();
-  const pageToSync = meta?.nextPage && meta.nextPage >= 1 && meta.nextPage <= 12 ? meta.nextPage : 1;
+  const pageToSync = meta?.nextPage && meta.nextPage >= 1 && meta.nextPage <= 30 ? meta.nextPage : 1;
   standaloneRefreshInFlight = cinemaApi
     .refreshScrapedCatalog(undefined, pageToSync)
     .then((res) => {
@@ -410,7 +410,7 @@ export const cinemaApi = {
         recommendations: prev?.recommendations || [],
       };
       await saveCatalogCache('home_feed_v3', feed).catch(() => {});
-      const nextPageCursor = (resolvedPage % 12) + 1;
+      const nextPageCursor = (resolvedPage % 30) + 1;
       recordStandaloneScrapeMeta(mergedMovies.length, mergedSeries.length, nextPageCursor, scraped.sourceCounts);
       return {
         ok: true,

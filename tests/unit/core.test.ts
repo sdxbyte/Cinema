@@ -874,10 +874,11 @@ describe('Deterministic Recommendations, SQLite Migrations & Semver Updater Help
     expect(normalizeLanguageCode('Indian Hindi', 'en')).toBe('hi');
 
     // Every bundled seed movie and series must speak genuine English or Hindi only
-    expect(SCRAPED_SEED.movies.length).toBeGreaterThan(100);
-    expect(SCRAPED_SEED.series.length).toBeGreaterThan(30);
+    expect(SCRAPED_SEED.movies.length).toBeGreaterThanOrEqual(230);
+    expect(SCRAPED_SEED.series.length).toBeGreaterThanOrEqual(50);
     expect(SCRAPED_SEED.series.some((s) => s.externalRef === 'ia-series:mahabharat-by-sree-bishawjit-das-abir-ab')).toBe(false);
     for (const movie of SCRAPED_SEED.movies) {
+      expect(isSafeHttpUrl(movie.streamUrl)).toBe(true);
       expect(isEnglishOrHindiCode(movie.language)).toBe(true);
       expect(
         isEnglishOrHindiCompatible({
@@ -1473,6 +1474,145 @@ describe('Deterministic Recommendations, SQLite Migrations & Semver Updater Help
       } else {
         (globalThis as unknown as { window: unknown }).window = prevWindow;
       }
+    }
+  });
+
+  it('scrapes WikiFlix Wikimedia Commons (property 10), Wikimedia Commons Series, and Cinemata Series in standalone mode', async () => {
+    const prevFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('wikiflix.toolforge.org/api.php?action=get_section')) {
+        return new Response(
+          JSON.stringify({
+            data: {
+              entries: [
+                {
+                  q: '999001',
+                  title: 'Starlight Mystery',
+                  year: 1951,
+                  minutes: 72,
+                  files: [{ property: 10, key: 'Starlight_Mystery_1951.webm' }],
+                  image: 'Starlight_Poster.jpg',
+                },
+                {
+                  q: '999002',
+                  title: 'Tamil Foreign Clip',
+                  year: 1960,
+                  minutes: 80,
+                  files: [{ property: 10, key: 'Foreign_Film.webm' }],
+                },
+              ],
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('commons.wikimedia.org/w/api.php') && url.includes('Starlight_Mystery_1951')) {
+        return new Response(
+          JSON.stringify({
+            query: {
+              pages: {
+                '101': {
+                  title: 'File:Starlight_Mystery_1951.webm',
+                  videoinfo: [{ url: 'https://upload.wikimedia.org/wikipedia/commons/a/ab/Starlight_Mystery_1951.webm', duration: 4320, size: 120000000 }],
+                },
+              },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('commons.wikimedia.org/w/api.php') && url.includes('Foreign_Film')) {
+        return new Response(
+          JSON.stringify({
+            query: {
+              pages: {
+                '109': {
+                  title: 'File:Foreign_Film.webm',
+                  videoinfo: [{ url: 'https://upload.wikimedia.org/wikipedia/commons/a/ab/Tamil_Foreign_Film.webm', duration: 4800, size: 120000000 }],
+                },
+              },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('commons.wikimedia.org/w/api.php')) {
+        return new Response(
+          JSON.stringify({
+            query: {
+              pages: {
+                '201': {
+                  title: 'File:Betty_Boop_Ep1.webm',
+                  videoinfo: [{ url: 'https://upload.wikimedia.org/wikipedia/commons/b/bc/Betty_Boop_Ep1.webm', duration: 420, size: 15000000 }],
+                },
+                '202': {
+                  title: 'File:Betty_Boop_Ep2.webm',
+                  videoinfo: [{ url: 'https://upload.wikimedia.org/wikipedia/commons/b/bc/Betty_Boop_Ep2.webm', duration: 430, size: 16000000 }],
+                },
+                '203': {
+                  title: 'File:Betty_Boop_Ep3.webm',
+                  videoinfo: [{ url: 'https://upload.wikimedia.org/wikipedia/commons/b/bc/Betty_Boop_Ep3.webm', duration: 440, size: 17000000 }],
+                },
+              },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('cinemata.org/api/v1/playlists?')) {
+        return new Response(
+          JSON.stringify({
+            results: [
+              {
+                uid: 'cm-unit-pl',
+                title: 'Open Documentary Series',
+                description: 'English investigative documentary episodes.',
+                media_count: 3,
+                api_url: '/api/v1/playlists/cm-unit-pl',
+                add_date: '2025-02-10T00:00:00Z',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('cinemata.org/api/v1/playlists/cm-unit-pl')) {
+        return new Response(
+          JSON.stringify({
+            playlist_media: [
+              { friendly_token: 'ep_tk_1', title: 'Part 1: Origins', duration: 600 },
+              { friendly_token: 'ep_tk_2', title: 'Part 2: Horizon', duration: 620 },
+              { friendly_token: 'ep_tk_3', title: 'Part 3: Future', duration: 640 },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('cinemata.org/api/v1/media/ep_tk_')) {
+        const tok = url.split('/').pop();
+        return new Response(
+          JSON.stringify({
+            media_language: 'en',
+            duration: 620,
+            encodings_info: {
+              '720': { h264: { url: `https://cinemata.org/media/encoded/${tok}_720.mp4` } },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(JSON.stringify({}), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }) as typeof fetch;
+
+    try {
+      const res = await scrapeStandaloneCatalog(undefined, 1, 'en', undefined, { forceLive: true });
+      expect(res.movies.some((m) => m.id === 'wikiflix:Q999001')).toBe(true);
+      expect(res.movies.some((m) => m.id === 'wikiflix:Q999002')).toBe(false);
+      expect(res.series.some((s) => s.id.startsWith('commons-series:'))).toBe(true);
+      expect(res.series.some((s) => s.id === 'cinemata-series:cm-unit-pl')).toBe(true);
+    } finally {
+      globalThis.fetch = prevFetch;
     }
   });
 });

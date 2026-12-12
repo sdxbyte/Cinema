@@ -431,16 +431,44 @@ function stripHtml(text: string): string {
   return text.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
+function isSafeHttpUrl(rawUrl: string | null | undefined): rawUrl is string {
+  if (!rawUrl) return false;
+  try {
+    const u = new URL(rawUrl);
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return false;
+    const host = u.hostname.toLowerCase();
+    if (
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host === '::1' ||
+      host === '169.254.169.254' ||
+      host.startsWith('10.') ||
+      host.startsWith('192.168.') ||
+      /^172\.(1[6-9]|2\d|3[0-1])\./.test(host)
+    ) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function normalizeClientTitleKey(title: string, lang: string): string {
+  return `${title.split(':')[0].toLowerCase().replace(/[^a-z0-9]+/g, '')}:${lang}`;
+}
+
 async function fetchArchiveMovies(
   query?: string,
-  limit = 8,
+  limit = 10,
   page = 1,
   language?: string,
   yearRange?: string,
 ): Promise<MovieItem[]> {
   const cleanQ = query?.replace(/["()]/g, ' ').trim();
   const cols =
-    '(collection:feature_films OR collection:independent_films OR collection:sci-fi_horror OR collection:film_noir OR collection:comedy_films OR collection:cultfilms OR (licenseurl:*creativecommons* AND (subject:"feature film" OR subject:"full movie")))';
+    '(collection:feature_films OR collection:classic_cinema OR collection:drive_in_movies OR collection:opensource_movies OR collection:moviesandfilms OR collection:independent_films OR collection:sci-fi_horror OR collection:film_noir OR collection:comedy_films OR collection:cultfilms OR (licenseurl:*creativecommons* AND (subject:"feature film" OR subject:"full movie")))';
+  const exclusions = '-collection:tvarchive -collection:tvnews -title:"DT"';
   const normTarget = language && language !== 'all' ? normalizeLanguageCode(language, '') : '';
   if (normTarget && !isEnglishOrHindiCode(normTarget)) return [];
   const enHiOnlyFilter = `(${ARCHIVE_LANG_QUERIES.en} OR ${ARCHIVE_LANG_QUERIES.hi})`;
@@ -452,18 +480,18 @@ async function fetchArchiveMovies(
         : ` AND ${enHiOnlyFilter}`;
   const yearClause = getArchiveYearBounds(yearRange && yearRange !== 'all' ? yearRange : !cleanQ && page % 2 === 1 ? '2000-2026' : undefined);
   const qExpr = cleanQ
-    ? `(${cleanQ}) AND ${cols} AND mediatype:movies${langClause}${yearClause}`
-    : `${cols} AND mediatype:movies${langClause}${yearClause}`;
+    ? `(${cleanQ}) AND ${cols} AND ${exclusions} AND mediatype:movies${langClause}${yearClause}`
+    : `${cols} AND ${exclusions} AND mediatype:movies${langClause}${yearClause}`;
 
   const resp = await fetch(
-    `https://archive.org/advancedsearch.php?q=${encodeURIComponent(qExpr)}&fl[]=identifier,title,year,description,language&sort[]=downloads+desc&rows=${limit + 8}&page=${page}&output=json`,
+    `https://archive.org/advancedsearch.php?q=${encodeURIComponent(qExpr)}&fl[]=identifier,title,year,description,language&sort[]=downloads+desc&rows=${limit + 12}&page=${page}&output=json`,
     { signal: AbortSignal.timeout(5500) },
   );
   if (!resp.ok) return [];
   const data = (await resp.json()) as {
     response?: { docs?: Array<{ identifier: string; title?: string; year?: string | number; description?: string | string[]; language?: string | string[] }> };
   };
-  const docs = (data.response?.docs || []).slice(0, limit + 6);
+  const docs = (data.response?.docs || []).slice(0, limit + 10);
   const items = await Promise.all(
     docs.map(async (doc): Promise<MovieItem | null> => {
       try {
@@ -630,29 +658,23 @@ async function fetchArchiveMovies(
   return items.filter((m): m is MovieItem => m !== null).slice(0, limit);
 }
 
-async function fetchArchiveSeries(
+async function fetchArchiveHindiMovies(
   query?: string,
-  limit = 5,
+  limit = 8,
   page = 1,
   language?: string,
   yearRange?: string,
-): Promise<SeriesItem[]> {
+): Promise<MovieItem[]> {
+  const normTarget = language && language !== 'all' ? normalizeLanguageCode(language, '') : '';
+  if (normTarget && normTarget !== 'hi') return [];
   const cleanQ = query?.replace(/["()]/g, ' ').trim();
   const cols =
-    '(collection:classic_tv OR collection:television OR collection:television_shows OR subject:"complete series" OR subject:"television series" OR subject:"web series" OR title:"Complete Series")';
-  const normTarget = language && language !== 'all' ? normalizeLanguageCode(language, '') : '';
-  if (normTarget && !isEnglishOrHindiCode(normTarget)) return [];
-  const enHiOnlyFilter = `(${ARCHIVE_LANG_QUERIES.en} OR ${ARCHIVE_LANG_QUERIES.hi})`;
-  const langClause =
-    normTarget && ARCHIVE_LANG_QUERIES[normTarget]
-      ? ` AND ${ARCHIVE_LANG_QUERIES[normTarget]}`
-      : !cleanQ && page % 2 === 0
-        ? ` AND ${ARCHIVE_LANG_QUERIES.hi}`
-        : ` AND ${enHiOnlyFilter}`;
-  const yearClause = getArchiveYearBounds(yearRange && yearRange !== 'all' ? yearRange : !cleanQ && page % 2 === 1 ? '2000-2026' : undefined);
+    '(collection:feature_films OR collection:moviesandfilms OR collection:opensource_movies OR collection:bollywood OR collection:hindicinema OR collection:indian_cinema OR subject:"hindi movie" OR subject:"hindi film")';
+  const exclusions = '-collection:tvarchive -collection:tvnews -title:"DT"';
+  const yearClause = yearRange && yearRange !== 'all' ? getArchiveYearBounds(yearRange) : '';
   const qExpr = cleanQ
-    ? `(${cleanQ}) AND ${cols} AND mediatype:movies${langClause}${yearClause}`
-    : `${cols} AND mediatype:movies${langClause}${yearClause}`;
+    ? `(${cleanQ}) AND ${cols} AND ${exclusions} AND mediatype:movies AND ${ARCHIVE_LANG_QUERIES.hi}${yearClause}`
+    : `${cols} AND ${exclusions} AND mediatype:movies AND ${ARCHIVE_LANG_QUERIES.hi}${yearClause}`;
 
   const resp = await fetch(
     `https://archive.org/advancedsearch.php?q=${encodeURIComponent(qExpr)}&fl[]=identifier,title,year,description,language&sort[]=downloads+desc&rows=${limit + 10}&page=${page}&output=json`,
@@ -662,16 +684,23 @@ async function fetchArchiveSeries(
   const data = (await resp.json()) as {
     response?: { docs?: Array<{ identifier: string; title?: string; year?: string | number; description?: string | string[]; language?: string | string[] }> };
   };
+  const docs = (data.response?.docs || []).slice(0, limit + 8);
   const items = await Promise.all(
-    (data.response?.docs || []).slice(0, limit + 8).map(async (doc): Promise<SeriesItem | null> => {
+    docs.map(async (doc): Promise<MovieItem | null> => {
       try {
         const docExplicitLangs = extractExplicitMetadataLanguages(doc.language);
         if (docExplicitLangs.some((code) => !isEnglishOrHindiCode(code))) return null;
 
-        const showTitle = (doc.title || doc.identifier).trim().slice(0, 180);
+        const title = (doc.title || doc.identifier).trim().slice(0, 180);
         const rawDesc = Array.isArray(doc.description) ? doc.description.join(' ') : doc.description || '';
-        const overview = stripHtml(rawDesc).slice(0, 500) || 'Television & episodic series.';
-        if (showTitle.length < 4 || /^\d{4}$/.test(showTitle) || STRICT_NON_MOVIE_OR_SERIES_RX.test(`${showTitle} ${overview}`)) return null;
+        const overview = stripHtml(rawDesc).slice(0, 500) || 'Hindi feature film from Internet Archive.';
+        if (
+          /^\d{4}$/.test(title) ||
+          STRICT_MOVIE_ONLY_EXCLUSION_RX.test(`${title} ${overview}`) ||
+          STRICT_NON_MOVIE_OR_SERIES_RX.test(`${title} ${overview}`)
+        ) {
+          return null;
+        }
 
         const [filesRes, metaRes] = await Promise.all([
           fetch(`https://archive.org/metadata/${encodeURIComponent(doc.identifier)}/files`, {
@@ -682,8 +711,8 @@ async function fetchArchiveSeries(
           }).catch(() => null),
         ]);
         if (!filesRes.ok) return null;
-        const filesJson = (await filesRes.json()) as { result?: Array<{ name: string; size?: string; length?: string }> };
-        const allFiles = filesJson.result || [];
+        const filesJson = (await filesRes.json()) as { result?: Array<{ name: string; format?: string; size?: string; length?: string }> };
+        const files = filesJson.result || [];
 
         let rawMetaLang: unknown = doc.language;
         let rawMetaSubject: unknown;
@@ -699,178 +728,514 @@ async function fetchArchiveSeries(
         const metaLangs = extractExplicitMetadataLanguages(rawMetaLang);
         if (metaLangs.some((code) => !isEnglishOrHindiCode(code))) return null;
 
-        const mp4s = allFiles
+        const videoFile = files
           .filter(
             (f) =>
-              f.name.toLowerCase().endsWith('.mp4') &&
+              /\.(mp4|mkv|webm)$/i.test(f.name) &&
               !f.name.toLowerCase().includes('.ia.mp4') &&
-              !/trailer|teaser|sample|promo/i.test(f.name) &&
-              (f.length ? Number.parseFloat(f.length) >= MIN_SERIES_EPISODE_SECONDS : true),
+              !/trailer|teaser|sample|preview/i.test(f.name),
           )
-          .slice(0, 20);
-        if (mp4s.length < MIN_SERIES_EPISODES) return null;
+          .sort((a, b) => {
+            const aMp4 = a.name.toLowerCase().endsWith('.mp4') ? 1 : 0;
+            const bMp4 = b.name.toLowerCase().endsWith('.mp4') ? 1 : 0;
+            if (aMp4 !== bMp4) return bMp4 - aMp4;
+            return Number.parseInt(b.size || '0', 10) - Number.parseInt(a.size || '0', 10);
+          })[0];
+        if (!videoFile) return null;
 
-        const seriesId = `ia-series:${doc.identifier}`;
+        const sizeBytes = videoFile.size ? Number.parseInt(videoFile.size, 10) : 0;
+        const durSec = videoFile.length ? Math.round(Number.parseFloat(videoFile.length)) : 0;
+        if (!Number.isFinite(durSec) || durSec < MIN_FEATURE_MOVIE_SECONDS) return null;
+        if (sizeBytes > 0 && sizeBytes < 15_000_000) return null;
+
+        const fmt: MediaFormat = videoFile.name.toLowerCase().endsWith('.mkv')
+          ? 'mkv'
+          : videoFile.name.toLowerCase().endsWith('.webm')
+            ? 'webm'
+            : 'mp4';
+        const id = `ia-hi-movie:${doc.identifier}`;
+        const streamUrl = `https://archive.org/download/${encodeURIComponent(doc.identifier)}/${videoFile.name
+          .split('/')
+          .map(encodeURIComponent)
+          .join('/')}`;
+        if (!isSafeHttpUrl(streamUrl)) return null;
         const posterUrl = `https://archive.org/services/img/${encodeURIComponent(doc.identifier)}`;
-        const parsedSeriesYear = extractYearFromText(showTitle, doc.year, overview);
-        const lang =
-          metaLangs.find(isEnglishOrHindiCode) ||
-          docExplicitLangs.find(isEnglishOrHindiCode) ||
-          '';
+        const parsedYear = extractYearFromText(title, doc.year, overview);
+        const lang = metaLangs.find((c) => c === 'hi') || docExplicitLangs.find((c) => c === 'hi') || 'hi';
+        const matchedVariants = matchArchiveVideoVariants(files, doc.identifier, lang, videoFile.name, `${doc.language || ''} ${title}`);
+        const matchedPrimary = matchedVariants.variants.find((v) => v.url === streamUrl);
+        const baseAudio = parseAudioLanguagesFromText([rawMetaLang as string, title, videoFile.name], lang).filter(isEnglishOrHindiCode);
+        const primaryStreamAudio = matchedPrimary ? matchedPrimary.audioTracks.filter(isEnglishOrHindiCode) : baseAudio;
+        const mergedAudio = Array.from(
+          new Set([...primaryStreamAudio, ...matchedVariants.variants.flatMap((v) => v.audioTracks)]),
+        ).filter(isEnglishOrHindiCode);
+
         if (
           !isEnglishOrHindiCompatible({
             language: lang,
-            title: showTitle,
+            audioTracks: mergedAudio,
+            title,
             overview,
+            streamUrl,
             metadataLanguage: rawMetaLang,
             subject: rawMetaSubject,
-            fileNames: allFiles.map((f) => f.name),
+            fileNames: files.map((f) => f.name),
           })
         ) {
           return null;
         }
 
-        const seasonCounters = new Map<number, number>();
-        const seenSeasonEps = new Set<string>();
-        const rawEpisodes = mp4s
-          .map((f) => {
-            const durSec = f.length ? Number.parseFloat(f.length) : 0;
-            if (!Number.isFinite(durSec) || durSec < MIN_SERIES_EPISODE_SECONDS) return null;
-            const parsedSE = parseSeasonEpisodeFromName(f.name);
-            const seaNum = parsedSE.seasonNumber;
-            const nextCount = (seasonCounters.get(seaNum) || 0) + 1;
-            let epNum = parsedSE.episodeNumber ?? nextCount;
-            while (seenSeasonEps.has(`${seaNum}:${epNum}`)) epNum += 1;
-            seenSeasonEps.add(`${seaNum}:${epNum}`);
-            seasonCounters.set(seaNum, Math.max(nextCount, epNum));
+        const primaryQualityLabel = matchedPrimary?.qualityLabel || (fmt === 'mkv' ? 'Original MKV' : '720p');
+        const availableStreams = buildStandaloneStreamsList(
+          id,
+          {
+            streamUrl,
+            format: fmt,
+            qualityLabel: primaryQualityLabel,
+            fileSizeBytes: Number.isFinite(sizeBytes) ? sizeBytes : 0,
+            audioTracks: primaryStreamAudio,
+          },
+          matchedVariants.variants.map((v) => ({
+            streamUrl: v.url,
+            format: v.format,
+            qualityLabel: v.qualityLabel,
+            fileSizeBytes: v.fileSizeBytes,
+            audioTracks: v.audioTracks.filter(isEnglishOrHindiCode),
+          })),
+        );
+        const subtitles = extractArchiveSubtitleTracks(files, doc.identifier, lang);
 
-            const seasonId = `${seriesId}:s${seaNum}`;
-            const epId = `${seriesId}:s${seaNum}ep${epNum}`;
-            const streamUrl = `https://archive.org/download/${encodeURIComponent(doc.identifier)}/${f.name
-              .split('/')
-              .map(encodeURIComponent)
-              .join('/')}`;
-            const sizeBytes = f.size ? Number.parseInt(f.size, 10) : 0;
-            const epSubtitles = extractArchiveSubtitleTracks(allFiles, doc.identifier, lang, f.name);
-            const epMatched = matchArchiveVideoVariants(allFiles, doc.identifier, lang, f.name, `${doc.language || ''} ${showTitle}`);
-            const epBaseAudio = parseAudioLanguagesFromText([doc.language, showTitle, f.name], lang).filter(isEnglishOrHindiCode);
-            const epStreams = buildStandaloneStreamsList(
-              epId,
-              {
-                streamUrl,
-                format: 'mp4',
-                qualityLabel: '720p',
-                fileSizeBytes: Number.isFinite(sizeBytes) ? sizeBytes : 0,
-                audioTracks: epBaseAudio,
-              },
-              epMatched.variants.map((v) => ({
-                streamUrl: v.url,
-                format: v.format,
-                qualityLabel: v.qualityLabel,
-                fileSizeBytes: v.fileSizeBytes,
-                audioTracks: v.audioTracks.filter(isEnglishOrHindiCode),
-              })),
-            );
-            const epAudio = Array.from(new Set([...epBaseAudio, ...epStreams.flatMap((st) => st.audioTracks)])).filter(isEnglishOrHindiCode);
-            if (epAudio.length === 0) return null;
-            standaloneMediaIndex.set(`episode:${epId}`, {
-              streamUrl,
-              format: 'mp4',
-              qualityLabel: '720p',
-              durationSeconds: durSec,
-              fileSizeBytes: Number.isFinite(sizeBytes) ? sizeBytes : 0,
-              attributionText: 'Internet Archive TV (Public Domain)',
-              audioTracks: epAudio,
-              availableStreams: epStreams,
-              subtitles: epSubtitles,
-              enrichedArchive: true,
-            });
-            return {
-              id: epId,
-              seriesId,
-              seasonId,
-              seasonNumber: seaNum,
-              episodeNumber: epNum,
-              title: f.name.split('/').pop()?.replace(/\.mp4$/i, '').replace(/[_-]+/g, ' ') || `Episode ${epNum}`,
-              overview,
-              runtimeMinutes: Math.max(4, Math.round(durSec / 60)),
-              stillUrl: posterUrl,
-              airDate: null,
-              availability: {
-                playable: true,
-                downloadable: true,
-                licenseType: 'public_domain' as const,
-                attributionText: 'Internet Archive TV',
-                formats: Array.from(new Set(epStreams.map((st) => st.format))),
-                qualities: ['720p'],
-                maxFileSizeBytes: Number.isFinite(sizeBytes) ? sizeBytes : 0,
-              },
-              subtitleLanguages: epSubtitles.map((sub) => sub.languageCode),
-            };
-          })
-          .filter((ep): ep is NonNullable<typeof ep> => ep !== null);
-
-        if (rawEpisodes.length < MIN_SERIES_EPISODES) return null;
-
-        const seasonMap = new Map<number, typeof rawEpisodes>();
-        for (const ep of rawEpisodes) {
-          const list = seasonMap.get(ep.seasonNumber) || [];
-          list.push(ep);
-          seasonMap.set(ep.seasonNumber, list);
-        }
-        const seasons = Array.from(seasonMap.entries())
-          .sort((a, b) => a[0] - b[0])
-          .map(([seaNum, eps]) => ({
-            id: `${seriesId}:s${seaNum}`,
-            seriesId,
-            seasonNumber: seaNum,
-            title: `Season ${seaNum}`,
-            overview: '',
-            posterUrl,
-            episodes: eps.sort((a, b) => a.episodeNumber - b.episodeNumber),
-          }));
+        standaloneMediaIndex.set(`movie:${id}`, {
+          streamUrl,
+          format: fmt,
+          qualityLabel: primaryQualityLabel,
+          durationSeconds: durSec,
+          fileSizeBytes: Number.isFinite(sizeBytes) ? sizeBytes : 0,
+          attributionText: 'Internet Archive Hindi (Open Cinema)',
+          audioTracks: mergedAudio,
+          availableStreams,
+          subtitles,
+          enrichedArchive: true,
+        });
 
         return {
-          id: seriesId,
+          id,
           tmdbId: null,
-          title: showTitle,
+          title,
+          originalTitle: null,
           overview,
-          firstAirYear: parsedSeriesYear && parsedSeriesYear >= 1920 ? parsedSeriesYear : null,
+          releaseYear: parsedYear,
+          runtimeMinutes: Math.max(40, Math.round(durSec / 60)),
           language: lang,
           posterUrl,
           backdropUrl: posterUrl,
-          rating: 7.6,
+          rating: 7.5,
           cast: [],
           genres: ['Drama'],
-          categories: ['Series'],
+          categories: ['Movies'],
           isPublished: true,
           isFeatured: false,
           isTestFixture: false,
           createdAt: new Date().toISOString(),
-          seasons,
+          availability: {
+            playable: true,
+            downloadable: true,
+            licenseType: 'public_domain',
+            attributionText: 'Internet Archive Hindi',
+            formats: Array.from(new Set(availableStreams.map((s) => s.format))),
+            qualities: [primaryQualityLabel],
+            maxFileSizeBytes: Number.isFinite(sizeBytes) ? sizeBytes : 0,
+          },
+          subtitleLanguages: subtitles.map((s) => s.languageCode),
         };
       } catch {
         return null;
       }
     }),
   );
+  return items.filter((m): m is MovieItem => m !== null).slice(0, limit);
+}
+
+async function resolveClientArchiveSeries(
+  identifier: string,
+  meta: {
+    externalRef: string;
+    attributionLabel: string;
+    title: string;
+    year?: number | string | null;
+    overview?: string;
+    language?: string | string[];
+  },
+): Promise<SeriesItem | null> {
+  try {
+    const docExplicitLangs = extractExplicitMetadataLanguages(meta.language);
+    if (docExplicitLangs.some((code) => !isEnglishOrHindiCode(code))) return null;
+
+    const showTitle = meta.title.trim().slice(0, 180);
+    const overview = stripHtml(meta.overview || '').slice(0, 500) || 'Television & episodic series.';
+    if (showTitle.length < 4 || /^\d{4}$/.test(showTitle) || STRICT_NON_MOVIE_OR_SERIES_RX.test(`${showTitle} ${overview}`)) {
+      return null;
+    }
+
+    const [filesRes, metaRes] = await Promise.all([
+      fetch(`https://archive.org/metadata/${encodeURIComponent(identifier)}/files`, {
+        signal: AbortSignal.timeout(4500),
+      }),
+      fetch(`https://archive.org/metadata/${encodeURIComponent(identifier)}/metadata`, {
+        signal: AbortSignal.timeout(3000),
+      }).catch(() => null),
+    ]);
+    if (!filesRes.ok) return null;
+    const filesJson = (await filesRes.json()) as {
+      result?: Array<{ name: string; size?: string; length?: string; height?: string }>;
+    };
+    const allFiles = filesJson.result || [];
+
+    let rawMetaLang: unknown = meta.language;
+    let rawMetaSubject: unknown;
+    let metaTitle = showTitle;
+    let metaDesc = overview;
+    if (metaRes && metaRes.ok) {
+      try {
+        const mj = (await metaRes.json()) as {
+          result?: { title?: string; description?: string | string[]; language?: string | string[]; subject?: string | string[] };
+        };
+        if (mj.result?.language !== undefined) rawMetaLang = mj.result.language;
+        rawMetaSubject = mj.result?.subject;
+        if (mj.result?.title) metaTitle = String(mj.result.title).trim().slice(0, 180);
+        if (mj.result?.description) {
+          const d = Array.isArray(mj.result.description) ? mj.result.description.join(' ') : mj.result.description;
+          metaDesc = stripHtml(d).slice(0, 500) || overview;
+        }
+      } catch {
+        // Optional metadata parse fallback
+      }
+    }
+    const metaLangs = extractExplicitMetadataLanguages(rawMetaLang);
+    if (metaLangs.some((code) => !isEnglishOrHindiCode(code))) return null;
+
+    const candidateVideos = allFiles
+      .filter(
+        (f) =>
+          /\.(mp4|mkv|webm)$/i.test(f.name) &&
+          !f.name.toLowerCase().includes('.ia.mp4') &&
+          !/trailer|teaser|sample|promo/i.test(f.name) &&
+          (f.length ? Number.parseFloat(f.length) >= MIN_SERIES_EPISODE_SECONDS : true),
+      )
+      .sort((a, b) => {
+        const aMp4 = a.name.toLowerCase().endsWith('.mp4') ? 1 : 0;
+        const bMp4 = b.name.toLowerCase().endsWith('.mp4') ? 1 : 0;
+        if (aMp4 !== bMp4) return bMp4 - aMp4;
+        return a.name.localeCompare(b.name);
+      });
+
+    if (candidateVideos.length < MIN_SERIES_EPISODES) return null;
+
+    const lang =
+      metaLangs.find(isEnglishOrHindiCode) ||
+      docExplicitLangs.find(isEnglishOrHindiCode) ||
+      (extractLanguageHintFromOverview(metaDesc) && isEnglishOrHindiCode(extractLanguageHintFromOverview(metaDesc))
+        ? extractLanguageHintFromOverview(metaDesc)!
+        : '') ||
+      parseAudioLanguagesFromText([metaTitle, metaDesc], '')[0] ||
+      '';
+
+    if (
+      !isEnglishOrHindiCompatible({
+        language: lang,
+        title: metaTitle,
+        overview: metaDesc,
+        metadataLanguage: rawMetaLang,
+        subject: rawMetaSubject,
+        fileNames: allFiles.map((f) => f.name),
+      })
+    ) {
+      return null;
+    }
+
+    const posterUrl = `https://archive.org/services/img/${encodeURIComponent(identifier)}`;
+    const parsedSeriesYear = extractYearFromText(metaTitle, meta.year, metaDesc);
+
+    const groupedBySlot = new Map<string, Array<(typeof candidateVideos)[number]>>();
+    let fallbackEpCounter = 0;
+    for (const f of candidateVideos) {
+      const durSec = f.length ? Number.parseFloat(f.length) : 0;
+      if (!Number.isFinite(durSec) || durSec < MIN_SERIES_EPISODE_SECONDS) continue;
+      const se = parseSeasonEpisodeFromName(f.name);
+      const seaNum = se.seasonNumber;
+      const epNum = se.episodeNumber ?? ++fallbackEpCounter;
+      const slotKey = `${seaNum}:${epNum}`;
+      const list = groupedBySlot.get(slotKey) || [];
+      list.push(f);
+      groupedBySlot.set(slotKey, list);
+    }
+
+    const rawEpisodes = Array.from(groupedBySlot.entries())
+      .slice(0, 36)
+      .map(([slotKey, slotFiles]) => {
+        const [seaStr, epStr] = slotKey.split(':');
+        const seaNum = Number.parseInt(seaStr, 10);
+        const epNum = Number.parseInt(epStr, 10);
+        const primary = slotFiles[0];
+        const durSec = primary.length ? Number.parseFloat(primary.length) : 0;
+        const seasonId = `${meta.externalRef}:s${seaNum}`;
+        const epId = `${meta.externalRef}:s${seaNum}ep${epNum}`;
+        const streamUrl = `https://archive.org/download/${encodeURIComponent(identifier)}/${primary.name
+          .split('/')
+          .map(encodeURIComponent)
+          .join('/')}`;
+        if (!isSafeHttpUrl(streamUrl)) return null;
+        const primaryFmt: MediaFormat = primary.name.toLowerCase().endsWith('.mkv')
+          ? 'mkv'
+          : primary.name.toLowerCase().endsWith('.webm')
+            ? 'webm'
+            : 'mp4';
+        const sizeBytes = primary.size ? Number.parseInt(primary.size, 10) : 0;
+        const epSubtitles = extractArchiveSubtitleTracks(allFiles, identifier, lang, primary.name);
+        const epMatched = matchArchiveVideoVariants(allFiles, identifier, lang, primary.name, `${rawMetaLang || ''} ${metaTitle}`);
+        const epBaseAudio = parseAudioLanguagesFromText([String(rawMetaLang || ''), metaTitle, primary.name], lang).filter(isEnglishOrHindiCode);
+        const altVariants = [
+          ...slotFiles.slice(1).map((alt) => {
+            const altUrl = `https://archive.org/download/${encodeURIComponent(identifier)}/${alt.name
+              .split('/')
+              .map(encodeURIComponent)
+              .join('/')}`;
+            const altFmt: MediaFormat = alt.name.toLowerCase().endsWith('.mkv')
+              ? 'mkv'
+              : alt.name.toLowerCase().endsWith('.webm')
+                ? 'webm'
+                : 'mp4';
+            return {
+              streamUrl: altUrl,
+              format: altFmt,
+              qualityLabel: altFmt === 'mkv' ? 'Original MKV' : '720p',
+              fileSizeBytes: alt.size ? Number.parseInt(alt.size, 10) : 0,
+              audioTracks: epBaseAudio.length > 0 ? epBaseAudio : ['en'],
+            };
+          }),
+          ...epMatched.variants.map((v) => ({
+            streamUrl: v.url,
+            format: v.format,
+            qualityLabel: v.qualityLabel,
+            fileSizeBytes: v.fileSizeBytes,
+            audioTracks: v.audioTracks.filter(isEnglishOrHindiCode),
+          })),
+        ].filter((v) => isSafeHttpUrl(v.streamUrl));
+
+        const primaryQual = primaryFmt === 'mkv' ? 'Original MKV' : '720p';
+        const epStreams = buildStandaloneStreamsList(
+          epId,
+          {
+            streamUrl,
+            format: primaryFmt,
+            qualityLabel: primaryQual,
+            fileSizeBytes: Number.isFinite(sizeBytes) ? sizeBytes : 0,
+            audioTracks: epBaseAudio,
+          },
+          altVariants,
+        );
+        const epAudio = Array.from(new Set([...epBaseAudio, ...epStreams.flatMap((st) => st.audioTracks)])).filter(isEnglishOrHindiCode);
+        if (epAudio.length === 0) return null;
+        standaloneMediaIndex.set(`episode:${epId}`, {
+          streamUrl,
+          format: primaryFmt,
+          qualityLabel: primaryQual,
+          durationSeconds: durSec,
+          fileSizeBytes: Number.isFinite(sizeBytes) ? sizeBytes : 0,
+          attributionText: meta.attributionLabel,
+          audioTracks: epAudio,
+          availableStreams: epStreams,
+          subtitles: epSubtitles,
+          enrichedArchive: true,
+        });
+        return {
+          id: epId,
+          seriesId: meta.externalRef,
+          seasonId,
+          seasonNumber: seaNum,
+          episodeNumber: epNum,
+          title:
+            primary.name
+              .split('/')
+              .pop()
+              ?.replace(/\.(mp4|mkv|webm)$/i, '')
+              .replace(/[_-]+/g, ' ') || `Episode ${epNum}`,
+          overview: metaDesc,
+          runtimeMinutes: Math.max(4, Math.round(durSec / 60)),
+          stillUrl: posterUrl,
+          airDate: null,
+          availability: {
+            playable: true,
+            downloadable: true,
+            licenseType: 'public_domain' as const,
+            attributionText: meta.attributionLabel,
+            formats: Array.from(new Set(epStreams.map((st) => st.format))),
+            qualities: [primaryQual],
+            maxFileSizeBytes: Number.isFinite(sizeBytes) ? sizeBytes : 0,
+          },
+          subtitleLanguages: epSubtitles.map((sub) => sub.languageCode),
+        };
+      })
+      .filter((ep): ep is NonNullable<typeof ep> => ep !== null);
+
+    if (rawEpisodes.length < MIN_SERIES_EPISODES) return null;
+
+    const seasonMap = new Map<number, typeof rawEpisodes>();
+    for (const ep of rawEpisodes) {
+      const list = seasonMap.get(ep.seasonNumber) || [];
+      list.push(ep);
+      seasonMap.set(ep.seasonNumber, list);
+    }
+    const seasons = Array.from(seasonMap.entries())
+      .sort((a, b) => a[0] - b[0])
+      .map(([seaNum, eps]) => ({
+        id: `${meta.externalRef}:s${seaNum}`,
+        seriesId: meta.externalRef,
+        seasonNumber: seaNum,
+        title: `Season ${seaNum}`,
+        overview: '',
+        posterUrl,
+        episodes: eps.sort((a, b) => a.episodeNumber - b.episodeNumber),
+      }));
+
+    return {
+      id: meta.externalRef,
+      tmdbId: null,
+      title: metaTitle,
+      overview: metaDesc,
+      firstAirYear: parsedSeriesYear && parsedSeriesYear >= 1920 ? parsedSeriesYear : null,
+      language: lang,
+      posterUrl,
+      backdropUrl: posterUrl,
+      rating: 7.6,
+      cast: [],
+      genres: ['Drama'],
+      categories: ['Series'],
+      isPublished: true,
+      isFeatured: false,
+      isTestFixture: false,
+      createdAt: new Date().toISOString(),
+      seasons,
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function fetchArchiveSeries(
+  query?: string,
+  limit = 7,
+  page = 1,
+  language?: string,
+  yearRange?: string,
+): Promise<SeriesItem[]> {
+  const cleanQ = query?.replace(/["()]/g, ' ').trim();
+  const seriesPools = [
+    '(collection:classic_tv OR collection:television OR collection:television_shows OR collection:tv_series)',
+    '(subject:"complete series" OR subject:"television series" OR subject:"web series" OR subject:"tv series" OR title:"Complete Series" OR title:"Season 1")',
+    '(collection:animationandcartoons OR subject:"animated series" OR subject:"miniseries" OR subject:"serial")',
+  ];
+  const cols = seriesPools[(page - 1) % seriesPools.length];
+  const exclusions = '-collection:tvarchive -collection:tvnews -title:"DT"';
+  const normTarget = language && language !== 'all' ? normalizeLanguageCode(language, '') : '';
+  if (normTarget && !isEnglishOrHindiCode(normTarget)) return [];
+  const enHiOnlyFilter = `(${ARCHIVE_LANG_QUERIES.en} OR ${ARCHIVE_LANG_QUERIES.hi})`;
+  const langClause =
+    normTarget && ARCHIVE_LANG_QUERIES[normTarget]
+      ? ` AND ${ARCHIVE_LANG_QUERIES[normTarget]}`
+      : !cleanQ && page % 2 === 0
+        ? ` AND ${ARCHIVE_LANG_QUERIES.hi}`
+        : ` AND ${enHiOnlyFilter}`;
+  const yearClause = getArchiveYearBounds(yearRange && yearRange !== 'all' ? yearRange : !cleanQ && page % 2 === 1 ? '2000-2026' : undefined);
+  const qExpr = cleanQ
+    ? `(${cleanQ}) AND ${cols} AND ${exclusions} AND mediatype:movies${langClause}${yearClause}`
+    : `${cols} AND ${exclusions} AND mediatype:movies${langClause}${yearClause}`;
+
+  const resp = await fetch(
+    `https://archive.org/advancedsearch.php?q=${encodeURIComponent(qExpr)}&fl[]=identifier,title,year,description,language&sort[]=downloads+desc&rows=${limit + 14}&page=${page}&output=json`,
+    { signal: AbortSignal.timeout(5500) },
+  );
+  if (!resp.ok) return [];
+  const data = (await resp.json()) as {
+    response?: { docs?: Array<{ identifier: string; title?: string; year?: string | number; description?: string | string[]; language?: string | string[] }> };
+  };
+  const items = await Promise.all(
+    (data.response?.docs || []).slice(0, limit + 12).map((doc) =>
+      resolveClientArchiveSeries(doc.identifier, {
+        externalRef: `ia-series:${doc.identifier}`,
+        attributionLabel: 'Internet Archive TV (Public Domain)',
+        title: doc.title || doc.identifier,
+        year: doc.year,
+        overview: Array.isArray(doc.description) ? doc.description.join(' ') : doc.description,
+        language: doc.language,
+      }),
+    ),
+  );
   return items.filter((s): s is SeriesItem => s !== null).slice(0, limit);
 }
 
-async function fetchWikiFlixMovies(query?: string, limit = 5, page = 1, language?: string): Promise<MovieItem[]> {
+async function fetchArchiveHindiSeries(
+  query?: string,
+  limit = 6,
+  page = 1,
+  language?: string,
+  yearRange?: string,
+): Promise<SeriesItem[]> {
+  const normTarget = language && language !== 'all' ? normalizeLanguageCode(language, '') : '';
+  if (normTarget && normTarget !== 'hi') return [];
+  const cleanQ = query?.replace(/["()]/g, ' ').trim();
+  const cols =
+    '(collection:television OR collection:classic_tv OR subject:"hindi tv" OR subject:"indian tv" OR subject:"doordarshan" OR subject:"hindi web series" OR subject:"hindi series")';
+  const exclusions = '-collection:tvarchive -collection:tvnews -title:"DT"';
+  const yearClause = yearRange && yearRange !== 'all' ? getArchiveYearBounds(yearRange) : '';
+  const qExpr = cleanQ
+    ? `(${cleanQ}) AND ${cols} AND ${exclusions} AND mediatype:movies AND ${ARCHIVE_LANG_QUERIES.hi}${yearClause}`
+    : `${cols} AND ${exclusions} AND mediatype:movies AND ${ARCHIVE_LANG_QUERIES.hi}${yearClause}`;
+
+  const resp = await fetch(
+    `https://archive.org/advancedsearch.php?q=${encodeURIComponent(qExpr)}&fl[]=identifier,title,year,description,language&sort[]=downloads+desc&rows=${limit + 12}&page=${page}&output=json`,
+    { signal: AbortSignal.timeout(5500) },
+  );
+  if (!resp.ok) return [];
+  const data = (await resp.json()) as {
+    response?: { docs?: Array<{ identifier: string; title?: string; year?: string | number; description?: string | string[]; language?: string | string[] }> };
+  };
+  const items = await Promise.all(
+    (data.response?.docs || []).slice(0, limit + 10).map((doc) =>
+      resolveClientArchiveSeries(doc.identifier, {
+        externalRef: `ia-hi-series:${doc.identifier}`,
+        attributionLabel: 'Internet Archive Hindi TV',
+        title: doc.title || doc.identifier,
+        year: doc.year,
+        overview: Array.isArray(doc.description) ? doc.description.join(' ') : doc.description,
+        language: doc.language || 'hi',
+      }),
+    ),
+  );
+  return items.filter((s): s is SeriesItem => s !== null).slice(0, limit);
+}
+
+async function fetchWikiFlixMovies(query?: string, limit = 8, page = 1, language?: string): Promise<MovieItem[]> {
   const sections = [
     { prop: '364', q: '1860', lang: 'en' },
     { prop: '364', q: '1568', lang: 'hi' },
     { prop: '136', q: '157443', lang: 'en' },
     { prop: '136', q: '157394', lang: 'en' },
+    { prop: '136', q: '471839', lang: 'en' },
+    { prop: '136', q: '185867', lang: 'en' },
+    { prop: '136', q: '130232', lang: 'en' },
+    { prop: '136', q: '202866', lang: 'en' },
     { prop: '361', q: '823422', lang: 'en' },
     { prop: '364', q: '1568', lang: 'hi' },
   ];
   const normTarget = language && language !== 'all' ? normalizeLanguageCode(language, 'en') : null;
-  const sec = (normTarget && sections.find((s) => s.lang === normTarget)) || sections[(page - 1) % sections.length];
+  const matchingSections = normTarget ? sections.filter((s) => s.lang === normTarget) : sections;
+  const pool = matchingSections.length > 0 ? matchingSections : sections;
+  const sec = pool[(page - 1) % pool.length];
+  const offset = (Math.floor((page - 1) / pool.length) * 35) % 140;
   const url = query?.trim()
     ? `https://wikiflix.toolforge.org/api.php?action=search&q=${encodeURIComponent(query.trim())}`
-    : `https://wikiflix.toolforge.org/api.php?action=get_section&property=${sec.prop}&q=${sec.q}`;
+    : `https://wikiflix.toolforge.org/api.php?action=get_section&property=${sec.prop}&q=${sec.q}&offset=${offset}&limit=35`;
   const resp = await fetch(url, { signal: AbortSignal.timeout(5500) });
   if (!resp.ok) return [];
   const json = (await resp.json()) as {
@@ -888,15 +1253,88 @@ async function fetchWikiFlixMovies(query?: string, limit = 5, page = 1, language
   const entries = (json.data?.entries || []).filter((e) => {
     const mins = e.minutes ? Number.parseInt(String(e.minutes), 10) : NaN;
     if (Number.isFinite(mins) && mins > 0 && mins < 40) return false;
-    return e.files?.some((f) => f.property === 724 && !f.is_trailer);
+    return e.files?.some((f) => (f.property === 724 || f.property === 10) && !f.is_trailer);
   });
-  const slice = entries.slice(0, limit + 4);
+  const slice = entries.slice(0, limit + 6);
   const items = await Promise.all(
     slice.map(async (entry): Promise<MovieItem | null> => {
       try {
         const title = (entry.title || `Film Q${entry.q}`).slice(0, 180);
         if (STRICT_NON_MOVIE_OR_SERIES_RX.test(title)) return null;
         const ia = entry.files?.find((f) => f.property === 724 && f.key);
+        const commons = !ia ? entry.files?.find((f) => f.property === 10 && f.key && !f.is_trailer) : undefined;
+        if (!ia && commons) {
+          const commonsRes = await fetch(
+            `https://commons.wikimedia.org/w/api.php?action=query&titles=${encodeURIComponent(`File:${commons.key}`)}&prop=videoinfo&viprop=url|size|duration|thumburl&iiurlwidth=800&format=json&origin=*`,
+            { signal: AbortSignal.timeout(4000) },
+          );
+          if (!commonsRes.ok) return null;
+          const cJson = (await commonsRes.json()) as {
+            query?: { pages?: Record<string, { videoinfo?: Array<{ url?: string; size?: number; duration?: number; thumburl?: string }> }> };
+          };
+          const info = Object.values(cJson.query?.pages || {})[0]?.videoinfo?.[0];
+          if (!info?.url || !isSafeHttpUrl(info.url)) return null;
+          const lowerUrl = info.url.toLowerCase();
+          if (!lowerUrl.includes('.webm') && !lowerUrl.includes('.mp4')) return null;
+          const cDur = typeof info.duration === 'number' ? Math.round(info.duration) : 0;
+          if (cDur < MIN_FEATURE_MOVIE_SECONDS) return null;
+          const cFmt: MediaFormat = lowerUrl.includes('.webm') ? 'webm' : 'mp4';
+          const cStream = info.url.split('?')[0];
+          const cPoster = entry.image
+            ? `https://commons.wikimedia.org/wiki/Special:FilePath/${encodeURIComponent(entry.image)}?width=500`
+            : isSafeHttpUrl(info.thumburl)
+              ? info.thumburl
+              : null;
+          const cYear = entry.year ? Number.parseInt(String(entry.year).slice(0, 4), 10) : NaN;
+          const cLang = sec.lang;
+          const cOverview = `WikiFlix (Wikidata Q${entry.q}) feature film on Wikimedia Commons.`;
+          if (!isEnglishOrHindiCompatible({ language: cLang, title, overview: cOverview, streamUrl: cStream })) {
+            return null;
+          }
+          const cid = `wikiflix:Q${entry.q}`;
+          const cSize = Number(info.size || 0);
+          standaloneMediaIndex.set(`movie:${cid}`, {
+            streamUrl: cStream,
+            format: cFmt,
+            qualityLabel: '720p',
+            durationSeconds: cDur,
+            fileSizeBytes: cSize,
+            attributionText: 'WikiFlix / Wikimedia Commons (Public Domain)',
+            audioTracks: [cLang],
+            subtitles: [],
+            enrichedArchive: true,
+          });
+          return {
+            id: cid,
+            tmdbId: null,
+            title,
+            originalTitle: null,
+            overview: cOverview,
+            releaseYear: Number.isFinite(cYear) ? cYear : null,
+            runtimeMinutes: Math.max(40, Math.round(cDur / 60)),
+            language: cLang,
+            posterUrl: cPoster,
+            backdropUrl: cPoster,
+            rating: 7.7,
+            cast: [],
+            genres: ['Drama'],
+            categories: ['Movies'],
+            isPublished: true,
+            isFeatured: false,
+            isTestFixture: false,
+            createdAt: new Date().toISOString(),
+            availability: {
+              playable: true,
+              downloadable: true,
+              licenseType: 'public_domain',
+              attributionText: 'WikiFlix / Wikimedia',
+              formats: [cFmt],
+              qualities: ['720p'],
+              maxFileSizeBytes: cSize,
+            },
+            subtitleLanguages: [],
+          };
+        }
         if (!ia) return null;
         const [filesRes, metaRes] = await Promise.all([
           fetch(`https://archive.org/metadata/${encodeURIComponent(ia.key)}/files`, {
@@ -1025,6 +1463,144 @@ async function fetchWikiFlixMovies(query?: string, limit = 5, page = 1, language
     }),
   );
   return items.filter((m): m is MovieItem => m !== null).slice(0, limit);
+}
+
+async function fetchCinemataMovies(query?: string, limit = 6, page = 1, language?: string): Promise<MovieItem[]> {
+  const normTarget = language && language !== 'all' ? normalizeLanguageCode(language, '') : '';
+  if (normTarget && !isEnglishOrHindiCode(normTarget)) return [];
+  try {
+    const searchParam = query?.trim() ? `&q=${encodeURIComponent(query.trim())}` : '';
+    const resp = await fetch(`https://cinemata.org/api/v1/media?page=${page}${searchParam}`, {
+      signal: AbortSignal.timeout(5500),
+    });
+    if (!resp.ok) return [];
+    const data = (await resp.json()) as {
+      results?: Array<{
+        friendly_token: string;
+        title?: string;
+        description?: string;
+        duration?: number;
+        add_date?: string;
+        thumbnail_url?: string;
+        media_language?: string;
+      }>;
+    };
+    const candidates = (data.results || [])
+      .filter((r) => typeof r.duration === 'number' && r.duration >= MIN_FEATURE_MOVIE_SECONDS)
+      .slice(0, limit + 4);
+
+    const items = await Promise.all(
+      candidates.map(async (r): Promise<MovieItem | null> => {
+        try {
+          const title = (r.title || '').trim().slice(0, 180);
+          const overview = stripHtml(r.description || '').slice(0, 500) || 'Open-cinema feature film on Cinemata.';
+          if (!title || STRICT_NON_MOVIE_OR_SERIES_RX.test(`${title} ${overview}`)) return null;
+          const dResp = await fetch(`https://cinemata.org/api/v1/media/${encodeURIComponent(r.friendly_token)}`, {
+            signal: AbortSignal.timeout(4000),
+          });
+          if (!dResp.ok) return null;
+          const detail = (await dResp.json()) as {
+            encodings_info?: Record<string, Record<string, { url?: string; size?: string }>>;
+            original_media_url?: string;
+            poster_url?: string;
+            thumbnail_url?: string;
+            media_language_info?: Array<{ title?: string }> | string;
+            media_language?: Array<{ title?: string }> | string;
+            media_country_info?: Array<{ title?: string }>;
+          };
+          const toAbs = (p?: string | null) => {
+            if (!p) return null;
+            return p.startsWith('http') ? p : `https://cinemata.org${p.startsWith('/') ? '' : '/'}${p}`;
+          };
+          const encodings = detail.encodings_info ? Object.values(detail.encodings_info) : [];
+          let bestUrl = '';
+          for (const resMap of encodings) {
+            const absU = toAbs(resMap?.h264?.url);
+            if (isSafeHttpUrl(absU)) {
+              bestUrl = absU;
+            }
+          }
+          const absOrig = toAbs(detail.original_media_url);
+          if (!bestUrl && isSafeHttpUrl(absOrig) && absOrig.endsWith('.mp4')) {
+            bestUrl = absOrig;
+          }
+          if (!isSafeHttpUrl(bestUrl)) return null;
+
+          const metaLanguageRaw = detail.media_language_info ?? detail.media_language ?? r.media_language;
+          const explicitLangs = extractExplicitMetadataLanguages(metaLanguageRaw);
+          if (explicitLangs.some((code) => !isEnglishOrHindiCode(code))) return null;
+          const lang = explicitLangs.find(isEnglishOrHindiCode) || '';
+          if (!lang) return null;
+          if (normTarget && lang !== normTarget) return null;
+          const countryNames = (detail.media_country_info || []).map((x) => x.title).filter(Boolean).join(' ');
+          if (
+            !isEnglishOrHindiCompatible({
+              language: lang,
+              title,
+              overview: `${overview} ${countryNames}`,
+              streamUrl: bestUrl,
+              metadataLanguage: metaLanguageRaw,
+            })
+          ) {
+            return null;
+          }
+
+          const id = `cinemata:${r.friendly_token}`;
+          const candidatePoster = toAbs(detail.poster_url) || toAbs(r.thumbnail_url) || toAbs(detail.thumbnail_url);
+          const poster = isSafeHttpUrl(candidatePoster) ? candidatePoster : null;
+          const durSec = Math.round(r.duration || MIN_FEATURE_MOVIE_SECONDS);
+          const year = r.add_date ? Number.parseInt(r.add_date.slice(0, 4), 10) : NaN;
+
+          standaloneMediaIndex.set(`movie:${id}`, {
+            streamUrl: bestUrl,
+            format: 'mp4',
+            qualityLabel: '720p',
+            durationSeconds: durSec,
+            fileSizeBytes: 0,
+            attributionText: 'Cinemata (Open Cinema)',
+            audioTracks: [lang],
+            subtitles: [],
+            enrichedArchive: true,
+          });
+          return {
+            id,
+            tmdbId: null,
+            title,
+            originalTitle: null,
+            overview,
+            releaseYear: Number.isFinite(year) ? year : null,
+            runtimeMinutes: Math.max(40, Math.round(durSec / 60)),
+            language: lang,
+            posterUrl: poster,
+            backdropUrl: poster,
+            rating: 7.4,
+            cast: [],
+            genres: ['Documentary'],
+            categories: ['Movies'],
+            isPublished: true,
+            isFeatured: false,
+            isTestFixture: false,
+            createdAt: new Date().toISOString(),
+            availability: {
+              playable: true,
+              downloadable: true,
+              licenseType: 'public_domain',
+              attributionText: 'Cinemata',
+              formats: ['mp4'],
+              qualities: ['720p'],
+              maxFileSizeBytes: 0,
+            },
+            subtitleLanguages: [],
+          };
+        } catch {
+          return null;
+        }
+      }),
+    );
+    return items.filter((m): m is MovieItem => m !== null).slice(0, limit);
+  } catch {
+    return [];
+  }
 }
 
 async function fetchAgentReachExaMovies(
@@ -1223,6 +1799,388 @@ async function fetchAgentReachExaMovies(
   }
 }
 
+async function fetchAgentReachExaSeries(
+  query?: string,
+  limit = 5,
+  page = 1,
+  language?: string,
+  yearRange?: string,
+): Promise<SeriesItem[]> {
+  try {
+    const topics = [
+      'site:archive.org/details "Complete Series" OR "Season 1" OR "S01" english tv series',
+      'site:archive.org/details hindi series OR "doordarshan" OR "hindi web series" episodes',
+      'site:archive.org/details animated series complete season episodes english mp4',
+    ];
+    const langHint = language && language !== 'all' ? `${language} ` : '';
+    const yearHint =
+      yearRange === '2020-2026'
+        ? ' 2020..2026'
+        : yearRange === '2010-2019'
+          ? ' 2010..2019'
+          : yearRange === '2000-2009'
+            ? ' 2000..2009'
+            : '';
+    const exaQ = query?.trim()
+      ? `site:archive.org/details ${langHint}${query.trim()}${yearHint} series season episodes`
+      : `${topics[(page - 1) % topics.length]}${yearHint}`;
+    const resp = await fetch('https://mcp.exa.ai/mcp', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: { name: 'web_search_exa', arguments: { query: exaQ, numResults: limit + 4 } },
+      }),
+      signal: AbortSignal.timeout(5500),
+    });
+    if (!resp.ok) return [];
+    const raw = await resp.text();
+    const ids = Array.from(
+      new Set(Array.from(raw.matchAll(/archive\.org\/details\/([a-zA-Z0-9._-]{3,120})/gi)).map((m) => m[1])),
+    ).slice(0, limit + 4);
+
+    const items = await Promise.all(
+      ids.map((ident) =>
+        resolveClientArchiveSeries(ident, {
+          externalRef: `ar-exa-series:${ident}`,
+          attributionLabel: 'Agent-Reach Exa Series / Internet Archive',
+          title: ident.replace(/[_-]+/g, ' '),
+        }),
+      ),
+    );
+    return items.filter((s): s is SeriesItem => s !== null).slice(0, limit);
+  } catch {
+    return [];
+  }
+}
+
+async function fetchWikimediaCommonsSeries(
+  query?: string,
+  limit = 2,
+  page = 1,
+  language?: string,
+): Promise<SeriesItem[]> {
+  const normLang = language && language !== 'all' ? normalizeLanguageCode(language, '') : '';
+  if (normLang && !isEnglishOrHindiCode(normLang)) return [];
+  const seriesPools = [
+    { slug: 'betty-boop', title: 'Betty Boop Animated Series', q: 'filetype:video "Betty Boop"', lang: 'en', genre: 'Animation', year: 1930 },
+    { slug: 'popeye', title: 'Popeye the Sailor Classic Series', q: 'filetype:video "Popeye"', lang: 'en', genre: 'Animation', year: 1933 },
+    { slug: 'sherlock-holmes', title: 'Sherlock Holmes Classic Series', q: 'filetype:video "Sherlock Holmes"', lang: 'en', genre: 'Mystery', year: 1954 },
+    { slug: 'charlie-chaplin', title: 'Charlie Chaplin Complete Collection', q: 'filetype:video "Charlie Chaplin"', lang: 'en', genre: 'Comedy', year: 1916 },
+    { slug: 'laurel-hardy', title: 'Laurel and Hardy Classic Shorts & Series', q: 'filetype:video "Laurel and Hardy"', lang: 'en', genre: 'Comedy', year: 1929 },
+    { slug: 'buster-keaton', title: 'Buster Keaton Classic Series', q: 'filetype:video "Buster Keaton"', lang: 'en', genre: 'Comedy', year: 1922 },
+    { slug: 'looney-tunes', title: 'Looney Tunes Golden Vault', q: 'filetype:video "Looney Tunes" OR "Merrie Melodies"', lang: 'en', genre: 'Animation', year: 1940 },
+    { slug: 'three-stooges', title: 'The Three Stooges Classic Series', q: 'filetype:video "Three Stooges"', lang: 'en', genre: 'Comedy', year: 1934 },
+  ];
+  const pool = normLang ? seriesPools.filter((p) => p.lang === normLang) : seriesPools;
+  if (pool.length === 0) return [];
+  const chosen = query?.trim()
+    ? {
+        slug: query.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 40),
+        title: `${query.trim()} Video Series`,
+        q: `filetype:video ${query.trim()}`,
+        lang: normLang || 'en',
+        genre: 'Drama',
+        year: 1950,
+      }
+    : pool[(page - 1) % pool.length];
+
+  try {
+    const resp = await fetch(
+      `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(chosen.q)}&gsrnamespace=6&gsrlimit=24&prop=videoinfo&viprop=url|size|duration|thumburl&iiurlwidth=800&format=json&origin=*`,
+      { signal: AbortSignal.timeout(5500) },
+    );
+    if (!resp.ok) return [];
+    const data = (await resp.json()) as {
+      query?: {
+        pages?: Record<
+          string,
+          { title?: string; videoinfo?: Array<{ url?: string; size?: number; duration?: number; thumburl?: string }> }
+        >;
+      };
+    };
+    const seriesId = `commons-series:${chosen.slug}`;
+    const seasonId = `${seriesId}:s1`;
+    const episodes: SeriesItem['seasons'][0]['episodes'] = [];
+    for (const p of Object.values(data.query?.pages || {})) {
+      const info = p.videoinfo?.[0];
+      if (!info?.url || !isSafeHttpUrl(info.url)) continue;
+      const lower = info.url.toLowerCase();
+      if (!lower.includes('.webm') && !lower.includes('.mp4')) continue;
+      const durSec = typeof info.duration === 'number' ? Math.round(info.duration) : 0;
+      if (durSec < MIN_SERIES_EPISODE_SECONDS) continue;
+
+      const epTitle = (p.title || `Episode ${episodes.length + 1}`)
+        .replace(/^File:/i, '')
+        .replace(/\.(webm|mp4|ogv)$/i, '')
+        .replace(/[_]+/g, ' ')
+        .trim()
+        .slice(0, 160);
+      if (STRICT_NON_MOVIE_OR_SERIES_RX.test(epTitle)) continue;
+      const epNum = episodes.length + 1;
+      const epId = `${seriesId}:s1ep${epNum}`;
+      const streamUrl = info.url.split('?')[0];
+      const fmt: MediaFormat = lower.includes('.webm') ? 'webm' : 'mp4';
+      const sizeBytes = Number(info.size || 0);
+      const stillUrl = isSafeHttpUrl(info.thumburl) ? info.thumburl : null;
+      standaloneMediaIndex.set(`episode:${epId}`, {
+        streamUrl,
+        format: fmt,
+        qualityLabel: '720p',
+        durationSeconds: durSec,
+        fileSizeBytes: sizeBytes,
+        attributionText: 'Wikimedia Commons (Public Domain)',
+        audioTracks: [chosen.lang],
+        subtitles: [],
+        enrichedArchive: true,
+      });
+      episodes.push({
+        id: epId,
+        seriesId,
+        seasonId,
+        seasonNumber: 1,
+        episodeNumber: epNum,
+        title: epTitle,
+        overview: `${chosen.title}: ${epTitle}.`,
+        runtimeMinutes: Math.max(4, Math.round(durSec / 60)),
+        stillUrl,
+        airDate: null,
+        availability: {
+          playable: true,
+          downloadable: true,
+          licenseType: 'public_domain',
+          attributionText: 'Wikimedia Commons',
+          formats: [fmt],
+          qualities: ['720p'],
+          maxFileSizeBytes: sizeBytes,
+        },
+        subtitleLanguages: [],
+      });
+      if (episodes.length >= 20) break;
+    }
+
+    if (episodes.length < MIN_SERIES_EPISODES) return [];
+    const posterUrl = episodes[0]?.stillUrl || null;
+    return [
+      {
+        id: seriesId,
+        tmdbId: null,
+        title: chosen.title,
+        overview: `${chosen.title} — public-domain episodic series hosted by Wikimedia Commons.`,
+        firstAirYear: chosen.year,
+        language: chosen.lang,
+        posterUrl,
+        backdropUrl: posterUrl,
+        rating: 7.7,
+        cast: [],
+        genres: [chosen.genre, 'Classic'],
+        categories: ['Series'],
+        isPublished: true,
+        isFeatured: false,
+        isTestFixture: false,
+        createdAt: new Date().toISOString(),
+        seasons: [
+          {
+            id: seasonId,
+            seriesId,
+            seasonNumber: 1,
+            title: 'Season 1',
+            overview: '',
+            posterUrl,
+            episodes,
+          },
+        ],
+      },
+    ].slice(0, limit);
+  } catch {
+    return [];
+  }
+}
+
+async function fetchCinemataSeries(
+  query?: string,
+  limit = 3,
+  page = 1,
+  language?: string,
+): Promise<SeriesItem[]> {
+  const targetLang = language && language !== 'all' ? normalizeLanguageCode(language, '') : '';
+  if (targetLang && !isEnglishOrHindiCode(targetLang)) return [];
+  try {
+    const qParam = query?.trim() ? `&q=${encodeURIComponent(query.trim())}` : '';
+    const listResp = await fetch(`https://cinemata.org/api/v1/playlists?page=${Math.max(1, page)}${qParam}`, {
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!listResp.ok) return [];
+    const listJson = (await listResp.json()) as {
+      results?: Array<{
+        uid: string;
+        title?: string;
+        description?: string;
+        media_count?: number;
+        api_url?: string;
+        thumbnail_url?: string;
+        add_date?: string;
+      }>;
+    };
+    const multi = (listJson.results || [])
+      .filter((p) => (p.media_count || 0) >= MIN_SERIES_EPISODES && p.api_url)
+      .slice(0, limit + 3);
+    const out: SeriesItem[] = [];
+    for (const pl of multi) {
+      try {
+        const plTitle = (pl.title || 'Cinemata Series').trim().slice(0, 180);
+        const plOverview = stripHtml(pl.description || `Curated series "${plTitle}" on Cinemata.`).slice(0, 500);
+        if (STRICT_NON_MOVIE_OR_SERIES_RX.test(`${plTitle} ${plOverview}`)) continue;
+        const plUrl = pl.api_url!.startsWith('http') ? pl.api_url! : `https://cinemata.org${pl.api_url}`;
+        if (!isSafeHttpUrl(plUrl)) continue;
+        const detResp = await fetch(plUrl, { signal: AbortSignal.timeout(4000) });
+        if (!detResp.ok) continue;
+        const det = (await detResp.json()) as {
+          playlist_media?: Array<{ friendly_token: string; title?: string; summary?: string; duration?: number; thumbnail_url?: string }>;
+        };
+        const items = (det.playlist_media || []).filter((m) => m.friendly_token && (m.duration || 0) >= MIN_SERIES_EPISODE_SECONDS).slice(0, 14);
+        if (items.length < MIN_SERIES_EPISODES) continue;
+
+        const toAbs = (p?: string | null) => {
+          if (!p) return null;
+          return p.startsWith('http') ? p : `https://cinemata.org${p.startsWith('/') ? '' : '/'}${p}`;
+        };
+        const seriesId = `cinemata-series:${pl.uid}`;
+        const seasonId = `${seriesId}:s1`;
+        const episodes: SeriesItem['seasons'][0]['episodes'] = [];
+        let detectedLang = targetLang || '';
+        for (const item of items) {
+          const epResp = await fetch(`https://cinemata.org/api/v1/media/${encodeURIComponent(item.friendly_token)}`, {
+            signal: AbortSignal.timeout(3500),
+          }).catch(() => null);
+          if (!epResp || !epResp.ok) continue;
+          const epDetail = (await epResp.json()) as {
+            media_language_info?: Array<{ title?: string }> | string;
+            media_language?: Array<{ title?: string }> | string | null;
+            media_country_info?: Array<{ title?: string }>;
+            duration?: number;
+            original_media_url?: string | null;
+            encodings_info?: Record<string, Record<string, { url?: string }>>;
+          };
+          const metaLangRaw = epDetail.media_language_info ?? epDetail.media_language;
+          const explicitLangs = extractExplicitMetadataLanguages(metaLangRaw);
+          if (explicitLangs.some((code) => !isEnglishOrHindiCode(code))) continue;
+          const epLang = explicitLangs.find(isEnglishOrHindiCode) || '';
+          if (!epLang) continue;
+          if (targetLang && epLang !== targetLang) continue;
+          if (!detectedLang) detectedLang = epLang;
+          const mp4Url =
+            toAbs(epDetail.encodings_info?.['720']?.h264?.url) ||
+            toAbs(epDetail.encodings_info?.['480']?.h264?.url) ||
+            toAbs(epDetail.encodings_info?.['1080']?.h264?.url) ||
+            toAbs(epDetail.encodings_info?.['360']?.h264?.url) ||
+            (epDetail.original_media_url && /\.mp4($|\?)/i.test(epDetail.original_media_url)
+              ? toAbs(epDetail.original_media_url)
+              : null);
+          if (!isSafeHttpUrl(mp4Url)) continue;
+
+          const durSec = Math.round(epDetail.duration || item.duration || MIN_SERIES_EPISODE_SECONDS);
+          const epTitle = (item.title || `Episode ${episodes.length + 1}`).trim().slice(0, 160);
+          const countryNames = (epDetail.media_country_info || []).map((x) => x.title).filter(Boolean).join(' ');
+          if (
+            !isEnglishOrHindiCompatible({
+              language: epLang,
+              title: epTitle,
+              overview: `${item.summary || ''} ${countryNames}`,
+              streamUrl: mp4Url,
+              metadataLanguage: metaLangRaw,
+            })
+          ) {
+            continue;
+          }
+          const epNum = episodes.length + 1;
+          const epId = `${seriesId}:s1ep${epNum}`;
+          const itemThumb = toAbs(item.thumbnail_url);
+          const stillUrl = isSafeHttpUrl(itemThumb) ? itemThumb : null;
+          standaloneMediaIndex.set(`episode:${epId}`, {
+            streamUrl: mp4Url,
+            format: 'mp4',
+            qualityLabel: '720p',
+            durationSeconds: durSec,
+            fileSizeBytes: 0,
+            attributionText: 'Cinemata (Open Cinema)',
+            audioTracks: [epLang],
+            subtitles: [],
+            enrichedArchive: true,
+          });
+          episodes.push({
+            id: epId,
+            seriesId,
+            seasonId,
+            seasonNumber: 1,
+            episodeNumber: epNum,
+            title: epTitle,
+            overview: stripHtml(item.summary || `${plTitle} — ${epTitle}`).slice(0, 400),
+            runtimeMinutes: Math.max(4, Math.round(durSec / 60)),
+            stillUrl,
+            airDate: null,
+            availability: {
+              playable: true,
+              downloadable: true,
+              licenseType: 'public_domain',
+              attributionText: 'Cinemata',
+              formats: ['mp4'],
+              qualities: ['720p'],
+              maxFileSizeBytes: 0,
+            },
+            subtitleLanguages: [],
+          });
+        }
+        if (episodes.length < MIN_SERIES_EPISODES) continue;
+        const lang = detectedLang || 'en';
+        const plThumb = toAbs(pl.thumbnail_url);
+        const posterUrl = isSafeHttpUrl(plThumb) ? plThumb : episodes[0]?.stillUrl || null;
+        const yr = pl.add_date ? Number.parseInt(pl.add_date.slice(0, 4), 10) : NaN;
+        out.push({
+          id: seriesId,
+          tmdbId: null,
+          title: plTitle,
+          overview: plOverview,
+          firstAirYear: Number.isFinite(yr) ? yr : null,
+          language: lang,
+          posterUrl,
+          backdropUrl: posterUrl,
+          rating: 7.5,
+          cast: [],
+          genres: ['Documentary'],
+          categories: ['Series'],
+          isPublished: true,
+          isFeatured: false,
+          isTestFixture: false,
+          createdAt: new Date().toISOString(),
+          seasons: [
+            {
+              id: seasonId,
+              seriesId,
+              seasonNumber: 1,
+              title: 'Season 1',
+              overview: '',
+              posterUrl,
+              episodes,
+            },
+          ],
+        });
+        if (out.length >= limit) break;
+      } catch {
+        // Next playlist
+      }
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
 export async function scrapeStandaloneCatalog(
   query?: string,
   page = 1,
@@ -1247,7 +2205,18 @@ export async function scrapeStandaloneCatalog(
       series: cachedStandaloneCatalog.series,
       addedMovies: 0,
       addedSeries: 0,
-      sourcesChecked: ['Internet Archive', 'Internet Archive TV', 'WikiFlix', 'Agent-Reach Exa'],
+      sourcesChecked: [
+        'Internet Archive',
+        'Internet Archive Hindi',
+        'Internet Archive TV',
+        'Internet Archive Hindi TV',
+        'WikiFlix',
+        'Wikimedia Commons Series',
+        'Cinemata',
+        'Cinemata Series',
+        'Agent-Reach Exa',
+        'Agent-Reach Exa Series',
+      ],
       sourceCounts: {
         internetArchiveMovies: 0,
         internetArchiveSeries: 0,
@@ -1257,52 +2226,88 @@ export async function scrapeStandaloneCatalog(
     };
   }
 
-  const [iaMovies, wikiFlixMovies, exaMovies, iaSeries] = await Promise.allSettled([
-    fetchArchiveMovies(query, 8, page, normLang || undefined, yearRange),
-    fetchWikiFlixMovies(query, 5, page, normLang || undefined),
-    fetchAgentReachExaMovies(query, 5, page, normLang || undefined, yearRange),
-    fetchArchiveSeries(query, 5, page, normLang || undefined, yearRange),
+  const [
+    iaMovies,
+    iaHiMovies,
+    wikiFlixMovies,
+    cinemataMovies,
+    exaMovies,
+    iaSeries,
+    iaHiSeries,
+    exaSeries,
+    commonsSeries,
+    cinemataSeries,
+  ] = await Promise.allSettled([
+    fetchArchiveMovies(query, 10, page, normLang || undefined, yearRange),
+    fetchArchiveHindiMovies(query, 6, page, normLang || undefined, yearRange),
+    fetchWikiFlixMovies(query, 8, page, normLang || undefined),
+    fetchCinemataMovies(query, 6, page, normLang || undefined),
+    fetchAgentReachExaMovies(query, 6, page, normLang || undefined, yearRange),
+    fetchArchiveSeries(query, 7, page, normLang || undefined, yearRange),
+    fetchArchiveHindiSeries(query, 5, page, normLang || undefined, yearRange),
+    fetchAgentReachExaSeries(query, 5, page, normLang || undefined, yearRange),
+    fetchWikimediaCommonsSeries(query, 2, page, normLang || undefined),
+    fetchCinemataSeries(query, 3, page, normLang || undefined),
   ]);
 
   const iaMoviesList = iaMovies.status === 'fulfilled' ? iaMovies.value : [];
+  const iaHiMoviesList = iaHiMovies.status === 'fulfilled' ? iaHiMovies.value : [];
   const wikiFlixList = wikiFlixMovies.status === 'fulfilled' ? wikiFlixMovies.value : [];
+  const cinemataList = cinemataMovies.status === 'fulfilled' ? cinemataMovies.value : [];
   const exaMoviesList = exaMovies.status === 'fulfilled' ? exaMovies.value : [];
   const iaSeriesList = iaSeries.status === 'fulfilled' ? iaSeries.value : [];
+  const iaHiSeriesList = iaHiSeries.status === 'fulfilled' ? iaHiSeries.value : [];
+  const exaSeriesList = exaSeries.status === 'fulfilled' ? exaSeries.value : [];
+  const commonsSeriesList = commonsSeries.status === 'fulfilled' ? commonsSeries.value : [];
+  const cinemataSeriesList = cinemataSeries.status === 'fulfilled' ? cinemataSeries.value : [];
 
-  const rawLiveMovies = [...iaMoviesList, ...wikiFlixList, ...exaMoviesList];
+  const rawLiveMovies = [...iaMoviesList, ...iaHiMoviesList, ...wikiFlixList, ...cinemataList, ...exaMoviesList];
   const liveMovies = rawLiveMovies.filter((m) => isStrictEnHiCatalogMovie(m));
-  const liveSeries = iaSeriesList.filter((s) => isStrictEnHiCatalogSeries(s));
+  const rawLiveSeries = [...iaSeriesList, ...iaHiSeriesList, ...exaSeriesList, ...commonsSeriesList, ...cinemataSeriesList];
+  const liveSeries = rawLiveSeries.filter((s) => isStrictEnHiCatalogSeries(s));
 
   const sourcesChecked: string[] = [];
   if (iaMovies.status === 'fulfilled') sourcesChecked.push('Internet Archive');
+  if (iaHiMovies.status === 'fulfilled' && iaHiMoviesList.length > 0) sourcesChecked.push('Internet Archive Hindi');
   if (iaSeries.status === 'fulfilled') sourcesChecked.push('Internet Archive TV');
+  if (iaHiSeries.status === 'fulfilled' && iaHiSeriesList.length > 0) sourcesChecked.push('Internet Archive Hindi TV');
+  if (commonsSeries.status === 'fulfilled' && commonsSeriesList.length > 0) sourcesChecked.push('Wikimedia Commons Series');
+  if (cinemataSeries.status === 'fulfilled' && cinemataSeriesList.length > 0) sourcesChecked.push('Cinemata Series');
   if (wikiFlixMovies.status === 'fulfilled') sourcesChecked.push('WikiFlix');
+  if (cinemataMovies.status === 'fulfilled' && cinemataList.length > 0) sourcesChecked.push('Cinemata');
   if (exaMovies.status === 'fulfilled') sourcesChecked.push('Agent-Reach Exa');
+  if (exaSeries.status === 'fulfilled' && exaSeriesList.length > 0) sourcesChecked.push('Agent-Reach Exa Series');
 
   const sourceCounts = {
-    internetArchiveMovies: iaMoviesList.length,
-    internetArchiveSeries: iaSeriesList.length,
-    wikiFlix: wikiFlixList.length,
-    agentReachExa: exaMoviesList.length,
+    internetArchiveMovies: iaMoviesList.length + iaHiMoviesList.length,
+    internetArchiveSeries: iaSeriesList.length + iaHiSeriesList.length + commonsSeriesList.length + cinemataSeriesList.length,
+    wikiFlix: wikiFlixList.length + cinemataList.length,
+    agentReachExa: exaMoviesList.length + exaSeriesList.length,
   };
 
   // Always fold newly discovered items into cachedStandaloneCatalog so they remain browsable across tabs
   const seedFallback = cachedStandaloneCatalog ? null : await getBundledSeedCatalog().catch(() => null);
   const baseMovies = cachedStandaloneCatalog?.movies || seedFallback?.movies || [];
   const baseSeries = cachedStandaloneCatalog?.series || seedFallback?.series || [];
+  const seenMovieKeys = new Set(baseMovies.map((m) => normalizeClientTitleKey(m.title, m.language)));
   const allMovies = [...baseMovies];
   let addedMovies = 0;
   for (const m of liveMovies) {
-    if (!allMovies.some((x) => x.id === m.id)) {
+    const tKey = normalizeClientTitleKey(m.title, m.language);
+    if (!allMovies.some((x) => x.id === m.id) && !seenMovieKeys.has(tKey)) {
       allMovies.push(m);
+      seenMovieKeys.add(tKey);
       addedMovies += 1;
     }
   }
+  const seenSeriesKeys = new Set(baseSeries.map((s) => normalizeClientTitleKey(s.title, s.language)));
   const allSeries = [...baseSeries];
   let addedSeries = 0;
   for (const s of liveSeries) {
-    if (!allSeries.some((x) => x.id === s.id)) {
+    const tKey = normalizeClientTitleKey(s.title, s.language);
+    if (!allSeries.some((x) => x.id === s.id) && !seenSeriesKeys.has(tKey)) {
       allSeries.push(s);
+      seenSeriesKeys.add(tKey);
       addedSeries += 1;
     }
   }
