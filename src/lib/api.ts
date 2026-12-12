@@ -874,6 +874,15 @@ export function compareSemverVersions(a: string, b: string): number {
   return 0;
 }
 
+export function isStagedVersionReady(
+  readyVersion: string | undefined | null,
+  targetVersion: string,
+): boolean {
+  const ready = readyVersion?.trim();
+  if (!ready || ready.toLowerCase() === 'latest') return true;
+  return compareSemverVersions(ready, targetVersion) >= 0;
+}
+
 export type AutoUpdateAction =
   | 'none'
   | 'start_download'
@@ -893,9 +902,9 @@ export function evaluateAutoUpdateAction(
 
   if (check.updateKind === 'ota_web' && check.webBundleDownloadUrl) {
     if (progress?.status === 'ota_ready') {
-      const readyVer = progress.readyVersion || '';
-      const isStagedLatest = !readyVer || compareSemverVersions(readyVer, check.latestVersion) >= 0;
-      return isStagedLatest ? 'apply_ota_reload' : 'start_ota_download';
+      return isStagedVersionReady(progress.readyVersion, check.latestVersion)
+        ? 'apply_ota_reload'
+        : 'start_ota_download';
     }
     if (progress?.status === 'downloading' || progress?.status === 'verifying') {
       return 'poll_progress';
@@ -907,10 +916,7 @@ export function evaluateAutoUpdateAction(
     return 'none';
   }
   if (progress?.status === 'ready') {
-    const readyVer = progress.readyVersion || '';
-    const isDownloadedLatest =
-      !readyVer || compareSemverVersions(readyVer, check.latestVersion) >= 0;
-    if (isDownloadedLatest) {
+    if (isStagedVersionReady(progress.readyVersion, check.latestVersion)) {
       if (dismissedVersion && compareSemverVersions(dismissedVersion, check.latestVersion) >= 0) {
         return 'none';
       }

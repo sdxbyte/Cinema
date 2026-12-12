@@ -48,7 +48,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { findActiveCues, parseVttCues } from '../../src/lib/subtitle-cues.ts';
 import { computeDeterministicRecommendations } from '../../src/lib/recommendations.ts';
-import { compareSemverVersions, evaluateAutoUpdateAction } from '../../src/lib/api.ts';
+import {
+  compareSemverVersions,
+  evaluateAutoUpdateAction,
+  isStagedVersionReady,
+} from '../../src/lib/api.ts';
 import {
   buildContentShareUrl,
   buildRecommendationShareUrl,
@@ -1614,5 +1618,52 @@ describe('Deterministic Recommendations, SQLite Migrations & Semver Updater Help
     } finally {
       globalThis.fetch = prevFetch;
     }
+  });
+
+  it('recognizes staged APK and OTA versions including generic "latest" fallback cleanly', () => {
+    expect(isStagedVersionReady(null, '1.0.40')).toBe(true);
+    expect(isStagedVersionReady(undefined, '1.0.40')).toBe(true);
+    expect(isStagedVersionReady('latest', '1.0.40')).toBe(true);
+    expect(isStagedVersionReady('1.0.40', '1.0.40')).toBe(true);
+    expect(isStagedVersionReady('v1.0.41', '1.0.40')).toBe(true);
+    expect(isStagedVersionReady('1.0.39', '1.0.40')).toBe(false);
+
+    const check = {
+      currentVersionName: '1.0.38',
+      currentVersionCode: 38,
+      latestVersion: '1.0.40',
+      updateAvailable: true,
+      updateKind: 'apk' as const,
+      releaseNotes: '',
+      releaseUrl: 'https://github.com/sdxbyte/Cinema/releases/latest',
+      apkDownloadUrl: 'https://github.com/sdxbyte/Cinema/releases/download/v1.0.40/cinema-universal.apk',
+      apkSizeBytes: 14_000_000,
+    };
+
+    expect(
+      evaluateAutoUpdateAction(check, {
+        status: 'ready',
+        bytesDownloaded: 14_000_000,
+        totalBytes: 14_000_000,
+        percent: 100,
+        readyVersion: 'latest',
+        updateKind: 'apk',
+      }),
+    ).toBe('prompt_install');
+
+    expect(
+      evaluateAutoUpdateAction(
+        check,
+        {
+          status: 'ready',
+          bytesDownloaded: 14_000_000,
+          totalBytes: 14_000_000,
+          percent: 100,
+          readyVersion: '1.0.40',
+          updateKind: 'apk',
+        },
+        '1.0.40',
+      ),
+    ).toBe('none');
   });
 });

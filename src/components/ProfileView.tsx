@@ -26,7 +26,7 @@ import type {
   UserPreferences,
 } from '../../packages/shared/src/types.ts';
 import { getLanguageLabel } from '../../services/metadata/src/language-utils.ts';
-import { cinemaApi, compareSemverVersions } from '../lib/api.ts';
+import { cinemaApi, isStagedVersionReady } from '../lib/api.ts';
 import type { HouseholdProfile } from '../lib/profiles.ts';
 import { exportCinemaLibraryBackup, restoreCinemaLibraryBackup } from '../lib/recommendations.ts';
 import { getPublicShareOrigin } from '../lib/routing.ts';
@@ -99,6 +99,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     versionCode: 1,
   });
   const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [installingApk, setInstallingApk] = useState(false);
   const [updateCheck, setUpdateCheck] = useState<GitHubUpdateCheck | null>(null);
   const [updateProgress, setUpdateProgress] = useState<GitHubUpdateProgress | null>(null);
   const [updateError, setUpdateError] = useState<string | null>(null);
@@ -152,9 +153,22 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         setUpdateError(detail.message);
       }
     };
+    const onAppResume = () => {
+      if (!nativeBridge) return;
+      nativeBridge
+        .getGitHubUpdateProgress()
+        .then((prog) => {
+          if (prog.status !== 'idle') setUpdateProgress(prog);
+        })
+        .catch(() => {});
+    };
     window.addEventListener('cinema:install-result', onInstallResult);
-    return () => window.removeEventListener('cinema:install-result', onInstallResult);
-  }, []);
+    window.addEventListener('cinema:app-resume', onAppResume);
+    return () => {
+      window.removeEventListener('cinema:install-result', onInstallResult);
+      window.removeEventListener('cinema:app-resume', onAppResume);
+    };
+  }, [nativeBridge]);
 
   const handleCheckUpdates = async () => {
     setCheckingUpdate(true);
@@ -175,17 +189,28 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   };
 
   const handleInstallApk = async () => {
-    if (!nativeBridge) return;
+    if (!nativeBridge || installingApk) return;
     setUpdateError(null);
+    setInstallingApk(true);
     try {
       const res = await nativeBridge.installGitHubUpdate();
-      if (!res.started && res.reason === 'permission_required') {
-        setBackupNotice('Allow "Install unknown apps" for CINEMA in Android Settings, then return to install automatically.');
-      } else if (!res.started && res.reason === 'no_apk_downloaded') {
+      if (res.started) {
+        setBackupNotice(
+          'Android installer opened. If no prompt appeared on your device, tap Open APK in Browser below.',
+        );
+      } else if (res.reason === 'permission_required') {
+        setBackupNotice(
+          'Allow "Install unknown apps" for CINEMA in Android Settings, then return to install automatically.',
+        );
+      } else if (res.reason === 'no_apk_downloaded') {
         setUpdateError('No downloaded APK found. Tap Download & Install APK to fetch from GitHub.');
+      } else {
+        setUpdateError(`Installer did not launch (${res.reason || 'unknown'}). Use Open APK in Browser below.`);
       }
     } catch (err) {
       setUpdateError(err instanceof Error ? err.message : 'APK installation could not be launched.');
+    } finally {
+      setInstallingApk(false);
     }
   };
 
@@ -534,14 +559,26 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                   Signature and SHA-256 verified on device. Ready to install cleanly.
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={handleInstallApk}
-                className="inline-flex min-h-[42px] items-center gap-1.5 rounded-md bg-emerald-500 px-4 py-2 text-xs font-bold text-black hover:bg-emerald-400"
-              >
-                <ShieldCheck className="h-4 w-4" />
-                Install Verified Update
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={installingApk}
+                  onClick={handleInstallApk}
+                  className="inline-flex min-h-[42px] items-center gap-1.5 rounded-md bg-emerald-500 px-4 py-2 text-xs font-bold text-black hover:bg-emerald-400 disabled:opacity-60"
+                >
+                  <ShieldCheck className="h-4 w-4" />
+                  {installingApk ? 'Opening Installer...' : 'Install Verified Update'}
+                </button>
+                <a
+                  href="https://github.com/sdxbyte/Cinema/releases/latest/download/cinema-universal.apk"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex min-h-[42px] items-center gap-1.5 rounded-md border border-white/15 bg-white/5 px-3 py-2 text-xs font-medium text-zinc-200 hover:bg-white/10"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                  Open APK in Browser
+                </a>
+              </div>
             </div>
           )}
 
@@ -616,12 +653,10 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 {nativeBridge ? (() => {
                   const isReadyForLatest =
                     updateProgress?.status === 'ready' &&
-                    (!updateProgress.readyVersion ||
-                      compareSemverVersions(updateProgress.readyVersion, updateCheck.latestVersion) >= 0);
+                    isStagedVersionReady(updateProgress.readyVersion, updateCheck.latestVersion);
                   const isOtaReadyForLatest =
                     updateProgress?.status === 'ota_ready' &&
-                    (!updateProgress.readyVersion ||
-                      compareSemverVersions(updateProgress.readyVersion, updateCheck.latestVersion) >= 0);
+                    isStagedVersionReady(updateProgress.readyVersion, updateCheck.latestVersion);
                   const isBusy =
                     updateProgress?.status === 'downloading' || updateProgress?.status === 'verifying';
 
@@ -638,14 +673,28 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                         </button>
                       )}
                       {isReadyForLatest && (
-                        <button
-                          type="button"
-                          onClick={handleInstallApk}
-                          className="inline-flex min-h-[42px] items-center gap-1.5 rounded-md bg-emerald-500 px-4 py-2 text-xs font-bold text-black hover:bg-emerald-400"
-                        >
-                          <ShieldCheck className="h-4 w-4" />
-                          Install Verified APK
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            disabled={installingApk}
+                            onClick={handleInstallApk}
+                            className="inline-flex min-h-[42px] items-center gap-1.5 rounded-md bg-emerald-500 px-4 py-2 text-xs font-bold text-black hover:bg-emerald-400 disabled:opacity-60"
+                          >
+                            <ShieldCheck className="h-4 w-4" />
+                            {installingApk ? 'Opening Installer...' : 'Install Verified APK'}
+                          </button>
+                          {updateCheck.apkDownloadUrl && (
+                            <a
+                              href={updateCheck.apkDownloadUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex min-h-[42px] items-center gap-1.5 rounded-md border border-white/15 bg-white/5 px-3.5 py-2 text-xs font-medium text-zinc-200 hover:bg-white/10"
+                            >
+                              <ExternalLink className="h-3.5 w-3.5" />
+                              Open APK in Browser
+                            </a>
+                          )}
+                        </>
                       )}
                       {updateCheck.updateAvailable &&
                         updateCheck.updateKind === 'ota_web' &&

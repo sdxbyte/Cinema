@@ -1,6 +1,7 @@
 package com.sdxbyte.cinema
 
 import android.app.Activity
+import android.app.ActivityOptions
 import android.app.PendingIntent
 import android.content.ClipData
 import android.content.Context
@@ -22,7 +23,9 @@ import java.lang.ref.WeakReference
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import java.util.zip.ZipInputStream
 
@@ -743,6 +746,28 @@ object CinemaUpdater {
         return mem
     }
 
+    private fun runOnMainThreadSync(block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            block()
+            return
+        }
+        val latch = CountDownLatch(1)
+        val errRef = AtomicReference<Throwable?>(null)
+        mainHandler.post {
+            try {
+                block()
+            } catch (t: Throwable) {
+                errRef.set(t)
+            } finally {
+                latch.countDown()
+            }
+        }
+        if (!latch.await(5, TimeUnit.SECONDS)) {
+            throw IllegalStateException("Timed out waiting for Android UI thread to launch installer")
+        }
+        errRef.get()?.let { throw it }
+    }
+
     fun installDownloadedApk(context: Context, activity: Activity? = null): Pair<Boolean, String> {
         val appContext = context.applicationContext
         val apkFile = File(getUpdateDir(appContext), UPDATE_APK_FILENAME)
@@ -753,38 +778,75 @@ object CinemaUpdater {
 
         verifyDownloadedApkArchive(appContext, apkFile)
 
+        val usableActivity = activity?.takeUnless { it.isFinishing || it.isDestroyed }
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !appContext.packageManager.canRequestPackageInstalls()) {
             setPendingInstallRetry(appContext, true)
-            val permIntent = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES).apply {
-                data = Uri.parse("package:${appContext.packageName}")
-                if (activity == null) {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            runOnMainThreadSync {
+                val permIntent = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES).apply {
+                    data = Uri.parse("package:${appContext.packageName}")
+                    if (usableActivity == null) {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                }
+                try {
+                    (usableActivity ?: appContext).startActivity(permIntent)
+                } catch (_: Exception) {
+                    val detailsIntent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                        data = Uri.parse("package:${appContext.packageName}")
+                        if (usableActivity == null) {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                    }
+                    (usableActivity ?: appContext).startActivity(detailsIntent)
                 }
             }
-            (activity ?: appContext).startActivity(permIntent)
             return false to "permission_required"
         }
 
         setPendingInstallRetry(appContext, false)
 
-        if (activity != null) {
-            val activityRef = WeakReference(activity)
-            executor.execute {
-                val ok = tryInstallViaPackageInstaller(appContext, activityRef, apkFile)
-                if (!ok) {
-                    mainHandler.post {
-                        try {
-                            launchFileProviderInstaller(appContext, activityRef.get(), apkFile)
-                        } catch (_: Exception) {
-                        }
-                    }
-                }
+        // Primary path: launch Android's standard FileProvider package installer directly on the UI thread.
+        // This immediately shows the OS "Update / Install" system dialog across Android 7-16 and all OEM ROMs
+        // without PendingIntent Background Activity Launch (BAL) drops or singleTask Intent swallowing.
+        var fileProviderErr: Exception? = null
+        try {
+            runOnMainThreadSync {
+                launchFileProviderInstaller(appContext, usableActivity, apkFile)
             }
             return true to "installer_launched"
+        } catch (err: Exception) {
+            fileProviderErr = err
         }
 
-        launchFileProviderInstaller(appContext, null, apkFile)
-        return true to "installer_launched"
+        // Secondary fallback: PackageInstaller Session API with API 34+ BAL opt-in
+        if (usableActivity != null) {
+            val activityRef = WeakReference(usableActivity)
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                executor.execute {
+                    tryInstallViaPackageInstaller(appContext, activityRef, apkFile)
+                }
+                return true to "installer_launched"
+            }
+            val fallbackLatch = CountDownLatch(1)
+            val fallbackOk = AtomicReference(false)
+            executor.execute {
+                try {
+                    fallbackOk.set(tryInstallViaPackageInstaller(appContext, activityRef, apkFile))
+                } finally {
+                    fallbackLatch.countDown()
+                }
+            }
+            fallbackLatch.await(8, TimeUnit.SECONDS)
+            if (fallbackOk.get()) {
+                return true to "installer_launched"
+            }
+        }
+
+        throw IllegalStateException(
+            fileProviderErr?.message?.takeIf { it.isNotBlank() }
+                ?: "Unable to open Android APK installer on this device"
+        )
     }
 
     fun retryPendingInstallIfPermitted(context: Context, activity: Activity? = null): Boolean {
@@ -793,13 +855,14 @@ object CinemaUpdater {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !appContext.packageManager.canRequestPackageInstalls()) {
             return false
         }
-        return try {
-            val (started, _) = installDownloadedApk(appContext, activity)
-            started
-        } catch (_: Exception) {
-            setPendingInstallRetry(appContext, false)
-            false
+        mainHandler.post {
+            try {
+                installDownloadedApk(appContext, activity)
+            } catch (_: Exception) {
+                setPendingInstallRetry(appContext, false)
+            }
         }
+        return true
     }
 
     /**
@@ -878,7 +941,7 @@ object CinemaUpdater {
                 setAppPackageName(appContext.packageName)
                 setSize(apkFile.length())
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
+                    setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_REQUIRED)
                 }
             }
             val sessionId = pi.createSession(params)
@@ -903,7 +966,15 @@ object CinemaUpdater {
                 val flags = PendingIntent.FLAG_UPDATE_CURRENT or
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
                 val hostCtx: Context = activityRef.get() ?: appContext
-                val pendingIntent = PendingIntent.getActivity(hostCtx, sessionId, callbackIntent, flags)
+                val pendingIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    val opts = ActivityOptions.makeBasic()
+                        .setPendingIntentCreatorBackgroundActivityStartMode(
+                            ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
+                        )
+                    PendingIntent.getActivity(hostCtx, sessionId, callbackIntent, flags, opts.toBundle())
+                } else {
+                    PendingIntent.getActivity(hostCtx, sessionId, callbackIntent, flags)
+                }
                 session.commit(pendingIntent.intentSender)
             } finally {
                 session.close()
@@ -916,18 +987,20 @@ object CinemaUpdater {
 
     private fun launchFileProviderInstaller(appContext: Context, activity: Activity?, apkFile: File) {
         val uri = FileProvider.getUriForFile(appContext, "${appContext.packageName}.fileprovider", apkFile)
+        val launcher: Context = activity ?: appContext
+        val needsNewTask = activity == null || activity.isFinishing || activity.isDestroyed
+
         val viewIntent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, "application/vnd.android.package-archive")
             clipData = ClipData.newRawUri("CINEMA Update APK", uri)
             putExtra(Intent.EXTRA_NOT_UNKNOWN_SOURCE, true)
-            putExtra(Intent.EXTRA_RETURN_RESULT, false)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            if (activity == null) {
+            if (needsNewTask) {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
         }
         try {
-            (activity ?: appContext).startActivity(viewIntent)
+            launcher.startActivity(viewIntent)
         } catch (_: Exception) {
             @Suppress("DEPRECATION")
             val fallbackIntent = Intent(Intent.ACTION_INSTALL_PACKAGE).apply {
@@ -935,11 +1008,11 @@ object CinemaUpdater {
                 clipData = ClipData.newRawUri("CINEMA Update APK", uri)
                 putExtra(Intent.EXTRA_NOT_UNKNOWN_SOURCE, true)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                if (activity == null) {
+                if (needsNewTask) {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
             }
-            (activity ?: appContext).startActivity(fallbackIntent)
+            launcher.startActivity(fallbackIntent)
         }
     }
 

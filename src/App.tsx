@@ -6,6 +6,7 @@ import {
   ChevronDown,
   Clapperboard,
   Download,
+  ExternalLink,
   Heart,
   Home,
   RefreshCw,
@@ -266,9 +267,12 @@ export default function App() {
     version: string;
     releaseNotes: string;
     releaseUrl: string;
+    apkDownloadUrl?: string;
     sizeBytes: number;
     error?: string;
     needsPermission?: boolean;
+    installing?: boolean;
+    installerLaunched?: boolean;
   } | null>(null);
   const dismissedUpdateVersionRef = useRef<string | null>(null);
   const appliedOtaVersionRef = useRef<string | null>(null);
@@ -492,6 +496,7 @@ export default function App() {
           version: prog.readyVersion,
           releaseNotes: '',
           releaseUrl: 'https://github.com/sdxbyte/Cinema/releases/latest',
+          apkDownloadUrl: 'https://github.com/sdxbyte/Cinema/releases/latest/download/cinema-universal.apk',
           sizeBytes: prog.totalBytes || 0,
         });
       }
@@ -535,6 +540,7 @@ export default function App() {
             version: check.latestVersion,
             releaseNotes: check.releaseNotes,
             releaseUrl: check.releaseUrl,
+            apkDownloadUrl: check.apkDownloadUrl,
             sizeBytes: check.apkSizeBytes,
           });
         }
@@ -587,6 +593,7 @@ export default function App() {
                 version: targetVer,
                 releaseNotes: check?.releaseNotes || '',
                 releaseUrl: check?.releaseUrl || 'https://github.com/sdxbyte/Cinema/releases/latest',
+                apkDownloadUrl: check?.apkDownloadUrl,
                 sizeBytes: check?.apkSizeBytes || prog.totalBytes || 0,
               });
             }
@@ -626,6 +633,7 @@ export default function App() {
       version: targetVer,
       releaseNotes: check?.releaseNotes || '',
       releaseUrl: check?.releaseUrl || 'https://github.com/sdxbyte/Cinema/releases/latest',
+      apkDownloadUrl: check?.apkDownloadUrl,
       sizeBytes: check?.apkSizeBytes || autoUpdateProgress.totalBytes || 0,
     });
   }, [playerSession, autoUpdateProgress, autoUpdatePrompt, triggerOtaHotReload]);
@@ -3145,6 +3153,12 @@ export default function App() {
               </p>
             )}
 
+            {autoUpdatePrompt.installerLaunched && !autoUpdatePrompt.error && (
+              <p className="text-xs text-emerald-300 bg-emerald-500/10 border border-emerald-500/30 rounded-lg px-3 py-2">
+                Android installer opened. Follow the system prompt to finish updating—or use Open APK in Browser below if your device blocks in-app installers.
+              </p>
+            )}
+
             {autoUpdateProgress?.signatureMismatch && !autoUpdatePrompt.error && (
               <p className="text-xs text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-lg px-3 py-2">
                 Note: This APK uses a different signing key than your older install. If Android blocks the in-place update, uninstall the older build once and install this APK.
@@ -3155,19 +3169,55 @@ export default function App() {
               <p className="text-xs text-[#e50914]">{autoUpdatePrompt.error}</p>
             )}
 
-            <div className="flex items-center gap-2.5 pt-1">
+            <div className="flex flex-wrap items-center gap-2.5 pt-1">
               <button
                 type="button"
+                disabled={Boolean(autoUpdatePrompt.installing)}
                 onClick={async () => {
                   const bridge = getNativeMedia3Bridge();
                   if (!bridge) return;
+                  setAutoUpdatePrompt((prev) =>
+                    prev ? { ...prev, installing: true, error: undefined } : prev,
+                  );
                   try {
                     const res = await bridge.installGitHubUpdate();
                     if (res.started) {
-                      setAutoUpdatePrompt(null);
+                      setAutoUpdatePrompt((prev) =>
+                        prev
+                          ? {
+                              ...prev,
+                              installing: false,
+                              needsPermission: false,
+                              installerLaunched: true,
+                              error: undefined,
+                            }
+                          : prev,
+                      );
                     } else if (res.reason === 'permission_required') {
                       setAutoUpdatePrompt((prev) =>
-                        prev ? { ...prev, needsPermission: true, error: undefined } : prev,
+                        prev
+                          ? { ...prev, installing: false, needsPermission: true, installerLaunched: false, error: undefined }
+                          : prev,
+                      );
+                    } else if (res.reason === 'no_apk_downloaded') {
+                      setAutoUpdatePrompt((prev) =>
+                        prev
+                          ? {
+                              ...prev,
+                              installing: false,
+                              error: 'Downloaded APK file was not found. Use Open APK in Browser or check Profile → App Updates.',
+                            }
+                          : prev,
+                      );
+                    } else {
+                      setAutoUpdatePrompt((prev) =>
+                        prev
+                          ? {
+                              ...prev,
+                              installing: false,
+                              error: `Installer did not start (${res.reason || 'unknown'}). Try Open APK in Browser below.`,
+                            }
+                          : prev,
                       );
                     }
                   } catch (err) {
@@ -3175,16 +3225,21 @@ export default function App() {
                       prev
                         ? {
                             ...prev,
+                            installing: false,
                             error: err instanceof Error ? err.message : 'Unable to start installer.',
                           }
                         : prev,
                     );
                   }
                 }}
-                className="flex-1 min-h-[44px] inline-flex items-center justify-center gap-2 rounded bg-white px-4 py-2.5 text-sm font-bold text-black hover:bg-white/90 active:scale-95 transition-transform"
+                className="flex-1 min-h-[44px] inline-flex items-center justify-center gap-2 rounded bg-white px-4 py-2.5 text-sm font-bold text-black hover:bg-white/90 active:scale-95 transition-transform disabled:opacity-60"
               >
                 <Download className="h-4 w-4" aria-hidden="true" />
-                Install Now
+                {autoUpdatePrompt.installing
+                  ? 'Opening Installer...'
+                  : autoUpdatePrompt.installerLaunched
+                    ? 'Open Installer Again'
+                    : 'Install Now'}
               </button>
               <button
                 type="button"
@@ -3197,6 +3252,24 @@ export default function App() {
                 Later
               </button>
             </div>
+
+            {(autoUpdatePrompt.installerLaunched ||
+              autoUpdatePrompt.error ||
+              autoUpdatePrompt.needsPermission ||
+              autoUpdateProgress?.signatureMismatch) && (
+              <a
+                href={
+                  autoUpdatePrompt.apkDownloadUrl ||
+                  'https://github.com/sdxbyte/Cinema/releases/latest/download/cinema-universal.apk'
+                }
+                target="_blank"
+                rel="noopener noreferrer"
+                className="w-full min-h-[40px] inline-flex items-center justify-center gap-1.5 rounded border border-white/15 bg-white/5 px-3 py-2 text-xs font-medium text-zinc-200 hover:bg-white/10"
+              >
+                <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                Open APK in Browser (Fallback)
+              </a>
+            )}
           </div>
         </div>
       )}
